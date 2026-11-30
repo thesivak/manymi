@@ -261,6 +261,7 @@ export async function POST(req: Request) {
       seqRow.year,
       seqRow.nextNumber,
       seqRow.padding,
+      seqRow.separator,
     );
     if (!finalNumber) finalNumber = expectedNext;
     if (finalNumber === expectedNext) {

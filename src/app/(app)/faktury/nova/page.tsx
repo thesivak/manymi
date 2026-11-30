@@ -84,6 +84,7 @@ export default async function NewInvoicePage({
         matchingSeq.year,
         matchingSeq.nextNumber,
         matchingSeq.padding,
+        matchingSeq.separator,
       )
     : `${DOC_TYPE_LABELS[docType].prefix}${year}-0001`;
 
@@ -131,7 +132,13 @@ export default async function NewInvoicePage({
         .map((s) => ({
           id: s.id,
           name: s.name,
-          nextFormatted: formatInvoiceNumber(s.prefix, s.year, s.nextNumber, s.padding),
+          nextFormatted: formatInvoiceNumber(
+            s.prefix,
+            s.year,
+            s.nextNumber,
+            s.padding,
+            s.separator,
+          ),
         }))}
       initialData={{
         docType,

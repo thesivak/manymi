@@ -76,7 +76,13 @@ async function allocateSequenceNumber(companyId: string, docType: SalesDocType, 
     const [created] = await db.select().from(numberSequences).where(eq(numberSequences.id, id));
     seq = created;
   }
-  const number = formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding);
+  const number = formatInvoiceNumber(
+    seq.prefix,
+    seq.year,
+    seq.nextNumber,
+    seq.padding,
+    seq.separator,
+  );
   await db
     .update(numberSequences)
     .set({ nextNumber: seq.nextNumber + 1 })

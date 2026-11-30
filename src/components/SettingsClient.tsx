@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { IdokladImportWizard } from "@/components/IdokladImportWizard";
 import type { BankAccount, Company, NumberSequence } from "@/db/schema";
 
 interface ApiKeySummary {
@@ -731,82 +732,99 @@ export function SettingsClient({
       )}
 
       {tab === "export" && (
-        <div className="grid grid-cols-1 gap-8 pt-2 lg:grid-cols-2">
-          <div className="space-y-4">
-            <h2 className="h3">Účetní exporty</h2>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Exportujte vystavené doklady pro vaši účetní nebo účetní software (Stormware Pohoda
-              XML, CSV pro Excel nebo jednotlivé faktury v ISDOC 6.0.2 XML).
-            </p>
-            <div className="flex flex-wrap gap-3">
-              <Button asChild>
-                <a href="/api/exports?format=pohoda">
-                  <Download className="size-4" />
-                  Stáhnout Pohoda XML
-                </a>
-              </Button>
-              <Button asChild variant="outline">
-                <a href="/api/exports?format=csv">
-                  <Download className="size-4" />
-                  Stáhnout CSV (Excel)
-                </a>
-              </Button>
-            </div>
-          </div>
+        <div className="space-y-8 pt-2">
+          <IdokladImportWizard
+            activeCompanyId={company.id}
+            activeCompanyName={company.name}
+            onSuccessToast={(msg) => showToast(msg)}
+          />
 
-          <Card className="border-foreground">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-lg">Import kontaktů z CSV</CardTitle>
-              <CardDescription>
-                Přenos adresáře z jiného systému (např. iDoklad / Pohoda / Excel):
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setSaving(true);
-                  try {
-                    const res = await fetch("/api/exports", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ csvText: importCsvText }),
-                    });
-                    const json = await res.json();
-                    if (!res.ok) showToast(json.error ?? "Import se nezdařil.");
-                    else {
-                      showToast(`Naimportováno ${json.imported} kontaktů.`);
-                      router.refresh();
-                    }
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-                className="space-y-3"
-              >
-                <Textarea
-                  className="mono text-xs"
-                  rows={5}
-                  value={importCsvText}
-                  onChange={(e) => setImportCsvText(e.target.value)}
-                />
-                <Button type="submit" variant="outline" disabled={saving}>
-                  Importovat kontakty
+          <Separator className="h-[1.5px] bg-foreground" />
+
+          <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
+            <div className="space-y-4">
+              <h2 className="h3">Účetní exporty</h2>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Exportujte vystavené doklady pro vaši účetní nebo účetní software (Stormware Pohoda
+                XML, CSV pro Excel nebo jednotlivé faktury v ISDOC 6.0.2 XML).
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <Button asChild>
+                  <a href="/api/exports?format=pohoda">
+                    <Download className="size-4" />
+                    Stáhnout Pohoda XML
+                  </a>
                 </Button>
-              </form>
-            </CardContent>
-          </Card>
+                <Button asChild variant="outline">
+                  <a href="/api/exports?format=csv">
+                    <Download className="size-4" />
+                    Stáhnout CSV (Excel)
+                  </a>
+                </Button>
+              </div>
+            </div>
+
+            <Card className="border-foreground">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-lg">Rychlý import kontaktů z CSV</CardTitle>
+                <CardDescription>
+                  Vložení jednoduché tabulky kontaktů (Název;IČO;DIČ;Ulice;Město;PSČ;Email):
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSaving(true);
+                    try {
+                      const res = await fetch("/api/exports", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ csvText: importCsvText }),
+                      });
+                      const json = await res.json();
+                      if (!res.ok) showToast(json.error ?? "Import se nezdařil.");
+                      else {
+                        showToast(`Naimportováno ${json.imported} kontaktů.`);
+                        router.refresh();
+                      }
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <Textarea
+                    className="mono text-xs"
+                    rows={5}
+                    value={importCsvText}
+                    onChange={(e) => setImportCsvText(e.target.value)}
+                  />
+                  <Button type="submit" variant="outline" disabled={saving}>
+                    Importovat kontakty
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          </div>
         </div>
       )}
 
       {tab === "companies" && (
         <div className="space-y-8 pt-2">
           <div>
-            <h2 className="h3 mb-2">Moje firmy a OSVČ</h2>
-            <p className="mb-4 text-sm text-muted-foreground">
-              Pod jedním přihlášením můžete spravovat více subjektů (např. vlastní OSVČ i s.r.o.).
-              Každý subjekt má oddělené faktury, číselné řady, bankovní účty i kontakty.
-            </p>
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="h3 mb-1">Moje firmy a OSVČ</h2>
+                <p className="text-sm text-muted-foreground">
+                  Pod jedním přihlášením můžete spravovat více subjektů (např. vlastní OSVČ i s.r.o.).
+                  Každý subjekt má oddělené faktury, číselné řady, bankovní účty i kontakty.
+                </p>
+              </div>
+              <Button type="button" variant="outline" onClick={() => setTab("export")}>
+                Importovat firmu z iDokladu
+              </Button>
+            </div>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1335,7 +1353,7 @@ function SequenceRow({
         />
       </TableCell>
       <TableCell className="num font-bold">
-        {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding)}
+        {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding, seq.separator)}
       </TableCell>
       <TableCell className="text-right">
         <Button

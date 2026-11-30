@@ -68,7 +68,7 @@ async function generateInvoiceFromRecurring(
 
   let number = docType === "proforma" ? `Z-${year}-0001` : `${year}-0001`;
   if (seq) {
-    number = formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding);
+    number = formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding, seq.separator);
     await db
       .update(numberSequences)
       .set({ nextNumber: seq.nextNumber + 1 })

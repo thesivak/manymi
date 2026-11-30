@@ -475,7 +475,13 @@ async function executeMcpTool(
       const year = Number(today.slice(0, 4));
       let number = `${year}-0001`;
       if (seq) {
-        number = formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding);
+        number = formatInvoiceNumber(
+          seq.prefix,
+          seq.year,
+          seq.nextNumber,
+          seq.padding,
+          seq.separator,
+        );
         await db
           .update(numberSequences)
           .set({ nextNumber: seq.nextNumber + 1 })
