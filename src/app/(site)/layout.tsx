@@ -19,13 +19,17 @@ export default function SiteLayout({ children }: { children: React.ReactNode }) 
             <Link href="/#funkce">Funkce</Link>
             <Link href="/#cenik">Ceník</Link>
             <Link href="/#otazky">Otázky</Link>
+            <a className="lp-top__nav-signin" href={`${APP_URL}/sign-in`}>
+              Přihlásit se
+            </a>
           </nav>
           <div className="lp-top__actions">
             <a className="link link--quiet" href={`${APP_URL}/sign-in`}>
               Přihlásit se
             </a>
             <Link className="btn btn--outline btn--sm" href={WAITLIST_PATH}>
-              Připojit se na waitlist
+              <span className="lp-cta-long">Připojit se na waitlist</span>
+              <span className="lp-cta-short">Waitlist</span>
             </Link>
           </div>
         </div>
