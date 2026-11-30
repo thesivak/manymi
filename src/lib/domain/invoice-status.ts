@@ -11,6 +11,7 @@ export type DerivedInvoiceStatus =
 
 export interface InvoiceStatusInput {
   status: string; // draft | issued | cancelled
+  docType?: string;
   totalMinor: number;
   paidMinor: number;
   dueDate: string;
@@ -31,7 +32,12 @@ export function deriveInvoiceStatus(
   inv: InvoiceStatusInput,
   referenceDateIso = todayIso(),
 ): InvoiceStatusInfo {
-  const remainingMinor = Math.max(0, inv.totalMinor - inv.paidMinor);
+  const absTotal = Math.abs(inv.totalMinor);
+  const absPaid = Math.abs(inv.paidMinor);
+  const remainingMinor =
+    inv.totalMinor < 0
+      ? Math.max(0, absTotal - absPaid)
+      : Math.max(0, inv.totalMinor - inv.paidMinor);
   const diff = daysBetweenIso(referenceDateIso, inv.dueDate); // > 0 in future, < 0 overdue
   const daysOverdue = diff < 0 ? Math.abs(diff) : 0;
   const daysUntilDue = diff > 0 ? diff : 0;
@@ -54,13 +60,62 @@ export function deriveInvoiceStatus(
       label: "Koncept",
       daysOverdue: 0,
       daysUntilDue,
-      remainingMinor: inv.totalMinor,
+      remainingMinor: inv.docType === "quote" ? 0 : absTotal,
       dueSubtext: "nevystaveno",
       isDangerSubtext: false,
     };
   }
 
-  if (inv.totalMinor > 0 && inv.paidMinor >= inv.totalMinor) {
+  // Cenové nabídky nejsou pohledávky k úhradě a nemohou být po splatnosti
+  if (inv.docType === "quote") {
+    const validitySubtext =
+      daysOverdue > 0
+        ? "po platnosti"
+        : daysUntilDue === 0
+          ? "platnost dnes"
+          : daysUntilDue === 1
+            ? "platí 1 den"
+            : daysUntilDue <= 4
+              ? `platí ${daysUntilDue} dny`
+              : `platí ${daysUntilDue} dní`;
+    return {
+      derived: "sent",
+      label: "Nabídka",
+      daysOverdue: 0,
+      daysUntilDue,
+      remainingMinor: 0,
+      dueSubtext: validitySubtext,
+      isDangerSubtext: false,
+    };
+  }
+
+  // Daňový doklad k přijaté platbě se vystavuje až po přijetí úhrady
+  if (inv.docType === "tax_document") {
+    return {
+      derived: "paid",
+      label: "Zaplaceno",
+      daysOverdue: 0,
+      daysUntilDue: 0,
+      remainingMinor: 0,
+      dueSubtext: inv.paidAt ? `uhrazeno ${formatShortDateCz(inv.paidAt)}` : "přijatá platba",
+      isDangerSubtext: false,
+    };
+  }
+
+  // Nulová faktura (např. vyúčtování plně uhrazené zálohy) nemá žádný doplatek
+  if (inv.totalMinor === 0) {
+    return {
+      derived: "paid",
+      label: "Zaplaceno",
+      daysOverdue: 0,
+      daysUntilDue: 0,
+      remainingMinor: 0,
+      dueSubtext: inv.paidAt ? `uhrazeno ${formatShortDateCz(inv.paidAt)}` : "vyúčtováno (0 Kč)",
+      isDangerSubtext: false,
+    };
+  }
+
+  if (remainingMinor === 0) {
     return {
       derived: "paid",
       label: "Zaplaceno",
@@ -98,7 +153,7 @@ export function deriveInvoiceStatus(
           ? `za ${daysUntilDue} dny`
           : `za ${daysUntilDue} dní`;
 
-  if (inv.paidMinor > 0) {
+  if (absPaid > 0) {
     return {
       derived: "partial",
       label: "Částečně uhrazeno",

@@ -287,7 +287,9 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
   const paidPct =
     invoice.totalMinor > 0
       ? Math.min(100, Math.round((invoice.paidMinor / invoice.totalMinor) * 100))
-      : 0;
+      : invoice.derived.derived === "paid"
+        ? 100
+        : 0;
 
   return (
     <div className="container">

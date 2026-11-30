@@ -549,7 +549,9 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     const paymentStatus = num(raw.PaymentStatus, 0);
     let paidMinor = toMinor(prices.TotalPaid ?? 0);
     if (paidMinor === 0 && paymentStatus === 1) paidMinor = totalMinor;
-    if (docType === "sales_receipt" && paidMinor === 0) paidMinor = totalMinor;
+    if ((docType === "sales_receipt" || docType === "tax_document") && paidMinor === 0) {
+      paidMinor = totalMinor;
+    }
     const paidAtRaw = str(raw.DateOfPayment);
     const paidAt =
       paidAtRaw && !paidAtRaw.startsWith("0001") && !paidAtRaw.startsWith("1753")

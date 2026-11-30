@@ -23,7 +23,14 @@ import {
 } from "@/lib/domain/czech";
 import { lookupAresByIco } from "@/lib/domain/ares";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
-import { calculateInvoiceTotals, formatCzk, type VatMode } from "@/lib/domain/money";
+import {
+  calculateInvoiceTotals,
+  formatCzk,
+  isReceivableDocType,
+  isRevenueDocType,
+  toCzkMinor,
+  type VatMode,
+} from "@/lib/domain/money";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
@@ -264,30 +271,45 @@ async function executeMcpTool(
         .from(invoices)
         .where(eq(invoices.companyId, company.id));
 
-      const issued = rows.filter((r) => r.status === "issued");
-      const monthRows = issued.filter((r) => r.issueDate.startsWith(currentMonth));
-      const yearRows = issued.filter((r) => r.issueDate.startsWith(`${currentYear}-`));
+      const issuedRevenue = rows.filter(
+        (r) => r.status === "issued" && isRevenueDocType(r.docType),
+      );
+      const issuedReceivables = rows.filter(
+        (r) => r.status === "issued" && isReceivableDocType(r.docType),
+      );
+      const monthRows = issuedRevenue.filter((r) => r.issueDate.startsWith(currentMonth));
+      const yearRows = issuedRevenue.filter((r) => r.issueDate.startsWith(`${currentYear}-`));
 
       let unpaidMinor = 0;
       let unpaidCount = 0;
       let overdueMinor = 0;
       let overdueCount = 0;
 
-      for (const inv of issued) {
+      for (const inv of issuedReceivables) {
         const st = deriveInvoiceStatus(inv, today);
+        const remCzk = toCzkMinor(st.remainingMinor, inv.currency, inv.exchangeRateMilli);
         if (st.remainingMinor > 0) {
-          unpaidMinor += st.remainingMinor;
+          unpaidMinor += remCzk;
           unpaidCount += 1;
         }
         if (st.derived === "overdue") {
-          overdueMinor += st.remainingMinor;
+          overdueMinor += remCzk;
           overdueCount += 1;
         }
       }
 
-      const monthMinor = monthRows.reduce((a, r) => a + r.totalMinor, 0);
-      const monthVatMinor = monthRows.reduce((a, r) => a + r.vatTotalMinor, 0);
-      const yearMinor = yearRows.reduce((a, r) => a + r.totalMinor, 0);
+      const monthMinor = monthRows.reduce(
+        (a, r) => a + toCzkMinor(r.totalMinor, r.currency, r.exchangeRateMilli),
+        0,
+      );
+      const monthVatMinor = monthRows.reduce(
+        (a, r) => a + toCzkMinor(r.vatTotalMinor, r.currency, r.exchangeRateMilli),
+        0,
+      );
+      const yearMinor = yearRows.reduce(
+        (a, r) => a + toCzkMinor(r.totalMinor, r.currency, r.exchangeRateMilli),
+        0,
+      );
 
       return {
         company: { id: company.id, name: company.name, ico: company.ico, vatPayer: company.vatPayer },
