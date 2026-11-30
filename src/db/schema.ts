@@ -267,8 +267,8 @@ export const authSchema = {
 };
 
 /**
- * Waitlist uzavřené bety (formulář na manymi.cz/waitlist). Pozvánku = přidání e-mailu
- * do ALLOWED_EMAILS; záznam se maže po pozvání, nejpozději po 12 měsících (Zásady, čl. 3).
+ * Waitlist uzavřené bety (formulář na manymi.cz/waitlist). Pozvání v Nastavení → Waitlist
+ * nastaví invited_at a e-mail smí do aplikace; nepozvané záznamy se mažou po 12 měsících.
  */
 export const waitlistEntries = pgTable(
   "waitlist_entries",
@@ -278,6 +278,8 @@ export const waitlistEntries = pgTable(
     name: text("name"),
     company: text("company"),
     createdAt: text("created_at").notNull(),
+    /** Kdy provozovatel poslal pozvánku; pozvaný e-mail smí do aplikace (viz hasAccess). */
+    invitedAt: text("invited_at"),
   },
   (table) => [uniqueIndex("waitlist_entries_email_idx").on(table.email)],
 );

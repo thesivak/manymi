@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { OAuthBlocked } from "@/components/oauth/OAuthGate";
 import { OAuthCompanyForm } from "@/components/oauth/OAuthCompanyForm";
-import { isEmailAllowed } from "@/lib/access";
+import { hasAccess } from "@/lib/access-db";
 import { getAuthContext, getSessionUser, hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export default async function OAuthCompanyPage() {
   const user = await getSessionUser();
   if (!user) redirect("/sign-in");
 
-  if (!isEmailAllowed(user.email)) {
+  if (!(await hasAccess(user.email))) {
     return (
       <AuthShell eyebrow="Připojení AI asistenta" title="Vyberte firmu.">
         <OAuthBlocked reason="not_allowed" />

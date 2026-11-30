@@ -563,6 +563,7 @@ const BOOTSTRAP_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS waitlist_entries_email_idx ON waitlist_entries(email)`,
+  `ALTER TABLE waitlist_entries ADD COLUMN IF NOT EXISTS invited_at TEXT`,
   // OAuth 2.1 server pro AI asistenty (MCP) — klíče JWT, klienti, tokeny (hashované), souhlasy
   `CREATE TABLE IF NOT EXISTS auth_jwks (
     id TEXT PRIMARY KEY NOT NULL,
@@ -693,7 +694,7 @@ const BOOTSTRAP_STATEMENTS = [
   )`,
 ];
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

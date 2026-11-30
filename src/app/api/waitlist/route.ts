@@ -48,7 +48,7 @@ export async function POST(req: Request) {
         `Jméno: ${name || "—"}`,
         `Firma: ${company || "—"}`,
         "",
-        "Pozvánka: přidejte e-mail do ALLOWED_EMAILS na Vercelu a pošlete odkaz https://app.manymi.cz/sign-up.",
+        "Pozvat: https://app.manymi.cz/nastaveni/waitlist",
       ].join("\n"),
       replyTo: email,
     }).catch(() => undefined);

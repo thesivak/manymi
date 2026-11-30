@@ -35,7 +35,7 @@ pnpm build && pnpm start     # produkční build a spuštění
 
 - **manymi.cz:** landing page s ceníkem (`src/app/(site)/site`; middleware přepisuje `/` na `/site`), waitlist (`/waitlist`) a právní stránky. Ostatní cesty se přesměrují (308) na aplikaci, `/api/*` zůstává dostupné kvůli existujícím MCP klientům.
 - **app.manymi.cz:** samotná aplikace. Lokálně a na Vercel preview běží aplikace na `/` a landing page na `/site`.
-- **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvánka = přidat e-mail do `ALLOWED_EMAILS` na Vercelu a poslat odkaz `https://app.manymi.cz/sign-up`.
+- **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvání: **Nastavení → Waitlist** (`/nastaveni/waitlist`, jen pro `OPERATOR_ADMIN_EMAILS`, výchozí mirek@sivak.ai). Pošle e-mail s odkazem na registraci a pozvaný smí rovnou do aplikace, bez úpravy `ALLOWED_EMAILS`.
 
 ## AI asistenti (MCP) a OAuth
 
