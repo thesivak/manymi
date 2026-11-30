@@ -1,7 +1,6 @@
 import postgres, { type Sql } from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
-import { serializeUnparameterized } from "./serialize-unparameterized";
 import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 
 const globalForDb = globalThis as unknown as {
@@ -16,10 +15,14 @@ function getDatabaseUrl(): string {
       "DATABASE_URL není nastaveno na PostgreSQL (Supabase). Nastavte DATABASE_URL v .env.local.",
     );
   }
-  // Prefer Supabase Transaction Pooler (6543) over Session Pooler (5432) on serverless
-  // to avoid EMAXCONNSESSION (15-client limit in session mode).
-  if (url.includes("pooler.supabase.com:5432/")) {
-    return url.replace("pooler.supabase.com:5432/", "pooler.supabase.com:6543/");
+  // Session Pooler (5432), ne Transaction Pooler (6543): Supavisor v transakčním režimu
+  // nechává souběžné dotazy postgres.js viset uprostřed protokolu (backend „active /
+  // ClientRead“ navždy) a s poolem max 2 tak zablokuje celou instanci (30. 11. 2026:
+  // /admin a další stránky padaly na 300s timeout). Session pooler zvládá stejnou zátěž bez
+  // problému; limit klientů v session režimu je při max 2 na instanci a idle_timeout 10 s
+  // pro betu dostatečný a při přetížení vrací rychlou chybu místo zaseknutí.
+  if (url.includes("pooler.supabase.com:6543/")) {
+    return url.replace("pooler.supabase.com:6543/", "pooler.supabase.com:5432/");
   }
   return url;
 }
@@ -28,17 +31,15 @@ function getSqlClient(): Sql {
   if (!globalForDb.__manymiSql) {
     const url = getDatabaseUrl();
     const isLocal = url.includes("localhost") || url.includes("127.0.0.1");
-    globalForDb.__manymiSql = serializeUnparameterized(
-      postgres(url, {
-        prepare: false,
-        ssl: isLocal ? false : "require",
-        onnotice: () => {},
-        max: process.env.VERCEL ? 2 : 5,
-        idle_timeout: 10,
-        max_lifetime: 300,
-        connect_timeout: 15,
-      }),
-    );
+    globalForDb.__manymiSql = postgres(url, {
+      prepare: false,
+      ssl: isLocal ? false : "require",
+      onnotice: () => {},
+      max: process.env.VERCEL ? 2 : 5,
+      idle_timeout: 10,
+      max_lifetime: 300,
+      connect_timeout: 15,
+    });
   }
   return globalForDb.__manymiSql;
 }
