@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Manymi — fakturace",
     short_name: "Manymi",
     description:
-      "Minimalistická česká online fakturace pro OSVČ a malé firmy.",
+      "Minimalistická česká online fakturace.",
     lang: "cs",
     start_url: "/",
     scope: "/",

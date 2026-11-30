@@ -31,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
 import type { BankAccount, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
+import { APP_URL } from "@/lib/site-urls";
 
 interface ApiKeySummary {
   id: string;
@@ -1393,7 +1394,7 @@ export function SettingsClient({
                 <pre className="mono text-xs rounded-[3px] border border-border bg-card p-4 overflow-x-auto leading-relaxed">{`{
   "mcpServers": {
     "manymi": {
-      "url": "https://www.manymi.cz/api/mcp",
+      "url": "${APP_URL}/api/mcp",
       "headers": {
         "Authorization": "Bearer ${createdRawKey ?? "mnm_live_..."}"
       }

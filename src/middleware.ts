@@ -1,6 +1,8 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
+import { resolveHostRoute } from "@/lib/host-routing";
+import { APP_URL, SITE_URL } from "@/lib/site-urls";
 
 // Rychlá (optimistická) kontrola existence session cookie. Skutečné ověření
 // session proti EU databázi dělá `getAuthContext()` v layoutu a API handlerech.
@@ -16,6 +18,12 @@ const PUBLIC_PATHS = [
   "/ochrana-osobnich-udaju",
   "/zpracovatelska-smlouva",
   "/subdodavatele",
+  // Landing page (manymi.cz; lokálně a na preview pod /site) a waitlist
+  "/site",
+  "/waitlist",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/api/waitlist",
   "/api/auth",
   "/api/health",
   "/api/mcp",
@@ -51,7 +59,23 @@ function isCrossSiteWrite(request: NextRequest): boolean {
 }
 
 export default function middleware(request: NextRequest) {
-  // (místo pro host-routing manymi.cz → landing / app.manymi.cz → aplikace)
+  // Host-routing: manymi.cz → landing page, ostatní cesty → app.manymi.cz
+  const route = resolveHostRoute(
+    {
+      host: request.headers.get("host"),
+      pathname: request.nextUrl.pathname,
+      search: request.nextUrl.search,
+    },
+    { siteUrl: SITE_URL, appUrl: APP_URL },
+  );
+  if (route.kind === "redirect") {
+    return NextResponse.redirect(route.url, 308);
+  }
+  if (route.kind === "rewrite") {
+    const url = request.nextUrl.clone();
+    url.pathname = route.pathname;
+    return NextResponse.rewrite(url);
+  }
 
   if (isCrossSiteWrite(request)) {
     return NextResponse.json({ error: "Požadavek z cizího webu byl odmítnut." }, { status: 403 });
