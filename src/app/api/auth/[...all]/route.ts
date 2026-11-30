@@ -35,12 +35,17 @@ async function impersonationGuard(req: Request): Promise<GuardResult> {
   const session = current?.session as ImpersonatedSession | undefined;
   if (!session?.impersonatedBy) return { impersonated: false };
 
+  const path = new URL(req.url).pathname;
   // Tvrdý limit 30 minut od vzniku: vypršelou impersonační session rovnou zrušíme.
   if (isExpiredImpersonation(session)) {
     await auth.api.signOut({ headers: req.headers }).catch(() => undefined);
+    // Nové přihlášení, odhlášení, registrace, reset hesla a návrat z Google musí projít.
+    const passThrough =
+      (req.method !== "GET" && IMPERSONATION_ALLOWED_POSTS.has(path)) ||
+      (req.method === "GET" && path.startsWith("/api/auth/callback/"));
+    if (passThrough) return { impersonated: false };
     return { blocked: NextResponse.json({ error: "Impersonace vypršela." }, { status: 401 }) };
   }
-  const path = new URL(req.url).pathname;
   const allowed = req.method === "GET" ? IMPERSONATION_ALLOWED_GETS.has(path) : IMPERSONATION_ALLOWED_POSTS.has(path);
   if (!allowed) {
     return { blocked: NextResponse.json({ error: "Během impersonace nelze nic měnit." }, { status: 403 }) };
