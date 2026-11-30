@@ -72,6 +72,9 @@ const IMPERSONATION_WRITE_ALLOWLIST = new Set([
   "/api/auth/sign-out",
   "/api/auth/sign-in/email",
   "/api/auth/sign-in/social",
+  "/api/auth/sign-up/email",
+  "/api/auth/request-password-reset",
+  "/api/auth/reset-password",
 ]);
 
 export default function middleware(request: NextRequest) {
