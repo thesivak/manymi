@@ -111,7 +111,7 @@ Manymi
 └── Nastavení (/nastaveni)  firma, účty, řady, export/import, uživatelé, MCP & API
 ```
 
-**Navigace:** bílá horní lišta 72 px se spodní linkou `#E5E7EB`. Vlevo logo (geometrický list s ohnutým rohem) a slovní značka `manymi`, malými písmeny jako `sivak.ai`. V běžném textu se píše „Manymi“. Uprostřed položky v jedné řádce (aktivní má podtržení 2 px u spodní hrany lišty). Vpravo tichý odkaz „Nastavení“ a jediné plné CTA **„+ Nová faktura“**.
+**Navigace:** bílá horní lišta 72 px se spodní linkou `#E5E7EB`. Vlevo značka „ligatura mi“ (přerušený oblouk „m“ přechází v „i“, tečka je zelený čtvereček „Zaplaceno“) a slovní značka `manymi` malými písmeny jako `sivak.ai`, se stejnou tečkou nad „i“. Zdroje jsou v `design/brand`, ikony generuje `scripts/generate-brand-icons.sh`. V běžném textu se píše „Manymi“. Uprostřed položky v jedné řádce (aktivní má podtržení 2 px u spodní hrany lišty). Vpravo tichý odkaz „Nastavení“ a jediné plné CTA **„+ Nová faktura“**.
 **Kontextová lišta** (44 px, na plátně): aktivní firma, IČO, DIČ, režim DPH a vpravo dnešní datum. Při více firmách se z ní stane přepínač firem.
 **Drobečková navigace** jen v hloubce (např. „Faktury / Nová faktura“) jako tichý odkaz nad nadpisem.
 

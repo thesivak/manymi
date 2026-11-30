@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
 import { Building2, Plus } from "lucide-react";
 import { useState, useTransition } from "react";
+import { BrandMark, BrandWord } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -95,13 +96,8 @@ export function AppShell({
             className="inline-flex items-center gap-2.5 text-foreground no-underline shrink-0"
             aria-label="Manymi — Přehled"
           >
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 2h11l5 5v15H4V2z" fill="#0B1220" />
-              <path d="M15 2v5h5" fill="#FFFFFF" />
-              <rect x="7" y="11" width="10" height="2" fill="#FFFFFF" />
-              <rect x="7" y="15" width="6" height="2" fill="#FFFFFF" />
-            </svg>
-            <span className="brand__word">manymi</span>
+            <BrandMark />
+            <BrandWord />
           </Link>
 
           <nav className="mainnav" aria-label="Hlavní navigace">

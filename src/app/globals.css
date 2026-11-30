@@ -258,6 +258,20 @@
   letter-spacing: -0.04em;
   line-height: 1;
 }
+/* Dotless ı + square "Zaplaceno" dot, matching the brand mark. */
+.brand__i {
+  position: relative;
+}
+.brand__i::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0.04em;
+  width: 0.16em;
+  height: 0.16em;
+  background: var(--brand-dot, #15803d);
+  transform: translateX(-56%);
+}
 .mainnav {
   display: flex;
   gap: 28px;
