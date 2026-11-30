@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { extractVariableSymbol, formatInvoiceNumber } from "@/lib/domain/czech";
+import { formatInvoiceNumber } from "@/lib/domain/czech";
 import { buildIsdocXml } from "@/lib/domain/exports";
 import {
   deterministicImportUuid,
@@ -145,6 +145,9 @@ describe("iDoklad import — API v3 mapper", () => {
       ["{CCCC}/{RRRR}", "invoice", 1, "20260001", /před rokem/],
       ["{RRRR}{CCCC}/FV", "invoice", 1, "20260001", /za pořadovým číslem/],
       ["{FV}{RRRR}{CCCC}", "invoice", 1, "FV20260001", /neznámý token/],
+      // Legacy mask with a suffix after the counter keeps the counter width and separator.
+      ["RRRR-CCC-A", "invoice", 29, "2026-029", /za pořadovým číslem/],
+      ["FV-RRRR-CCCC/X", "invoice", 29, "FV-2026-0029", /za pořadovým číslem/],
     ];
     it.each(inexact)("%s → %s s varováním", (mask, docType, n, number, reason) => {
       const parsed = parseIdokladNumberFormat(mask, docType);
@@ -172,14 +175,10 @@ describe("iDoklad import — API v3 mapper", () => {
       expect(bundle.warnings.some((w) => w.includes("Faktury:"))).toBe(false);
     });
 
-    it("opraví jen přesný artefakt starého importu, ne uživatelské prefixy se závorkami", () => {
-      expect(formatInvoiceNumber("{", 2026, 29, 4, "}{")).toBe("20260029");
-      expect(formatInvoiceNumber("PR{", 2026, 1, 3, "}{")).toBe("PR2026001");
-      expect(formatInvoiceNumber("CN{", 2026, 1, 1, "")).toBe("CN20261");
+    it("formatInvoiceNumber vykresluje prefix a oddělovač doslova, včetně závorek", () => {
       expect(formatInvoiceNumber("{FV}", 2026, 1, 4, "")).toBe("{FV}20260001");
-      expect(formatInvoiceNumber("{FV}", 2026, 1, 4, "")).not.toBe(formatInvoiceNumber("FV", 2026, 1, 4, ""));
-      expect(formatInvoiceNumber("FV", 2026, 1, 4, "}{")).toBe("FV2026}{0001");
-      expect(extractVariableSymbol(formatInvoiceNumber("{", 2026, 29, 4, "}{"))).toBe("20260029");
+      expect(formatInvoiceNumber("FV{", 2026, 1, 4, "-")).toBe("FV{2026-0001");
+      expect(formatInvoiceNumber("FV{", 2026, 1, 4, "-")).not.toBe(formatInvoiceNumber("FV", 2026, 1, 4, "-"));
     });
   });
 

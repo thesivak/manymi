@@ -100,16 +100,32 @@ function tokenizeBracedIdokladMask(fmt: string): IdokladMaskToken[] {
 }
 
 /**
- * Legacy brace-free masks ("RRRRCCCC", "Z9RRRRCCCC", "FV-RRRR-CCCC", "RRRR-FV-CCCC"): the counter
- * is the trailing C/N run and the year the last R run before it (its final four or two letters,
- * so prefixes such as "PR" or "MR" stay literal). Everything between them is literal, except an
- * exact "MM" run, which is the month.
+ * Finds the counter of a legacy mask: the trailing C/N run, or, when the mask ends with a suffix
+ * ("RRRR-CCC-A"), the first C/N run after the last year (R) run.
+ */
+function findLegacyCounter(fmt: string): { index: number; length: number } | null {
+  const trailing = fmt.match(/(C+|N+)$/i);
+  if (trailing) return { index: fmt.length - trailing[0].length, length: trailing[0].length };
+  const yearRuns = [...fmt.matchAll(/R{2,}/gi)];
+  const lastYear = yearRuns[yearRuns.length - 1];
+  if (!lastYear || lastYear.index == null) return null;
+  const from = lastYear.index + lastYear[0].length;
+  const run = fmt.slice(from).match(/C+|N+/i);
+  return run && run.index != null ? { index: from + run.index, length: run[0].length } : null;
+}
+
+/**
+ * Legacy brace-free masks ("RRRRCCCC", "Z9RRRRCCCC", "FV-RRRR-CCCC", "RRRR-FV-CCCC"): the year is
+ * the last R run before the counter (its final four or two letters, so prefixes such as "PR" or
+ * "MR" stay literal). Everything between them is literal, except an exact "MM" run, which is the
+ * month. Text after the counter is kept as a suffix literal (and flagged by the caller).
  */
 function tokenizeLegacyIdokladMask(fmt: string): IdokladMaskToken[] {
-  const counter = fmt.match(/(C+|N+)$/i);
-  const head = counter ? fmt.slice(0, fmt.length - counter[0].length) : fmt;
+  const counter = findLegacyCounter(fmt);
+  const head = counter ? fmt.slice(0, counter.index) : fmt;
+  const suffix = counter ? fmt.slice(counter.index + counter.length) : "";
   const counterTokens: IdokladMaskToken[] = counter
-    ? [{ kind: "counter", length: counter[0].length }]
+    ? [{ kind: "counter", length: counter.length }, ...(suffix ? [{ kind: "literal" as const, text: suffix }] : [])]
     : [];
 
   const runs = [...head.matchAll(/R{2,}/gi)];
