@@ -1389,3 +1389,48 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+/* OAuth: připojení AI asistenta (výběr firmy, souhlas) */
+.oauth-companies {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.oauth-company {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  cursor: pointer;
+}
+.oauth-company:has(input:checked) {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+.oauth-company input {
+  accent-color: var(--ink);
+}
+.oauth-consent__who {
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+.oauth-consent__scopes {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 15px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

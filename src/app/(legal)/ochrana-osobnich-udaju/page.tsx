@@ -69,6 +69,12 @@ export default function PrivacyPage() {
               <td>Po dobu existence firmy ve Službě</td>
             </tr>
             <tr>
+              <td>Připojení AI asistenta přes OAuth: identifikátor aplikace asistenta, udělený souhlas (firma, rozsah oprávnění), otisky přístupových a obnovovacích tokenů</td>
+              <td>Umožnit vámi vybranému AI asistentovi pracovat s daty vybrané firmy</td>
+              <td>Plnění smlouvy (čl. 6 odst. 1 písm. b) GDPR)</td>
+              <td>Do odpojení asistenta v Nastavení; přístupový token platí 1 hodinu, obnovovací nejdéle 30 dní</td>
+            </tr>
+            <tr>
               <td>E-mail, případně jméno a firma zadané na waitlistu (manymi.cz/waitlist)</td>
               <td>Zařazení do uzavřené bety a zaslání pozvánky</td>
               <td>Kroky před uzavřením smlouvy na vaši žádost (čl. 6 odst. 1 písm. b) GDPR)</td>

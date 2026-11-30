@@ -37,6 +37,18 @@ pnpm build && pnpm start     # produkční build a spuštění
 - **app.manymi.cz:** samotná aplikace. Lokálně a na Vercel preview běží aplikace na `/` a landing page na `/site`.
 - **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvánka = přidat e-mail do `ALLOWED_EMAILS` na Vercelu a poslat odkaz `https://app.manymi.cz/sign-up`.
 
+## AI asistenti (MCP) a OAuth
+
+- **MCP server:** `https://app.manymi.cz/api/mcp`.
+- **Přístup přes OAuth 2.1 (doporučeno):** v Claudovi nebo ChatGPT se přidá vlastní konektor s touto adresou.
+  - Klient si najde server přes `/.well-known/oauth-protected-resource` (RFC 9728) a `/.well-known/oauth-authorization-server` (RFC 8414).
+  - Zaregistruje se sám, přes DCR nebo CIMD.
+  - Uživatel se přihlásí, vybere firmu (`/oauth/firma`) a potvrdí souhlas (`/oauth/souhlas`).
+  - Přístupový token je JWT s audience MCP serveru a claimem `manymi_company_id`. Implementace: `@better-auth/mcp` a `src/lib/mcp/oauth-auth.ts`.
+- **Scopes:** `manymi:read` (čtení) a `manymi:write` (vystavení faktury, zápis úhrady).
+- **Odpojení:** asistenta lze odpojit v Nastavení → MCP & API. MCP endpoint u každého požadavku ověřuje platný souhlas, takže odpojení platí okamžitě.
+- **API klíč (ruční konfigurace):** firemní API klíč `mnm_live_…` dál funguje s plným přístupem.
+
 ## Nasazování a CI
 
 Produkce na **manymi.cz** se nasazuje pouze po sloučení Pull Requestu do `main`. Do `main` se neposílají přímé pushe; změny procházejí PR. Feature a fix větve dostávají Vercel preview deploymenty pro kontrolu před sloučením.

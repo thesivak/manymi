@@ -24,6 +24,8 @@ const PUBLIC_PATHS = [
   "/robots.txt",
   "/sitemap.xml",
   "/api/waitlist",
+  // OAuth discovery pro AI asistenty (MCP)
+  "/.well-known",
   "/api/auth",
   "/api/health",
   "/api/mcp",

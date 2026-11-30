@@ -32,7 +32,7 @@ export function SignInForm({
     e.preventDefault();
     setPending(true);
     setError(null);
-    const { error: err } = await authClient.signIn.email({
+    const { data, error: err } = await authClient.signIn.email({
       email: email.trim(),
       password,
       callbackURL: next,
@@ -40,6 +40,12 @@ export function SignInForm({
     if (err) {
       setError(authErrorMessage(err));
       setPending(false);
+      return;
+    }
+    // Přihlášení uprostřed připojování AI asistenta (OAuth): pokračujeme v autorizaci.
+    const oauthRedirect = (data as { redirect?: boolean; url?: string } | null)?.url;
+    if (oauthRedirect && new URLSearchParams(window.location.search).has("sig")) {
+      window.location.href = oauthRedirect;
       return;
     }
     router.replace(next);
