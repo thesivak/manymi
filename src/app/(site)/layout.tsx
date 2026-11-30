@@ -1,24 +1,29 @@
 import Link from "next/link";
 import { BrandMark, BrandWord } from "@/components/Brand";
-import { APP_URL, WAITLIST_PATH } from "@/lib/site-urls";
+import { headers } from "next/headers";
+import { isSiteHost } from "@/lib/host-routing";
+import { APP_URL, SITE_URL, WAITLIST_PATH } from "@/lib/site-urls";
 import { LEGAL_LINKS, OPERATOR } from "@/lib/legal/config";
 import "./site.css";
 
 // Marketing pages served on manymi.cz: the landing page (/site, shown at "/") and the waitlist.
-export default function SiteLayout({ children }: { children: React.ReactNode }) {
+export default async function SiteLayout({ children }: { children: React.ReactNode }) {
+  // Na manymi.cz je landing na "/", lokálně a na preview na "/site" (tam je "/" aplikace).
+  const landing = isSiteHost((await headers()).get("host"), SITE_URL) ? "/" : "/site";
+  const anchor = (id: string) => `${landing}#${id}`;
   return (
     <div className="lp">
       <header className="lp-top">
         <div className="container lp-top__in">
-          <Link href="/" className="brand" aria-label="Manymi – úvod">
+          <Link href={landing} className="brand" aria-label="Manymi – úvod">
             <BrandMark />
             <BrandWord />
           </Link>
           <nav className="lp-top__nav" aria-label="Hlavní">
-            <Link href="/#ai">AI asistent</Link>
-            <Link href="/#funkce">Funkce</Link>
-            <Link href="/#cenik">Ceník</Link>
-            <Link href="/#otazky">Otázky</Link>
+            <Link href={anchor("ai")}>AI asistent</Link>
+            <Link href={anchor("funkce")}>Funkce</Link>
+            <Link href={anchor("cenik")}>Ceník</Link>
+            <Link href={anchor("otazky")}>Otázky</Link>
             <a className="lp-top__nav-signin" href={`${APP_URL}/sign-in`}>
               Přihlásit se
             </a>
@@ -40,14 +45,14 @@ export default function SiteLayout({ children }: { children: React.ReactNode }) 
       <footer className="lp-foot">
         <div className="container">
           <div className="lp-foot__in">
-            <Link href="/" className="brand" aria-label="Manymi – úvod">
+            <Link href={landing} className="brand" aria-label="Manymi – úvod">
               <BrandMark size={20} />
               <BrandWord />
             </Link>
             <nav className="lp-foot__links" aria-label="Patička">
-              <Link href="/#ai">AI asistent</Link>
-              <Link href="/#funkce">Funkce</Link>
-              <Link href="/#cenik">Ceník</Link>
+              <Link href={anchor("ai")}>AI asistent</Link>
+              <Link href={anchor("funkce")}>Funkce</Link>
+              <Link href={anchor("cenik")}>Ceník</Link>
               <Link href={WAITLIST_PATH}>Waitlist</Link>
               <a href={`${APP_URL}/sign-in`}>Přihlásit se</a>
             </nav>

@@ -90,21 +90,8 @@ export interface ExportableInvoice {
  * sazbách, u cen s DPH shora), aby rozpis v exportu seděl se součty na faktuře.
  */
 function storedVatBreakdown(inv: ExportableInvoice) {
-  // Bez slevy na hlavičce jsou uložené řádky přesně to, co doklad (i importovaný) uvádí.
-  if (!inv.discountPercent) {
-    const byRate = new Map<number, { rate: number; baseMinor: number; vatMinor: number; totalMinor: number }>();
-    for (const it of inv.items) {
-      const rate = inv.vatMode === "standard" ? it.vatRate : 0;
-      const row = byRate.get(rate) ?? { rate, baseMinor: 0, vatMinor: 0, totalMinor: 0 };
-      row.baseMinor += it.subtotalMinor;
-      row.vatMinor += it.vatMinor;
-      row.totalMinor += it.totalMinor;
-      byRate.set(rate, row);
-    }
-    return [...byRate.values()].sort((a, b) => b.rate - a.rate);
-  }
-  // Se slevou na hlavičce rozpis přepočítáme stejně jako hlavička (sleva se do řádků neukládá).
-  return calculateInvoiceTotals({
+  // Rozpis stejným výpočtem jako hlavička (po sazbách, se slevou a režimem ceny).
+  const computed = calculateInvoiceTotals({
     items: inv.items.map((it) => ({
       quantityMilli: it.quantityMilli,
       unitPriceMinor: it.unitPriceMinor,
@@ -116,6 +103,22 @@ function storedVatBreakdown(inv: ExportableInvoice) {
     discountPercent: inv.discountPercent,
     priceType: inv.priceType === "with_vat" ? "with_vat" : "without_vat",
   }).vatBreakdown;
+  const sum = (rows: Array<{ baseMinor: number; vatMinor: number }>) =>
+    rows.reduce((acc, r) => ({ base: acc.base + r.baseMinor, vat: acc.vat + r.vatMinor }), { base: 0, vat: 0 });
+  const c = sum(computed);
+  // Nativní doklad: přepočet sedí s uloženou hlavičkou → použít (DPH po sazbách jako na faktuře).
+  if (c.base === inv.subtotalMinor && c.vat === inv.vatTotalMinor) return computed;
+  // Importovaný doklad (jiné zaokrouhlení ve zdroji): rozpis z uložených řádků podle sazeb.
+  const byRate = new Map<number, { rate: number; baseMinor: number; vatMinor: number; totalMinor: number }>();
+  for (const it of inv.items) {
+    const rate = inv.vatMode === "standard" ? it.vatRate : 0;
+    const row = byRate.get(rate) ?? { rate, baseMinor: 0, vatMinor: 0, totalMinor: 0 };
+    row.baseMinor += it.subtotalMinor;
+    row.vatMinor += it.vatMinor;
+    row.totalMinor += it.totalMinor;
+    byRate.set(rate, row);
+  }
+  return [...byRate.values()].sort((x, y) => y.rate - x.rate);
 }
 
 /**

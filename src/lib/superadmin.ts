@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { headers as nextHeaders } from "next/headers";
 import { db, ensureDatabaseReady } from "@/db";
 import { adminAuditLog, authUsers } from "@/db/schema";
+import { loadSessionNoImpersonationRefresh } from "@/lib/auth";
 import { auth } from "@/lib/better-auth";
 import { isExpiredImpersonation, isSuperadminEmail } from "@/lib/superadmin-config";
 
@@ -13,7 +14,7 @@ type SessionWithAdmin = NonNullable<Awaited<ReturnType<typeof auth.api.getSessio
 
 async function currentSession(h?: Headers): Promise<SessionWithAdmin | null> {
   const headers = h ?? (await nextHeaders());
-  return (await auth.api.getSession({ headers })) as SessionWithAdmin | null;
+  return (await loadSessionNoImpersonationRefresh(headers)) as SessionWithAdmin | null;
 }
 
 /** Skutečně přihlášený superadmin (ne během impersonace). */

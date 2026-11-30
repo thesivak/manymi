@@ -276,7 +276,8 @@ export async function recordInvoicePayment(
   await tx.insert(payments).values({
     id: paymentId,
     companyId: params.companyId,
-    direction: "in",
+    // Úhrada dobropisu (záporný doklad) je odchozí platba.
+    direction: params.invoice.totalMinor < 0 ? "out" : "in",
     amountMinor: params.paymentAmountMinor ?? params.allocMinor,
     currency: normalizeCurrency(params.currency),
     paidAt: params.paidAt,

@@ -11,12 +11,25 @@ export async function POST(req: Request) {
   if (!imp) {
     // Impersonace vypršela, ale zůstala cookie s původní session: uklidit ji, jinak by
     // middleware dál držel režim jen pro čtení. Vypršelou impersonační session zrušíme.
-    if (await isImpersonating(req.headers)) {
-      await auth.api.signOut({ headers: req.headers }).catch(() => undefined);
+    const impersonatedLeft = await isImpersonating(req.headers);
+    if (impersonatedLeft) {
+      try {
+        await auth.api.signOut({ headers: req.headers });
+      } catch {
+        return NextResponse.json({ error: "Impersonaci se nepodařilo ukončit." }, { status: 500 });
+      }
     }
+    // Vlastní (novou) session superadmina necháme; session cookie mažeme jen tehdy, když patřila
+    // vypršelé impersonaci nebo už žádná platná session není.
+    const hasOwnSession = !impersonatedLeft && Boolean(await auth.api.getSession({ headers: req.headers, query: { disableRefresh: true } }).catch(() => null));
     const res = NextResponse.json({ ok: true, cleared: true });
+    const stale = new Set([`${AUTH_COOKIE_PREFIX}.admin_session`]);
+    if (!hasOwnSession) {
+      stale.add(`${AUTH_COOKIE_PREFIX}.session_token`);
+      stale.add(`${AUTH_COOKIE_PREFIX}.dont_remember`);
+    }
     for (const name of (req.headers.get("cookie") ?? "").split(";").map((c) => c.trim().split("=")[0])) {
-      if (name.endsWith(`${AUTH_COOKIE_PREFIX}.admin_session`)) {
+      if ([...stale].some((suffix) => name.endsWith(suffix))) {
         res.cookies.set(name, "", { path: "/", maxAge: 0, secure: name.startsWith("__Secure-"), httpOnly: true, sameSite: "lax" });
       }
     }

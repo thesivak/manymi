@@ -227,8 +227,21 @@ describe("council kolo 2", () => {
       ...SAMPLE_INVOICE,
       discountPercent: 10,
       vatMode: "standard",
+      subtotalMinor: 9000,
+      vatTotalMinor: 1890,
+      totalMinor: 10890,
       items: [{ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21 }],
     });
     expect(xml).toContain("<TaxableAmount>90.00</TaxableAmount>");
+  });
+});
+
+describe("council kolo 4", () => {
+  it("rozpis DPH nativní faktury sedí s hlavičkou i u haléřových řádků", () => {
+    const items = [0, 1].map(() => ({ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 3, vatRate: 21, subtotalMinor: 3, vatMinor: 1, totalMinor: 4 }));
+    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: 6, vatTotalMinor: 1, totalMinor: 7 });
+    const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
+    expect(sub).toEqual(["0.01"]);
+    expect(xml).toContain("<TaxAmount>0.01</TaxAmount>");
   });
 });

@@ -64,7 +64,7 @@ export function OAuthConsentForm({
       </ul>
       {redirectTarget && (
         <p className="small">
-          Po povolení vás přesměrujeme na: <strong>{redirectTarget}</strong>
+          Po povolení vás přesměrujeme na: <strong style={{ overflowWrap: "anywhere" }}>{redirectTarget}</strong>
         </p>
       )}
 

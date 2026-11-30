@@ -13,7 +13,7 @@ import {
   userPreferences,
   type Company,
 } from "@/db/schema";
-import { auth } from "./better-auth";
+import { auth, SESSION_LIFETIME } from "./better-auth";
 import { hasAccess } from "./access-db";
 import { LEGAL_DOCUMENTS_VERSION } from "./legal/config";
 import { isInvitationExpired, isKnownRole } from "./permissions";
@@ -51,10 +51,27 @@ export interface SessionUser {
   impersonating: boolean;
 }
 
+/**
+ * Načte session bez prodloužení; prodloužení (rolling session) povolí jen u běžné session,
+ * a to až když je na řadě. Impersonovaná session se nikdy neprodlužuje.
+ */
+export async function loadSessionNoImpersonationRefresh(h: Headers) {
+  const session = await auth.api.getSession({ headers: h, query: { disableRefresh: true } });
+  if (!session) return null;
+  const s = session.session as { impersonatedBy?: string | null; expiresAt?: Date | string };
+  if (s.impersonatedBy) return session;
+  const expiresAt = s.expiresAt ? new Date(s.expiresAt).getTime() : 0;
+  const { expiresIn, updateAge } = SESSION_LIFETIME;
+  if (expiresAt - expiresIn * 1000 + updateAge * 1000 <= Date.now()) {
+    return (await auth.api.getSession({ headers: h })) ?? session;
+  }
+  return session;
+}
+
 /** Ověřená session z EU databáze (Better Auth), deduplikovaná v rámci požadavku. */
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   await ensureDatabaseReady();
-  const session = await auth.api.getSession({ headers: await headers() });
+  const session = await loadSessionNoImpersonationRefresh(await headers());
   if (!session?.user) return null;
   // Impersonace po 30 minutách neplatí, i kdyby si session prodloužila platnost.
   if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;

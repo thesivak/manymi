@@ -206,7 +206,10 @@ export function parseXlsxSheets(
     const rawRows = asArr(asRec(ws.sheetData).row);
     const rows: string[][] = [];
 
-    for (const row of rawRows.slice(0, MAX_XLSX_ROWS)) {
+    if (rawRows.length > MAX_XLSX_ROWS) {
+      throw new Error(`List má víc než ${MAX_XLSX_ROWS} řádků — rozdělte ho prosím na menší soubory.`);
+    }
+    for (const row of rawRows) {
       const cells = asArr(row.c);
       const outRow: string[] = [];
       for (const c of cells) {
@@ -214,7 +217,9 @@ export function parseXlsxSheets(
         const colLetters = ref.replace(/\d+/g, "");
         const colIdx = colLetters ? colLettersToIndex(colLetters) : outRow.length;
         // Excel má nejvýš 16 384 sloupců; vyšší odkaz (např. ZZZZZZ1) by alokoval obří řádek.
-        if (colIdx < 0 || colIdx >= MAX_XLSX_COLUMNS) continue;
+        if (colIdx < 0 || colIdx >= MAX_XLSX_COLUMNS) {
+          throw new Error(`Tabulka má víc než ${MAX_XLSX_COLUMNS} sloupců — takový soubor neumíme importovat.`);
+        }
         const cellType = str(c["@_t"]);
         let value = "";
 

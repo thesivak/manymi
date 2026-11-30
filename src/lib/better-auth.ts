@@ -114,6 +114,12 @@ const TRUSTED_ORIGINS = [
     .filter(Boolean),
 ];
 
+/** Životnost session: 30 dní, prodloužení nejvýš jednou denně (impersonace se neprodlužuje). */
+export const SESSION_LIFETIME = {
+  expiresIn: 60 * 60 * 24 * 30,
+  updateAge: 60 * 60 * 24,
+};
+
 export const auth = betterAuth({
   appName: OPERATOR.serviceName,
   // Bez BETTER_AUTH_URL (testy, CI) použijeme adresu aplikace; OAuth issuer ji potřebuje vždy.
@@ -157,10 +163,7 @@ export const auth = betterAuth({
     ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"] },
     database: { generateId: () => crypto.randomUUID() },
   },
-  session: {
-    expiresIn: 60 * 60 * 24 * 30, // 30 dní
-    updateAge: 60 * 60 * 24, // obnova jednou denně
-  },
+  session: SESSION_LIFETIME,
   rateLimit: {
     enabled: true,
     storage: "database",
