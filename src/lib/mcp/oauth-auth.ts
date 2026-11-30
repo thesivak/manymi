@@ -54,8 +54,9 @@ export async function resolveMcpOAuthContext(
     );
   if (!consent) return null;
   // Token vydaný před odpojením a novým připojením (nový souhlas) už neplatí.
-  const issuedAtMs = typeof claims.iat === "number" ? claims.iat * 1000 : 0;
-  if (issuedAtMs + 2000 < consent.createdAt.getTime()) return null;
+  // iat i createdAt jsou na sekundy; token starší než aktuální souhlas neplatí.
+  const issuedAtSec = typeof claims.iat === "number" ? claims.iat : 0;
+  if (issuedAtSec < Math.floor(consent.createdAt.getTime() / 1000)) return null;
 
   const tokenScopes = new Set(typeof claims.scope === "string" ? claims.scope.split(" ") : []);
   const canWrite = tokenScopes.has(MCP_SCOPE_WRITE) && consent.scopes.includes(MCP_SCOPE_WRITE);

@@ -125,12 +125,30 @@ export const auth = betterAuth({
   // JWT plugin podepisuje jen přístupové tokeny OAuth; vlastní /token endpoint pro session JWT vypínáme.
   disabledPaths: [
     "/token",
-    // Plugin admin používáme jen pro impersonaci a blokaci; ostatní správu uživatelů vypínáme.
+    // Plugin admin voláme jen serverově (auth.api) z našich auditovaných endpointů;
+    // jeho HTTP cesty jsou vypnuté všechny, aby audit nešlo obejít.
     "/admin/create-user",
     "/admin/set-user-password",
     "/admin/remove-user",
     "/admin/update-user",
     "/admin/set-role",
+    "/admin/impersonate-user",
+    "/admin/stop-impersonating",
+    "/admin/list-users",
+    "/admin/list-user-sessions",
+    "/admin/ban-user",
+    "/admin/unban-user",
+    "/admin/revoke-user-session",
+    "/admin/revoke-user-sessions",
+    "/admin/get-user",
+    "/admin/has-permission",
+    // Výdej tokenů poskytovatelů (Google) aplikace nepotřebuje; během impersonace by šly zneužít.
+    "/get-access-token",
+    "/refresh-token",
+    "/account-info",
+    // Správa OAuth souhlasů jen přes Nastavení → MCP & API (revokuje i tokeny).
+    "/oauth2/update-consent",
+    "/oauth2/delete-consent",
   ],
   advanced: {
     cookiePrefix: AUTH_COOKIE_PREFIX,

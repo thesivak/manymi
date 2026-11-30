@@ -122,14 +122,22 @@ function colLettersToIndex(col: string): number {
 const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
 
-export function safeUnzip(bytes: Uint8Array): Record<string, Uint8Array> {
-  let total = 0;
-  let count = 0;
+/** Rozpočet rozbalení sdílený celým importem (i vnořenými ZIPy a XLSX). */
+export interface UnzipBudget {
+  bytes: number;
+  entries: number;
+}
+
+export function newUnzipBudget(): UnzipBudget {
+  return { bytes: 0, entries: 0 };
+}
+
+export function safeUnzip(bytes: Uint8Array, budget: UnzipBudget = newUnzipBudget()): Record<string, Uint8Array> {
   return unzipSync(bytes, {
     filter: (file) => {
-      count += 1;
-      total += file.originalSize;
-      if (count > MAX_ZIP_ENTRIES || total > MAX_UNZIPPED_BYTES) {
+      budget.entries += 1;
+      budget.bytes += file.originalSize;
+      if (budget.entries > MAX_ZIP_ENTRIES || budget.bytes > MAX_UNZIPPED_BYTES) {
         throw new Error("Archiv je po rozbalení příliš velký.");
       }
       return true;
@@ -137,8 +145,11 @@ export function safeUnzip(bytes: Uint8Array): Record<string, Uint8Array> {
   });
 }
 
-export function parseXlsxSheets(bytes: Uint8Array): Array<{ name: string; rows: string[][] }> {
-  const files = safeUnzip(bytes);
+export function parseXlsxSheets(
+  bytes: Uint8Array,
+  budget: UnzipBudget = newUnzipBudget(),
+): Array<{ name: string; rows: string[][] }> {
+  const files = safeUnzip(bytes, budget);
   const decoder = new TextDecoder("utf-8");
 
   // Shared strings table
@@ -1390,17 +1401,22 @@ export function buildBundleFromFiles(
     warnings: [],
   };
 
-  const processSingleFile = (name: string, bytes: Uint8Array) => {
+  const budget = newUnzipBudget();
+  const processSingleFile = (name: string, bytes: Uint8Array, depth = 0) => {
     const lower = name.toLowerCase();
 
     if (lower.endsWith(".zip")) {
+      if (depth >= 2) {
+        acc.warnings.push(`Archiv ${name} je vnořený příliš hluboko — přeskočen.`);
+        return;
+      }
       try {
-        const entries = safeUnzip(bytes);
+        const entries = safeUnzip(bytes, budget);
         const innerNames = Object.keys(entries).filter(
           (k) => !k.startsWith("__MACOSX/") && !k.endsWith("/"),
         );
         for (const inner of innerNames) {
-          processSingleFile(inner, entries[inner]);
+          processSingleFile(inner, entries[inner], depth + 1);
         }
       } catch (err) {
         acc.warnings.push(
@@ -1412,7 +1428,7 @@ export function buildBundleFromFiles(
 
     if (lower.endsWith(".xlsx")) {
       try {
-        const sheets = parseXlsxSheets(bytes);
+        const sheets = parseXlsxSheets(bytes, budget);
         for (const sheet of sheets) {
           parseTableIntoAccumulator(sheet.rows, `${name}:${sheet.name}`, acc);
         }

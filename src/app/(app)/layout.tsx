@@ -1,4 +1,6 @@
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
+import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { getImpersonation } from "@/lib/superadmin";
 import { AppShell } from "@/components/AppShell";
@@ -50,10 +52,14 @@ export default async function AuthenticatedLayout({
   }
 
   const impersonation = await getImpersonation();
+  const staleImpersonationCookie =
+    !impersonation &&
+    (await cookies()).getAll().some((c) => c.name.endsWith(`${AUTH_COOKIE_PREFIX}.admin_session`));
 
   return (
     <>
       {impersonation && <ImpersonationBanner email={impersonation.targetEmail} />}
+      {staleImpersonationCookie && <ImpersonationBanner email={null} />}
       <AppShell
         activeCompany={ctx.activeCompany}
         companies={ctx.companies}

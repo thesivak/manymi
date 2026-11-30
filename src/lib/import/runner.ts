@@ -552,8 +552,14 @@ export async function executeImportBundle(params: {
 
       const existingId = existingByNumber.get(docNumber);
       if (existingId && existingId === id) {
-        // Already imported idempotently in a previous run — only fill in missing items.
-        report.imported.invoiceItems += await insertItems(db, inv, id);
+        // Already imported idempotently in a previous run — fill in items only if the earlier
+        // run stopped before writing any (doklad upravený v aplikaci nesmí dostat duplicitní řádky).
+        const [hasItem] = await db
+          .select({ id: invoiceItems.id })
+          .from(invoiceItems)
+          .where(eq(invoiceItems.invoiceId, id))
+          .limit(1);
+        if (!hasItem) report.imported.invoiceItems += await insertItems(db, inv, id);
         report.skipped.invoices += 1;
         continue;
       }

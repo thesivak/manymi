@@ -62,7 +62,7 @@ export async function GET(req: Request) {
   // a až po úspěšném sestavení souboru.
   const markExported = async () => {
     const site = req.headers.get("sec-fetch-site");
-    if (ids.length === 0 || (site !== null && site !== "same-origin" && site !== "none")) return;
+    if (ids.length === 0 || site !== "same-origin") return;
     await db
       .update(invoices)
       .set({ exportedAt: new Date().toISOString() })

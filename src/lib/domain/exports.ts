@@ -5,7 +5,7 @@
  * - CSV export (Excel-friendly UTF-8 s BOM)
  */
 
-import type { VatMode } from "./money";
+import { calculateInvoiceTotals, type VatMode } from "./money";
 
 function escXml(val: string | number | null | undefined): string {
   return String(val ?? "")
@@ -47,6 +47,7 @@ export interface ExportableInvoice {
   paidMinor: number;
   roundingMinor?: number;
   proformaDeductionMinor?: number;
+  priceType?: string;
   supplier: {
     name: string;
     ico: string;
@@ -76,6 +77,7 @@ export interface ExportableInvoice {
     quantityMilli: number;
     unit: string;
     unitPriceMinor: number;
+    priceType?: string;
     vatRate: number;
     subtotalMinor: number;
     vatMinor: number;
@@ -83,18 +85,23 @@ export interface ExportableInvoice {
   }>;
 }
 
-/** Rekapitulace DPH podle sazeb z uložených řádků dokladu. */
+/**
+ * Rekapitulace DPH podle sazeb stejným výpočtem jako hlavička dokladu (po slevě, DPH po
+ * sazbách, u cen s DPH shora), aby rozpis v exportu seděl se součty na faktuře.
+ */
 function storedVatBreakdown(inv: ExportableInvoice) {
-  const byRate = new Map<number, { rate: number; baseMinor: number; vatMinor: number; totalMinor: number }>();
-  for (const it of inv.items) {
-    const rate = inv.vatMode === "standard" ? it.vatRate : 0;
-    const row = byRate.get(rate) ?? { rate, baseMinor: 0, vatMinor: 0, totalMinor: 0 };
-    row.baseMinor += it.subtotalMinor;
-    row.vatMinor += it.vatMinor;
-    row.totalMinor += it.totalMinor;
-    byRate.set(rate, row);
-  }
-  return [...byRate.values()].sort((a, b) => b.rate - a.rate);
+  return calculateInvoiceTotals({
+    items: inv.items.map((it) => ({
+      quantityMilli: it.quantityMilli,
+      unitPriceMinor: it.unitPriceMinor,
+      vatRate: it.vatRate,
+      priceType: it.priceType === "with_vat" ? "with_vat" : it.priceType === "without_vat" ? "without_vat" : undefined,
+    })),
+    vatMode: inv.vatMode,
+    roundToWhole: false,
+    discountPercent: inv.discountPercent,
+    priceType: inv.priceType === "with_vat" ? "with_vat" : "without_vat",
+  }).vatBreakdown;
 }
 
 /**

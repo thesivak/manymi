@@ -1,21 +1,35 @@
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/better-auth";
-import { getImpersonation, recordAdminAction } from "@/lib/superadmin";
 import { db } from "@/db";
 import { authUsers } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
+import { auth } from "@/lib/better-auth";
+import { getImpersonation, recordAdminAction } from "@/lib/superadmin";
 
 export async function POST(req: Request) {
   const imp = await getImpersonation(req.headers);
-  if (!imp) return NextResponse.json({ error: "Žádná impersonace neprobíhá." }, { status: 400 });
-  const [admin] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, imp.adminUserId));
-  await recordAdminAction({
-    adminUserId: imp.adminUserId,
-    adminEmail: admin?.email ?? "",
-    action: "impersonate_stop",
-    targetUserId: imp.targetUserId,
-    targetEmail: imp.targetEmail,
-    headers: req.headers,
-  });
-  return auth.api.stopImpersonating({ headers: req.headers, asResponse: true });
+  if (!imp) {
+    // Impersonace vypršela, ale zůstala cookie s původní session: uklidit ji, jinak by
+    // middleware dál držel režim jen pro čtení.
+    const res = NextResponse.json({ ok: true, cleared: true });
+    for (const name of (req.headers.get("cookie") ?? "").split(";").map((c) => c.trim().split("=")[0])) {
+      if (name.endsWith(`${AUTH_COOKIE_PREFIX}.admin_session`)) {
+        res.cookies.set(name, "", { path: "/", maxAge: 0, secure: name.startsWith("__Secure-"), httpOnly: true, sameSite: "lax" });
+      }
+    }
+    return res;
+  }
+  const res = await auth.api.stopImpersonating({ headers: req.headers, asResponse: true });
+  if (res.ok) {
+    const [admin] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, imp.adminUserId));
+    await recordAdminAction({
+      adminUserId: imp.adminUserId,
+      adminEmail: admin?.email ?? "",
+      action: "impersonate_stop",
+      targetUserId: imp.targetUserId,
+      targetEmail: imp.targetEmail,
+      headers: req.headers,
+    });
+  }
+  return res;
 }

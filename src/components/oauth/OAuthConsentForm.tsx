@@ -10,12 +10,14 @@ export function OAuthConsentForm({
   clientHost,
   redirectTarget,
   companyName,
+  companyId,
   scopes,
 }: {
   clientName: string;
   clientHost: string | null;
   redirectTarget: string | null;
   companyName: string;
+  companyId: string;
   scopes: Array<{ id: string; label: string }>;
 }) {
   const [pending, setPending] = useState<"accept" | "deny" | null>(null);
@@ -24,6 +26,15 @@ export function OAuthConsentForm({
   async function decide(accept: boolean) {
     setPending(accept ? "accept" : "deny");
     setError(null);
+    if (accept) {
+      // Výběr firmy se mohl mezitím změnit v jiné záložce: povolit jen zobrazenou firmu.
+      const check = await fetch(`/api/oauth/company?expected=${encodeURIComponent(companyId)}`);
+      if (!check.ok) {
+        setError("Výběr firmy se mezitím změnil. Spusťte připojení v asistentovi znovu.");
+        setPending(null);
+        return;
+      }
+    }
     const { data, error: err } = await authClient.oauth2.consent({ accept });
     if (err) {
       setError(err.message ?? "Rozhodnutí se nepodařilo uložit. Spusťte připojení v asistentovi znovu.");

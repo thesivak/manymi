@@ -80,6 +80,8 @@ interface EditableItem {
   unitPriceStr: string;
   vatRate: number;
   catalogItemId?: string | null;
+  /** Režim ceny načtený z uloženého řádku (např. z importu); zachová se, dokud uživatel nezmění režim dokladu. */
+  priceType?: PriceType;
 }
 
 export interface InvoiceEditorProps {
@@ -141,6 +143,7 @@ export function InvoiceEditorClient({
     initialData.exchangeRateMilli ?? 1000,
   );
   const [cnbDate, setCnbDate] = useState<string>("");
+  const initialPriceType: PriceType = initialData.priceType ?? "without_vat";
   const [priceType, setPriceType] = useState<PriceType>(
     initialData.priceType ?? "without_vat",
   );
@@ -188,12 +191,16 @@ export function InvoiceEditorClient({
         description: it.description,
         quantityMilli: Math.max(0, parseCzechQuantityToMilli(it.quantityStr)),
         unit: it.unit || "ks",
-        unitPriceMinor: Math.max(0, parseCzechAmountToMinor(it.unitPriceStr)),
-        priceType,
+        // Dobropis má záporné ceny; jinde záporná cena nedává smysl.
+        unitPriceMinor:
+          docType === "credit_note"
+            ? parseCzechAmountToMinor(it.unitPriceStr)
+            : Math.max(0, parseCzechAmountToMinor(it.unitPriceStr)),
+        priceType: it.priceType && priceType === initialPriceType ? it.priceType : priceType,
         catalogItemId: it.catalogItemId ?? null,
         vatRate: it.vatRate,
       })),
-    [items, priceType],
+    [items, priceType, docType, initialPriceType],
   );
 
   const totals = useMemo(

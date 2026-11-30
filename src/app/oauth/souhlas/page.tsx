@@ -72,7 +72,7 @@ export default async function OAuthConsentPage({
   const clientName = (client as { client_name?: string } | null)?.client_name?.trim() || "Neznámá aplikace";
   // Ověřená identita jen u CIMD (client_id je URL dokumentu na doméně aplikace).
   // client_uri z dynamické registrace si aplikace uvádí sama — jako identitu ho nezobrazujeme.
-  const verifiedHost = clientId.startsWith("https://") ? safeHost(clientId) : null;
+  const verifiedHost = client && clientId.startsWith("https://") ? safeHost(clientId) : null;
   const scopes = (sp.scope ?? "").split(" ").filter(Boolean);
   // Skutečný cíl přesměrování je podstatnější než název, který si aplikace zvolila sama.
   const redirectTarget = sp.redirect_uri ? redirectLabel(sp.redirect_uri) : null;
@@ -84,6 +84,7 @@ export default async function OAuthConsentPage({
         clientHost={verifiedHost}
         redirectTarget={redirectTarget}
         companyName={selectedCompany.name}
+        companyId={selectedCompany.id}
         scopes={scopes.map((s) => ({ id: s, label: SCOPE_LABELS[s] ?? s }))}
       />
     </AuthShell>
@@ -93,10 +94,11 @@ export default async function OAuthConsentPage({
 function redirectLabel(uri: string): string | null {
   try {
     const url = new URL(uri);
+    const full = `${url.protocol}//${url.host}${url.pathname}`.slice(0, 200);
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]") {
-      return "aplikace na tomto počítači (localhost)";
+      return `aplikace na tomto počítači (${full})`;
     }
-    return url.protocol === "https:" || url.protocol === "http:" ? url.host : `${url.protocol}//…`;
+    return full;
   } catch {
     return null;
   }

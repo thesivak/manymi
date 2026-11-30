@@ -13,6 +13,9 @@ import { getAuthContext } from "@/lib/auth";
 import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
 import { isUniqueViolation } from "@/lib/domain/numbering";
+import { lockInvoice } from "@/lib/domain/settlement";
+
+class InvoiceConflict extends Error {}
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 
 const itemSchema = z.object({
@@ -141,29 +144,27 @@ export async function PATCH(
   const input = parsed.data;
   const now = new Date().toISOString();
 
-  if (input.action === "cancel") {
-    if (existing.paidMinor !== 0) {
-      return NextResponse.json(
-        { error: "Fakturu s evidovanou úhradou nelze stornovat. Nejdřív úhradu zrušte nebo vystavte dobropis." },
-        { status: 409 },
-      );
-    }
-    await db
-      .update(invoices)
-      .set({ status: "cancelled", updatedAt: now })
-      .where(eq(invoices.id, existing.id));
-    return NextResponse.json({ ok: true, status: "cancelled" });
-  }
-
-  if (input.action === "restore") {
-    if (existing.status !== "cancelled") {
-      return NextResponse.json({ error: "Obnovit lze jen stornovanou fakturu." }, { status: 409 });
-    }
-    await db
-      .update(invoices)
-      .set({ status: "issued", updatedAt: now })
-      .where(eq(invoices.id, existing.id));
-    return NextResponse.json({ ok: true, status: "issued" });
+  // Storno a obnovení nad uzamčeným řádkem: souběžně zapsaná úhrada se nesmí přehlédnout.
+  if (input.action === "cancel" || input.action === "restore") {
+    const action = input.action;
+    const result = await db.transaction(async (tx) => {
+      const inv = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
+      if (!inv) return { status: 404 as const, error: "Faktura nenalezena." };
+      if (action === "cancel" && inv.paidMinor !== 0) {
+        return {
+          status: 409 as const,
+          error: "Fakturu s evidovanou úhradou nelze stornovat. Nejdřív úhradu zrušte nebo vystavte dobropis.",
+        };
+      }
+      if (action === "restore" && inv.status !== "cancelled") {
+        return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
+      }
+      const nextStatus = action === "cancel" ? "cancelled" : "issued";
+      await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
+      return { status: 200 as const, nextStatus };
+    });
+    if (result.status !== 200) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json({ ok: true, status: result.nextStatus });
   }
 
   const currentBank = JSON.parse(existing.bankSnapshotJson);
@@ -236,17 +237,20 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
-  // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
-  if (existing.paidMinor > 0 && totals.totalMinor < existing.paidMinor) {
-    return NextResponse.json(
-      { error: "Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady." },
-      { status: 409 },
-    );
-  }
+
 
   // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
   try {
   await db.transaction(async (tx) => {
+    // Kontroly nad uzamčeným řádkem (souběžná úhrada nebo storno mezi načtením a uložením).
+    const locked = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
+    if (!locked || locked.status !== existing.status) {
+      throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
+    }
+    // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
+    if (locked.paidMinor > 0 && totals.totalMinor < locked.paidMinor) {
+      throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
+    }
     await tx
       .update(invoices)
       .set({
@@ -321,6 +325,9 @@ export async function PATCH(
     }
   });
   } catch (err) {
+    if (err instanceof InvoiceConflict) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     if (isUniqueViolation(err)) {
       return NextResponse.json({ error: `Číslo dokladu ${nextNumber} už ve firmě existuje.` }, { status: 409 });
     }

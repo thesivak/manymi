@@ -4,7 +4,7 @@ import { z } from "zod";
 import { hasAccess } from "@/lib/access-db";
 import { hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
 import { auth } from "@/lib/better-auth";
-import { setOAuthCompanySelection } from "@/lib/oauth/company-selection";
+import { getOAuthCompanySelection, setOAuthCompanySelection } from "@/lib/oauth/company-selection";
 
 // Výběr firmy v OAuth toku připojení AI asistenta (stránka /oauth/firma).
 // Ukládá se k aktuální session, aktivní firmu v aplikaci nemění.
@@ -28,5 +28,17 @@ export async function POST(req: Request) {
     companyId: parsed.data.companyId,
   });
   if (!ok) return NextResponse.json({ error: "K této firmě nemáte přístup." }, { status: 403 });
+  return NextResponse.json({ ok: true });
+}
+
+/** Kontrola před povolením: aktuální výběr v tomto OAuth toku je firma zobrazená na souhlasu. */
+export async function GET(req: Request) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const expected = new URL(req.url).searchParams.get("expected") ?? "";
+  const current = await getOAuthCompanySelection(session.session.id, session.user.id);
+  if (!current || current !== expected) {
+    return NextResponse.json({ error: "Výběr firmy se změnil." }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

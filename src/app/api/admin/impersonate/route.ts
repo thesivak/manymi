@@ -28,15 +28,18 @@ export async function POST(req: Request) {
   }
 
   await ensureSuperadminRole(admin.user.id, admin.user.email);
-  await recordAdminAction({
-    adminUserId: admin.user.id,
-    adminEmail: admin.user.email,
-    action: "impersonate_start",
-    targetUserId: target.id,
-    targetEmail: target.email,
-    reason: parsed.data.reason,
-    headers: req.headers,
-  });
-
-  return auth.api.impersonateUser({ body: { userId: target.id }, headers: req.headers, asResponse: true });
+  const res = await auth.api.impersonateUser({ body: { userId: target.id }, headers: req.headers, asResponse: true });
+  // Audit jen skutečně zahájené impersonace (HTTP cesta pluginu je vypnutá, jiná cesta není).
+  if (res.ok) {
+    await recordAdminAction({
+      adminUserId: admin.user.id,
+      adminEmail: admin.user.email,
+      action: "impersonate_start",
+      targetUserId: target.id,
+      targetEmail: target.email,
+      reason: parsed.data.reason,
+      headers: req.headers,
+    });
+  }
+  return res;
 }

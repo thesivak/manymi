@@ -174,6 +174,7 @@ export default async function InvoiceDetailPage({
             unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
             vatRate: it.vatRate,
             catalogItemId: it.catalogItemId,
+            priceType: (it.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
           })),
         }}
       />

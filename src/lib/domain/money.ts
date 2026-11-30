@@ -138,7 +138,7 @@ export function calculateInvoiceTotals(params: {
   let totalMinor = rawTotalMinor;
 
   if (params.roundToWhole) {
-    const roundedCzk = Math.round(rawTotalMinor / 100) * 100;
+    const roundedCzk = roundMinor(rawTotalMinor / 100) * 100;
     roundingMinor = roundedCzk - rawTotalMinor;
     totalMinor = roundedCzk;
   }

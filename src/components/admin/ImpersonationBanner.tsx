@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 /** Výrazný pruh během impersonace: superadmin vždy ví, za koho právě jedná. */
-export function ImpersonationBanner({ email }: { email: string }) {
+export function ImpersonationBanner({ email }: { email: string | null }) {
   const [pending, setPending] = useState(false);
 
   async function stop() {
@@ -16,7 +16,13 @@ export function ImpersonationBanner({ email }: { email: string }) {
     <div className="impersonation-banner" role="status">
       <div className="container impersonation-banner__in">
         <span>
-          Jste přihlášen jako <strong>{email}</strong> (impersonace, nejdéle 30 minut).
+          {email ? (
+            <>
+              Jste přihlášen jako <strong>{email}</strong> (impersonace jen pro čtení, nejdéle 30 minut).
+            </>
+          ) : (
+            "Impersonace vypršela. Pro návrat k úpravám ji ukončete."
+          )}
         </span>
         <button type="button" onClick={stop} disabled={pending}>
           {pending ? "Ukončuji…" : "Ukončit a vrátit se"}

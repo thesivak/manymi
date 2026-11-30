@@ -40,7 +40,9 @@ export function safeNextPath(next: string | undefined): string {
     const base = "https://app.invalid";
     const url = new URL(next, base);
     if (url.origin !== base) return "/";
-    return `${url.pathname}${url.search}${url.hash}`;
+    const result = `${url.pathname}${url.search}${url.hash}`;
+    // Normalizace může vytvořit "//host" — výsledný řetězec musí zůstat relativní cestou.
+    return result.startsWith("/") && !result.startsWith("//") ? result : "/";
   } catch {
     return "/";
   }

@@ -162,15 +162,15 @@ describe("exporty berou uložené částky dokladu (council review)", () => {
 
   it("Pohoda rozepíše DPH podle sazeb a cizí měnu přepočte do Kč", () => {
     const items = [
-      { ...SAMPLE_INVOICE.items[0], vatRate: 21, subtotalMinor: 10000, vatMinor: 2100, totalMinor: 12100 },
-      { ...SAMPLE_INVOICE.items[0], vatRate: 12, subtotalMinor: 10000, vatMinor: 1200, totalMinor: 11200 },
+      { ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21, subtotalMinor: 10000, vatMinor: 2100, totalMinor: 12100 },
+      { ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 12, subtotalMinor: 10000, vatMinor: 1200, totalMinor: 11200 },
     ];
-    const czk = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, items }]);
+    const czk = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items }]);
     expect(czk).toContain("<typ:priceHigh>100.00</typ:priceHigh>");
     expect(czk).toContain("<typ:priceLow>100.00</typ:priceLow>");
     expect(czk).toContain("<typ:priceLowVAT>12.00</typ:priceLowVAT>");
 
-    const eur = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, items, currency: "EUR", exchangeRateMilli: 25000 }]);
+    const eur = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, currency: "EUR", exchangeRateMilli: 25000 }]);
     expect(eur).toContain("<typ:priceHigh>2500.00</typ:priceHigh>");
     expect(eur).toContain("<typ:ids>EUR</typ:ids>");
     expect(eur).toContain("<inv:foreignCurrency>");
@@ -211,5 +211,24 @@ describe("zaokrouhlení DPH (council review)", () => {
     });
     expect(credit.vatTotalMinor).toBe(-invoice.vatTotalMinor);
     expect(credit.totalMinor).toBe(-invoice.totalMinor);
+  });
+});
+
+describe("council kolo 2", () => {
+  it("zaokrouhlení na celé koruny je symetrické", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const a = calculateInvoiceTotals({ items: [{ quantityMilli: 1000, unitPriceMinor: 10050, vatRate: 0 }], vatMode: "non_vat", roundToWhole: true });
+    const b = calculateInvoiceTotals({ items: [{ quantityMilli: 1000, unitPriceMinor: -10050, vatRate: 0 }], vatMode: "non_vat", roundToWhole: true });
+    expect(b.totalMinor).toBe(-a.totalMinor);
+  });
+
+  it("ISDOC rozpis DPH počítá po slevě stejně jako hlavička", () => {
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      discountPercent: 10,
+      vatMode: "standard",
+      items: [{ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21 }],
+    });
+    expect(xml).toContain("<TaxableAmount>90.00</TaxableAmount>");
   });
 });

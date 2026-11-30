@@ -81,9 +81,9 @@ export default async function SuperadminPage() {
       <section className="admin-section" id="uzivatele">
         <h2 className="h3">Uživatelé ({users.length})</h2>
         <p className="admin-note">
-          „Přihlásit se jako“ otevře aplikaci očima uživatele na 30 minut (podpora). Každé převzetí se
-          zapíše do auditu. Za uživatele nejde potvrdit podmínky, smazat účet, připojit AI asistenta ani
-          vytvořit API klíč. Používejte jen na žádost uživatele.
+          „Přihlásit se jako“ otevře aplikaci očima uživatele na 30 minut v režimu jen pro čtení
+          (podpora): za uživatele nejde nic změnit ani potvrdit. Každé převzetí se zapíše do auditu.
+          Používejte jen na žádost uživatele.
         </p>
         <Table>
           <TableHeader>
