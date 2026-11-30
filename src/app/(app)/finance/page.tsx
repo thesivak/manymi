@@ -65,7 +65,8 @@ export default async function FinancePage() {
       isDefault: true,
       createdAt,
     };
-    await db.insert(cashRegisters).values(newReg);
+    // Během impersonace (jen pro čtení) pokladnu jen zobrazíme, do DB ji nezapíšeme.
+    if (!ctx.impersonating) await db.insert(cashRegisters).values(newReg);
     registers = [newReg];
   }
 

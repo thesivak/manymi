@@ -52,6 +52,24 @@ export default async function AuthenticatedLayout({
 
   const ctx = await getAuthContext();
   if (!ctx) {
+    // Impersonace uživatele bez firmy: žádné přesměrování (sign-in by vrátil zpět na "/"),
+    // jen vysvětlení a možnost impersonaci ukončit.
+    if (sessionUser.impersonating) {
+      return (
+        <>
+          <ImpersonationBanner email={sessionUser.email} />
+          <main className="auth-wrap">
+            <Alert>
+              <AlertTitle>Uživatel zatím nemá firmu</AlertTitle>
+              <AlertDescription>
+                Účet {sessionUser.email} ještě nemá žádnou firmu, v aplikaci tedy není co zobrazit.
+                Firmu za něj během impersonace (jen pro čtení) založit nelze.
+              </AlertDescription>
+            </Alert>
+          </main>
+        </>
+      );
+    }
     redirect("/sign-in");
   }
 

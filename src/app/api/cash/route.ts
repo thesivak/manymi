@@ -16,7 +16,10 @@ export async function GET() {
     .where(eq(cashRegisters.companyId, ctx.activeCompany.id))
     .orderBy(asc(cashRegisters.createdAt));
 
-  if (registers.length === 0) {
+  if (registers.length === 0 && ctx.impersonating) {
+    // Během impersonace (jen pro čtení) výchozí pokladnu nezakládáme.
+    registers = [];
+  } else if (registers.length === 0) {
     const id = crypto.randomUUID();
     await db.insert(cashRegisters).values({
       id,

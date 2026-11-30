@@ -245,3 +245,16 @@ describe("council kolo 4", () => {
     expect(xml).toContain("<TaxAmount>0.01</TaxAmount>");
   });
 });
+
+describe("council kolo 4 — Claude A", () => {
+  it("2 × 101,50 Kč při 21 %: rozpis DPH v ISDOC sedí s hlavičkou (42,63 Kč)", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const lineItems = [0, 1].map(() => ({ quantityMilli: 1000, unitPriceMinor: 10150, vatRate: 21 }));
+    const t = calculateInvoiceTotals({ items: lineItems, vatMode: "standard", roundToWhole: false });
+    expect(t.vatTotalMinor).toBe(4263);
+    const items = t.items.map((row, i) => ({ ...SAMPLE_INVOICE.items[0], ...lineItems[i], subtotalMinor: row.subtotalMinor, vatMinor: row.vatMinor, totalMinor: row.totalMinor }));
+    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: t.subtotalMinor, vatTotalMinor: t.vatTotalMinor, totalMinor: t.totalMinor });
+    const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
+    expect(sub).toEqual(["42.63"]);
+  });
+});
