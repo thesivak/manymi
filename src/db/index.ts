@@ -133,12 +133,14 @@ const BOOTSTRAP_STATEMENTS = [
     doc_type TEXT NOT NULL DEFAULT 'invoice',
     name TEXT NOT NULL,
     prefix TEXT NOT NULL DEFAULT '',
+    separator TEXT NOT NULL DEFAULT '-',
     year INTEGER NOT NULL,
     next_number INTEGER NOT NULL DEFAULT 1,
     padding INTEGER NOT NULL DEFAULT 4,
     is_default BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TEXT NOT NULL
   )`,
+  `ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS separator TEXT NOT NULL DEFAULT '-'`,
   `CREATE UNIQUE INDEX IF NOT EXISTS number_sequences_unique_idx ON number_sequences(company_id, doc_type, prefix, year)`,
   `CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY NOT NULL,
@@ -491,7 +493,7 @@ const BOOTSTRAP_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS api_keys_company_idx ON api_keys(company_id)`,
 ];
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymySchemaInit) {

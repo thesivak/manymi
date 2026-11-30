@@ -151,9 +151,10 @@ export function formatInvoiceNumber(
   year: number,
   sequenceNumber: number,
   padding = 4,
+  separator = "-",
 ): string {
   const padded = String(sequenceNumber).padStart(padding, "0");
-  return `${prefix}${year}-${padded}`;
+  return `${prefix}${year}${separator}${padded}`;
 }
 
 export function extractVariableSymbol(invoiceNumber: string): string {

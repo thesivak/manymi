@@ -129,7 +129,13 @@ export default async function InvoiceDetailPage({
         sequences={seqRows.map((s) => ({
           id: s.id,
           name: s.name,
-          nextFormatted: formatInvoiceNumber(s.prefix, s.year, s.nextNumber, s.padding),
+          nextFormatted: formatInvoiceNumber(
+            s.prefix,
+            s.year,
+            s.nextNumber,
+            s.padding,
+            s.separator,
+          ),
         }))}
         initialData={{
           docType: (inv.docType as SalesDocType) || "invoice",

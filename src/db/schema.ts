@@ -113,6 +113,7 @@ export const numberSequences = pgTable(
     docType: text("doc_type").notNull().default("invoice"), // invoice | proforma | tax_document | credit_note | quote | sales_receipt | received_invoice
     name: text("name").notNull(),
     prefix: text("prefix").notNull().default(""),
+    separator: text("separator").notNull().default("-"),
     year: integer("year").notNull(),
     nextNumber: integer("next_number").notNull().default(1),
     padding: integer("padding").notNull().default(4),
