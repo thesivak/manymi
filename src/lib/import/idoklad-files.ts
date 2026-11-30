@@ -127,6 +127,14 @@ const MAX_XLSX_COLUMNS = 512;
 const MAX_XLSX_ROWS = 100000;
 const MAX_XLSX_CELLS = 2_000_000;
 
+/** Překročený limit importu: celý import odmítneme, nesmí se tiše zkrátit ani přeskočit. */
+export class ImportLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ImportLimitError";
+  }
+}
+
 /** Rozpočet rozbalení sdílený celým importem (i vnořenými ZIPy a XLSX). */
 export interface UnzipBudget {
   bytes: number;
@@ -144,7 +152,7 @@ export function safeUnzip(bytes: Uint8Array, budget: UnzipBudget = newUnzipBudge
       budget.entries += 1;
       budget.bytes += file.originalSize;
       if (budget.entries > MAX_ZIP_ENTRIES || budget.bytes > MAX_UNZIPPED_BYTES) {
-        throw new Error("Archiv je po rozbalení příliš velký.");
+        throw new ImportLimitError("Archiv je po rozbalení příliš velký.");
       }
       return true;
     },
@@ -207,7 +215,7 @@ export function parseXlsxSheets(
     const rows: string[][] = [];
 
     if (rawRows.length > MAX_XLSX_ROWS) {
-      throw new Error(`List má víc než ${MAX_XLSX_ROWS} řádků — rozdělte ho prosím na menší soubory.`);
+      throw new ImportLimitError(`List má víc než ${MAX_XLSX_ROWS} řádků — rozdělte ho prosím na menší soubory.`);
     }
     for (const row of rawRows) {
       const cells = asArr(row.c);
@@ -218,7 +226,7 @@ export function parseXlsxSheets(
         const colIdx = colLetters ? colLettersToIndex(colLetters) : outRow.length;
         // Excel má nejvýš 16 384 sloupců; vyšší odkaz (např. ZZZZZZ1) by alokoval obří řádek.
         if (colIdx < 0 || colIdx >= MAX_XLSX_COLUMNS) {
-          throw new Error(`Tabulka má víc než ${MAX_XLSX_COLUMNS} sloupců — takový soubor neumíme importovat.`);
+          throw new ImportLimitError(`Tabulka má víc než ${MAX_XLSX_COLUMNS} sloupců — takový soubor neumíme importovat.`);
         }
         const cellType = str(c["@_t"]);
         let value = "";
@@ -241,7 +249,7 @@ export function parseXlsxSheets(
         }
 
         budget.cells += colIdx + 1 - Math.min(outRow.length, colIdx + 1);
-        if (budget.cells > MAX_XLSX_CELLS) throw new Error("Tabulka je pro import příliš velká.");
+        if (budget.cells > MAX_XLSX_CELLS) throw new ImportLimitError("Tabulka je pro import příliš velká.");
         while (outRow.length < colIdx) outRow.push("");
         outRow[colIdx] = value;
       }
@@ -1434,6 +1442,7 @@ export function buildBundleFromFiles(
           processSingleFile(inner, entries[inner], depth + 1);
         }
       } catch (err) {
+        if (err instanceof ImportLimitError) throw new ImportLimitError(`Archiv „${name}“: ${err.message}`);
         acc.warnings.push(
           `Archiv „${name}“ se nepodařilo rozbalit: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -1448,6 +1457,7 @@ export function buildBundleFromFiles(
           parseTableIntoAccumulator(sheet.rows, `${name}:${sheet.name}`, acc);
         }
       } catch (err) {
+        if (err instanceof ImportLimitError) throw new ImportLimitError(`Excel „${name}“: ${err.message}`);
         acc.warnings.push(
           `Excel „${name}“ se nepodařilo načíst: ${err instanceof Error ? err.message : String(err)}`,
         );

@@ -9,6 +9,16 @@ export const metadata: Metadata = {
   description:
     "Kompletní česká online fakturace: prodej, nákup, banka, pokladna, sklad, export pro účetní a AI asistent přes MCP. Všechny funkce v jednom předplatném.",
   alternates: { canonical: "/" },
+  openGraph: {
+    title: "Manymi — česká fakturace stavěná pro AI",
+    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
+    url: "/",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Manymi — česká fakturace stavěná pro AI",
+    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
+  },
 };
 
 const NBSP = " ";

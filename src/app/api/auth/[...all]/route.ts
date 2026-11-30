@@ -28,6 +28,7 @@ type GuardResult = { blocked: Response } | { impersonated: boolean };
 async function impersonationGuard(req: Request): Promise<GuardResult> {
   let current;
   try {
+    await ensureDatabaseReady();
     current = await auth.api.getSession({ headers: req.headers, query: { disableRefresh: true } });
   } catch {
     return { blocked: NextResponse.json({ error: "Ověření přihlášení se nezdařilo. Zkuste to znovu." }, { status: 503 }) };
@@ -39,10 +40,10 @@ async function impersonationGuard(req: Request): Promise<GuardResult> {
   // Tvrdý limit 30 minut od vzniku: vypršelou impersonační session rovnou zrušíme.
   if (isExpiredImpersonation(session)) {
     await auth.api.signOut({ headers: req.headers }).catch(() => undefined);
-    // Nové přihlášení, odhlášení, registrace, reset hesla a návrat z Google musí projít.
+    // Nové přihlášení, odhlášení, registrace, reset hesla (i odkaz z e-mailu) a návrat z Google musí projít.
     const passThrough =
       (req.method !== "GET" && IMPERSONATION_ALLOWED_POSTS.has(path)) ||
-      (req.method === "GET" && path.startsWith("/api/auth/callback/"));
+      (req.method === "GET" && (path.startsWith("/api/auth/callback/") || path.startsWith("/api/auth/reset-password/")));
     if (passThrough) return { impersonated: false };
     return { blocked: NextResponse.json({ error: "Impersonace vypršela." }, { status: 401 }) };
   }
@@ -61,14 +62,12 @@ function withoutRefresh(req: Request): Request {
 }
 
 export async function GET(req: Request) {
-  await ensureDatabaseReady();
   const guard = await impersonationGuard(req);
   if ("blocked" in guard) return guard.blocked;
   return handlers.GET(guard.impersonated ? withoutRefresh(req) : req);
 }
 
 export async function POST(req: Request) {
-  await ensureDatabaseReady();
   const guard = await impersonationGuard(req);
   if ("blocked" in guard) return guard.blocked;
   return handlers.POST(req);

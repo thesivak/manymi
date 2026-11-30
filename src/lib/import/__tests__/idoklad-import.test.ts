@@ -937,4 +937,14 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
     expect(a).not.toBe(c);
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
+
+  it("nadlimitní XLSX odmítne celý import se srozumitelnou chybou (nic se tiše nevynechá)", () => {
+    const wide = [Array.from({ length: 600 }, (_, i) => `Sloupec ${i}`)];
+    const xlsx = makeXlsxBytes("Faktury", wide);
+    expect(() => buildBundleFromFiles([{ name: "export.xlsx", bytes: xlsx }])).toThrow(
+      /Excel „export\.xlsx“: .*512 sloupců/,
+    );
+    const zipped = zipSync({ "export.xlsx": xlsx });
+    expect(() => buildBundleFromFiles([{ name: "balik.zip", bytes: zipped }])).toThrow(/Archiv „balik\.zip“: Excel „export\.xlsx“/);
+  });
 });

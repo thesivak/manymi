@@ -94,12 +94,12 @@ export default async function OAuthConsentPage({
 function redirectLabel(uri: string): string | null {
   try {
     const url = new URL(uri);
-    // Celý cíl včetně dotazu a fragmentu, nic se nezkracuje (zalomí se v layoutu).
-    const full = `${url.protocol}//${url.host}${url.pathname}${url.search}${url.hash}`;
+    // Celý cíl přesně tak, jak ho klient zaregistroval (i nativní schéma bez hostu), nic se
+    // nezkracuje (zalomí se v layoutu).
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]") {
-      return `aplikace na tomto počítači (${full})`;
+      return `aplikace na tomto počítači (${uri})`;
     }
-    return full;
+    return uri;
   } catch {
     return null;
   }

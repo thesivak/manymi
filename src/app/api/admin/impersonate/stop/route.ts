@@ -13,9 +13,12 @@ export async function POST(req: Request) {
     // middleware dál držel režim jen pro čtení. Vypršelou impersonační session zrušíme.
     const impersonatedLeft = await isImpersonating(req.headers);
     if (impersonatedLeft) {
-      try {
-        await auth.api.signOut({ headers: req.headers });
-      } catch {
+      // Better Auth chybu mazání session v DB jen zaloguje; proto ověříme, že session opravdu zmizela.
+      const revoked = await auth.api
+        .signOut({ headers: req.headers })
+        .then(async () => !(await isImpersonating(req.headers)))
+        .catch(() => false);
+      if (!revoked) {
         return NextResponse.json({ error: "Impersonaci se nepodařilo ukončit." }, { status: 500 });
       }
     }
