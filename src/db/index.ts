@@ -554,9 +554,18 @@ const BOOTSTRAP_STATEMENTS = [
     accepted_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS legal_acceptances_user_idx ON legal_acceptances(user_id, documents_version)`,
+  // Waitlist uzavřené bety (landing page)
+  `CREATE TABLE IF NOT EXISTS waitlist_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    email TEXT NOT NULL,
+    name TEXT,
+    company TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS waitlist_entries_email_idx ON waitlist_entries(email)`,
 ];
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

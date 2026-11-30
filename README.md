@@ -31,6 +31,12 @@ pnpm test                    # unit, integrační, ARES, Supabase, PDF a MCP tes
 pnpm build && pnpm start     # produkční build a spuštění
 ```
 
+## Domény, landing page a waitlist
+
+- **manymi.cz:** landing page s ceníkem (`src/app/(site)/site`; middleware přepisuje `/` na `/site`), waitlist (`/waitlist`) a právní stránky. Ostatní cesty se přesměrují (308) na aplikaci, `/api/*` zůstává dostupné kvůli existujícím MCP klientům.
+- **app.manymi.cz:** samotná aplikace. Lokálně a na Vercel preview běží aplikace na `/` a landing page na `/site`.
+- **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvánka = přidat e-mail do `ALLOWED_EMAILS` na Vercelu a poslat odkaz `https://app.manymi.cz/sign-up`.
+
 ## Nasazování a CI
 
 Produkce na **manymi.cz** se nasazuje pouze po sloučení Pull Requestu do `main`. Do `main` se neposílají přímé pushe; změny procházejí PR. Feature a fix větve dostávají Vercel preview deploymenty pro kontrolu před sloučením.

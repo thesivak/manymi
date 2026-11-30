@@ -2,14 +2,15 @@ import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/archivo";
 import "@fontsource-variable/inter";
 import "./globals.css";
+import { SITE_URL } from "@/lib/site-urls";
 
 const description =
-  "Minimalistická česká online fakturace pro OSVČ a malé firmy. Vydané faktury, ARES, SPAYD QR platby a čistý A4 PDF export.";
+  "Minimalistická česká online fakturace. Vydané faktury, ARES, SPAYD QR platby a čistý A4 PDF export.";
 
 // Icons (favicon.ico, icon.svg, apple-icon.png, opengraph-image.png) and manifest.ts
 // live next to this file and are picked up by Next.js file conventions.
 export const metadata: Metadata = {
-  metadataBase: new URL("https://www.manymi.cz"),
+  metadataBase: new URL(SITE_URL),
   title: "Manymi — fakturace",
   description,
   applicationName: "Manymi",

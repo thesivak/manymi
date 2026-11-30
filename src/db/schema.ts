@@ -92,6 +92,22 @@ export const authSchema = {
 };
 
 /**
+ * Waitlist uzavřené bety (formulář na manymi.cz/waitlist). Pozvánku = přidání e-mailu
+ * do ALLOWED_EMAILS; záznam se maže po pozvání, nejpozději po 12 měsících (Zásady, čl. 3).
+ */
+export const waitlistEntries = pgTable(
+  "waitlist_entries",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    name: text("name"),
+    company: text("company"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [uniqueIndex("waitlist_entries_email_idx").on(table.email)],
+);
+
+/**
  * Doklad o přijetí právních dokumentů (obchodní podmínky + DPA + zásady).
  * Záměrně bez cizího klíče na uživatele: záznam slouží jako důkaz
  * i po zrušení účtu (viz Zásady zpracování osobních údajů).
