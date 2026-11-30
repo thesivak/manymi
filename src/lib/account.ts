@@ -155,6 +155,7 @@ export interface AccountDeletionPlan {
 /** Firmy, kde je uživatel jediným vlastníkem, se smažou; z ostatních uživatel jen odejde. */
 export async function planAccountDeletion(userId: string): Promise<AccountDeletionPlan> {
   await ensureDatabaseReady();
+  // tenant-scope: firmy přihlášeného uživatele (podle userId)
   const mine = await db
     .select({ companyId: companyMemberships.companyId, role: companyMemberships.role, name: companies.name })
     .from(companyMemberships)
@@ -197,6 +198,7 @@ export async function deleteAccount(userId: string): Promise<AccountDeletionPlan
     if (deleteIds.length) {
       await tx.delete(companies).where(inArray(companies.id, deleteIds));
     }
+    // tenant-scope: členství mazaného uživatele (podle userId)
     await tx.delete(companyMemberships).where(eq(companyMemberships.userId, userId));
     await tx.delete(userPreferences).where(eq(userPreferences.userId, userId));
     await tx.delete(authUsers).where(eq(authUsers.id, userId));

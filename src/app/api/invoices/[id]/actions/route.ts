@@ -235,7 +235,7 @@ export async function POST(
     await db
       .update(emailLogs)
       .set({ status: delivery.status, sentAt: new Date().toISOString() })
-      .where(eq(emailLogs.id, logId));
+      .where(and(eq(emailLogs.id, logId), eq(emailLogs.companyId, ctx.activeCompany.id)));
 
     if (delivery.status === "failed") {
       return NextResponse.json(

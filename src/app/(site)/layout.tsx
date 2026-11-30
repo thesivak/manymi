@@ -1,15 +1,14 @@
 import Link from "next/link";
 import { BrandMark, BrandWord } from "@/components/Brand";
-import { headers } from "next/headers";
-import { isSiteHost } from "@/lib/host-routing";
 import { APP_URL, SITE_URL, WAITLIST_PATH } from "@/lib/site-urls";
 import { LEGAL_LINKS, OPERATOR } from "@/lib/legal/config";
 import "./site.css";
 
 // Marketing pages served on manymi.cz: the landing page (/site, shown at "/") and the waitlist.
-export default async function SiteLayout({ children }: { children: React.ReactNode }) {
-  // Na manymi.cz je landing na "/", lokálně a na preview na "/site" (tam je "/" aplikace).
-  const landing = isSiteHost((await headers()).get("host"), SITE_URL) ? "/" : "/site";
+export default function SiteLayout({ children }: { children: React.ReactNode }) {
+  // V produkci je landing na manymi.cz/, lokálně a na preview na "/site" (tam je "/" aplikace).
+  // Rozhoduje prostředí, ne hlavička Host: stránka se tak vyrenderuje staticky a servíruje z CDN.
+  const landing = process.env.VERCEL_ENV === "production" ? `${SITE_URL}/` : "/site";
   const anchor = (id: string) => `${landing}#${id}`;
   return (
     <div className="lp">

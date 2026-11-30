@@ -9,7 +9,7 @@ overrides:
 
 patchedDependencies:
   postgres@3.4.9:
-    hash: 1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3
+    hash: 2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623
     path: patches/postgres@3.4.9.patch
 
 importers:
@@ -18,13 +18,13 @@ importers:
     dependencies:
       '@better-auth/cimd':
         specifier: 1.7.23
-        version: 1.7.23(e0bf750e25536af7c2e77c46e632c4ee)
+        version: 1.7.23(4772941212e207df93f11a0f9ec26b80)
       '@better-auth/mcp':
         specifier: 1.7.23
-        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
+        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
       '@better-auth/oauth-provider':
         specifier: 1.7.23
-        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
+        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
       '@fontsource-variable/archivo':
         specifier: 5.3.0
         version: 5.3.0
@@ -42,7 +42,7 @@ importers:
         version: 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       better-auth:
         specifier: 1.7.23
-        version: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
+        version: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -51,7 +51,7 @@ importers:
         version: 2.1.1
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3))
+        version: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623))
       fast-xml-parser:
         specifier: ^5.12.1
         version: 5.12.1
@@ -72,7 +72,7 @@ importers:
         version: 0.17.2
       postgres:
         specifier: ^3.4.7
-        version: 3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)
+        version: 3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -3593,11 +3593,11 @@ snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
 
-  '@better-auth/cimd@1.7.23(e0bf750e25536af7c2e77c46e632c4ee)':
+  '@better-auth/cimd@1.7.23(4772941212e207df93f11a0f9ec26b80)':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
-      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
-      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
+      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
+      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       better-call: 1.4.5(zod@4.6.7)
 
   '@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)':
@@ -3611,12 +3611,12 @@ snapshots:
       nanostores: 1.5.5
       zod: 4.6.7
 
-  '@better-auth/drizzle-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))':
+  '@better-auth/drizzle-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.1
     optionalDependencies:
-      drizzle-orm: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3))
+      drizzle-orm: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623))
 
   '@better-auth/kysely-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.9)':
     dependencies:
@@ -3625,11 +3625,11 @@ snapshots:
     optionalDependencies:
       kysely: 0.29.9
 
-  '@better-auth/mcp@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))':
+  '@better-auth/mcp@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
-      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
-      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
+      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))
+      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       better-call: 1.4.5(zod@4.6.7)
       jose: 6.2.18
     transitivePeerDependencies:
@@ -3646,12 +3646,12 @@ snapshots:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.1
 
-  '@better-auth/oauth-provider@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))':
+  '@better-auth/oauth-provider@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)))(better-call@1.4.5(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.1
       '@better-fetch/fetch': 1.3.3
-      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
+      better-auth: 1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       better-call: 1.4.5(zod@4.6.7)
       jose: 6.2.18
       zod: 4.6.7
@@ -4929,10 +4929,10 @@ snapshots:
 
   base64-js@1.5.1: {}
 
-  better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)):
+  better-auth@1.7.23(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))(next@15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)):
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5)
-      '@better-auth/drizzle-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)))
+      '@better-auth/drizzle-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)))
       '@better-auth/kysely-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.9)
       '@better-auth/memory-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
       '@better-auth/mongo-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-call@1.4.5(zod@4.6.7))(jose@6.2.18)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
@@ -4950,7 +4950,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       drizzle-kit: 0.31.11
-      drizzle-orm: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3))
+      drizzle-orm: 0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623))
       next: 15.5.29(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -5135,11 +5135,11 @@ snapshots:
       esbuild: 0.25.12
       tsx: 4.23.15
 
-  drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)):
+  drizzle-orm@0.45.4(@libsql/client@0.15.15)(kysely@0.29.9)(postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)):
     optionalDependencies:
       '@libsql/client': 0.15.15
       kysely: 0.29.9
-      postgres: 3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3)
+      postgres: 3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623)
 
   dunder-proto@1.0.1:
     dependencies:
@@ -6241,7 +6241,7 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.2.4
 
-  postgres@3.4.9(patch_hash=1f9bf136387cfc52bf3769f586b08a3eda5e2cb10c5956d7be343d385b8fe8c3): {}
+  postgres@3.4.9(patch_hash=2a4c01f1f8ac06f4ee64f30ff49fd3ac1177230add380f6ca85e6d7283315623): {}
 
   prelude-ls@1.2.1: {}
 

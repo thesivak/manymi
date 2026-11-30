@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { IntentLink } from "@/components/IntentLink";
 import { usePathname, useRouter } from "next/navigation";
 import { Building2, Plus } from "lucide-react";
 import { useState, useTransition } from "react";
@@ -105,21 +106,19 @@ export function AppShell({
 
           <nav className="mainnav" aria-label="Hlavní navigace">
             {NAV_ITEMS.map((item) => (
-              <Link
+              <IntentLink
                 key={item.href}
                 href={item.href}
-                prefetch={true}
                 aria-current={isActive(item.href) ? "page" : undefined}
               >
                 {item.label}
-              </Link>
+              </IntentLink>
             ))}
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
-            <Link
+            <IntentLink
               href="/nastaveni"
-              prefetch={true}
               className={cn(
                 "text-sm font-medium no-underline transition-colors",
                 isActive("/nastaveni")
@@ -129,7 +128,7 @@ export function AppShell({
               aria-current={isActive("/nastaveni") ? "page" : undefined}
             >
               Nastavení
-            </Link>
+            </IntentLink>
             {!isNewInvoicePage && !isOnboardingDashboard && (
               <Button
                 asChild
@@ -137,10 +136,10 @@ export function AppShell({
                 size="sm"
                 className="h-9 px-3.5"
               >
-                <Link href="/faktury/nova" prefetch={true} aria-label="Nová faktura">
+                <IntentLink href="/faktury/nova" aria-label="Nová faktura">
                   <Plus className="size-3.5" />
                   <span className="hidden sm:inline">Nová faktura</span>
-                </Link>
+                </IntentLink>
               </Button>
             )}
             <UserMenu user={user} />
@@ -183,14 +182,13 @@ export function AppShell({
                 .filter(Boolean)
                 .join(" · ")}
             </span>
-            <Link
+            <IntentLink
               href="/nastaveni?tab=companies"
-              prefetch={true}
               className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             >
               <Plus className="size-3" />
               Přidat firmu
-            </Link>
+            </IntentLink>
           </div>
           <span className="hidden text-muted-foreground sm:inline">{todayLabel}</span>
         </div>

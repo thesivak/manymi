@@ -68,10 +68,18 @@ export async function loadSessionNoImpersonationRefresh(h: Headers) {
   return session;
 }
 
+/**
+ * Session aktuálního požadavku, načtená z databáze jen jednou: layout, stránka i helpery
+ * superadmina (impersonace) ji sdílejí místo vlastních dotazů.
+ */
+export const getRequestSession = cache(async () => {
+  await ensureDatabaseReady();
+  return loadSessionNoImpersonationRefresh(await headers());
+});
+
 /** Ověřená session z EU databáze (Better Auth), deduplikovaná v rámci požadavku. */
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
-  await ensureDatabaseReady();
-  const session = await loadSessionNoImpersonationRefresh(await headers());
+  const session = await getRequestSession();
   if (!session?.user) return null;
   // Impersonace po 30 minutách neplatí, i kdyby si session prodloužila platnost.
   if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;
@@ -81,7 +89,7 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   return { id: session.user.id, email, name, image: session.user.image ?? null, impersonating };
 });
 
-export async function hasAcceptedCurrentLegalDocuments(userId: string): Promise<boolean> {
+export const hasAcceptedCurrentLegalDocuments = cache(async (userId: string): Promise<boolean> => {
   await ensureDatabaseReady();
   const rows = await db
     .select({ id: legalAcceptances.id })
@@ -94,7 +102,7 @@ export async function hasAcceptedCurrentLegalDocuments(userId: string): Promise<
     )
     .limit(1);
   return rows.length > 0;
-}
+});
 
 export async function provisionDefaultCompanyForUser(
   userId: string,
@@ -183,14 +191,6 @@ async function computeAuthContext(): Promise<AuthContext | null> {
     const method = (await headers()).get("x-manymi-method") ?? "GET";
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) return null;
   }
-  if (!(await hasAccess(userEmail))) {
-    return null;
-  }
-  // Souhlas s aktuální verzí podmínek a DPA platí i pro API (nejen pro stránky aplikace).
-  if (!(await hasAcceptedCurrentLegalDocuments(userId))) {
-    return null;
-  }
-
   // Throttle pending-invitation scan to at most once per 60s per warm user
   const inviteCache = getInviteCheckCache();
   const lastInviteCheck = inviteCache.get(userId) ?? 0;
@@ -198,17 +198,47 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   const shouldCheckInvites =
     !impersonating && Boolean(userEmail) && Date.now() - lastInviteCheck > INVITE_CHECK_TTL_MS;
 
+  const loadMemberships = () =>
+    // tenant-scope: firmy přihlášeného uživatele (podle userId)
+    db
+      .select({
+        company: companies,
+        role: companyMemberships.role,
+      })
+      .from(companyMemberships)
+      .innerJoin(companies, eq(companyMemberships.companyId, companies.id))
+      .where(eq(companyMemberships.userId, userId))
+      .orderBy(asc(companies.createdAt));
+
+  // Všechna čtení najednou (jeden okruh do DB místo pěti za sebou). Jsou to jen čtení;
+  // nic z nich se nevrátí ani nezapíše, dokud neprojde kontrola přístupu a souhlasu.
+  const [allowed, acceptedLegal, pendingInvites, initialMemberships, prefRows] = await Promise.all([
+    hasAccess(userEmail),
+    // Souhlas s aktuální verzí podmínek a DPA platí i pro API (nejen pro stránky aplikace).
+    hasAcceptedCurrentLegalDocuments(userId),
+    shouldCheckInvites
+      // tenant-scope: pozvánky na e-mail přihlášeného uživatele
+      ? db
+          .select()
+          .from(companyInvitations)
+          .where(
+            and(
+              eq(companyInvitations.email, userEmail.toLowerCase()),
+              eq(companyInvitations.status, "pending"),
+            ),
+          )
+      : Promise.resolve([]),
+    loadMemberships(),
+    db.select().from(userPreferences).where(eq(userPreferences.userId, userId)),
+  ]);
+  if (!allowed || !acceptedLegal) {
+    return null;
+  }
+
+  let memberships = initialMemberships;
   if (shouldCheckInvites) {
     inviteCache.set(userId, Date.now());
-    const pendingInvites = await db
-      .select()
-      .from(companyInvitations)
-      .where(
-        and(
-          eq(companyInvitations.email, userEmail.toLowerCase()),
-          eq(companyInvitations.status, "pending"),
-        ),
-      );
+    let acceptedAny = false;
     for (const inv of pendingInvites) {
       // Neplatné (neznámá role) nebo prošlé pozvánky se uzavřou a nikdy nepřijmou.
       const invalidStatus = !isKnownRole(inv.role)
@@ -248,25 +278,12 @@ async function computeAuthContext(): Promise<AuthContext | null> {
             createdAt: new Date().toISOString(),
           })
           .onConflictDoNothing();
+        acceptedAny = true;
       });
     }
+    // Nové členství z pozvánky: firmy načteme znovu (stává se zřídka).
+    if (acceptedAny) memberships = await loadMemberships();
   }
-
-  const [memberships, prefRows] = await Promise.all([
-    db
-      .select({
-        company: companies,
-        role: companyMemberships.role,
-      })
-      .from(companyMemberships)
-      .innerJoin(companies, eq(companyMemberships.companyId, companies.id))
-      .where(eq(companyMemberships.userId, userId))
-      .orderBy(asc(companies.createdAt)),
-    db
-      .select()
-      .from(userPreferences)
-      .where(eq(userPreferences.userId, userId)),
-  ]);
 
   let userCompanies = memberships.map((m) => m.company);
   let roleByCompany = new Map(memberships.map((m) => [m.company.id, m.role]));
