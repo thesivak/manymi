@@ -7,7 +7,14 @@ import {
   extractVariableSymbol,
   addDaysIso,
 } from "../czech";
-import { calculateInvoiceTotals, formatCzk, parseCzechAmountToMinor } from "../money";
+import {
+  calculateInvoiceTotals,
+  formatCzk,
+  isReceivableDocType,
+  isRevenueDocType,
+  parseCzechAmountToMinor,
+  toCzkMinor,
+} from "../money";
 import { deriveInvoiceStatus } from "../invoice-status";
 import { generateInvoicePdfBuffer } from "../../pdf/invoice-pdf";
 
@@ -116,6 +123,65 @@ describe("odvození stavu faktury", () => {
       "2026-11-24",
     );
     expect(paid.derived).toBe("paid");
+  });
+
+  it("vyhodnotí nulovou vyúčtovací fakturu, daňový doklad k platbě a cenovou nabídku bez falešného stavu po splatnosti", () => {
+    const zeroSettlement = deriveInvoiceStatus(
+      {
+        status: "issued",
+        docType: "invoice",
+        totalMinor: 0,
+        paidMinor: 0,
+        dueDate: "2019-12-06",
+        paidAt: "2019-12-08T00:00:00.000Z",
+      },
+      "2026-11-30",
+    );
+    expect(zeroSettlement.derived).toBe("paid");
+    expect(zeroSettlement.remainingMinor).toBe(0);
+    expect(zeroSettlement.daysOverdue).toBe(0);
+
+    const taxDoc = deriveInvoiceStatus(
+      {
+        status: "issued",
+        docType: "tax_document",
+        totalMinor: 2722500,
+        paidMinor: 0,
+        dueDate: "2021-11-29",
+      },
+      "2026-11-30",
+    );
+    expect(taxDoc.derived).toBe("paid");
+    expect(taxDoc.remainingMinor).toBe(0);
+    expect(taxDoc.daysOverdue).toBe(0);
+
+    const quote = deriveInvoiceStatus(
+      {
+        status: "issued",
+        docType: "quote",
+        totalMinor: 5033600,
+        paidMinor: 0,
+        dueDate: "2025-02-14",
+      },
+      "2026-11-30",
+    );
+    expect(quote.derived).not.toBe("overdue");
+    expect(quote.remainingMinor).toBe(0);
+    expect(quote.daysOverdue).toBe(0);
+  });
+
+  it("přepočítává cizí měnu na Kč podle kurzu a rozlišuje typy dokladů pro přehled", () => {
+    expect(toCzkMinor(100000, "CZK", 1000)).toBe(100000);
+    expect(toCzkMinor(600000, "EUR", 24470)).toBe(14682000);
+    expect(isRevenueDocType("invoice")).toBe(true);
+    expect(isRevenueDocType("credit_note")).toBe(true);
+    expect(isRevenueDocType("sales_receipt")).toBe(true);
+    expect(isRevenueDocType("quote")).toBe(false);
+    expect(isRevenueDocType("proforma")).toBe(false);
+    expect(isRevenueDocType("tax_document")).toBe(false);
+    expect(isReceivableDocType("invoice")).toBe(true);
+    expect(isReceivableDocType("quote")).toBe(false);
+    expect(isReceivableDocType("tax_document")).toBe(false);
   });
 });
 

@@ -9,7 +9,10 @@ import {
   formatCzk,
   formatDateCz,
   formatShortDateCz,
+  isReceivableDocType,
+  isRevenueDocType,
   pluralCz,
+  toCzkMinor,
 } from "@/lib/domain/money";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { todayIso } from "@/lib/domain/czech";
@@ -49,14 +52,17 @@ export default async function DashboardPage() {
     db
       .select({
         id: invoices.id,
+        docType: invoices.docType,
         number: invoices.number,
         status: invoices.status,
         issueDate: invoices.issueDate,
         dueDate: invoices.dueDate,
         currency: invoices.currency,
+        exchangeRateMilli: invoices.exchangeRateMilli,
         totalMinor: invoices.totalMinor,
         vatTotalMinor: invoices.vatTotalMinor,
         paidMinor: invoices.paidMinor,
+        paidAt: invoices.paidAt,
         customerSnapshotJson: invoices.customerSnapshotJson,
       })
       .from(invoices)
@@ -88,9 +94,16 @@ export default async function DashboardPage() {
     ...inv,
     customer: JSON.parse(inv.customerSnapshotJson) as { name: string; ico?: string },
     derived: deriveInvoiceStatus(inv, today),
+    totalCzkMinor: toCzkMinor(inv.totalMinor, inv.currency, inv.exchangeRateMilli),
+    vatTotalCzkMinor: toCzkMinor(inv.vatTotalMinor, inv.currency, inv.exchangeRateMilli),
   }));
 
-  const activeIssued = enriched.filter((i) => i.status === "issued");
+  const activeIssued = enriched.filter(
+    (i) => i.status === "issued" && isRevenueDocType(i.docType),
+  );
+  const receivableIssued = enriched.filter(
+    (i) => i.status === "issued" && isReceivableDocType(i.docType),
+  );
 
   const thisMonthIssued = activeIssued.filter((i) => i.issueDate.startsWith(monthPrefix));
   const prevMonthIssued = activeIssued.filter((i) => i.issueDate.startsWith(prevMonthPrefix));
@@ -98,15 +111,21 @@ export default async function DashboardPage() {
     i.issueDate.startsWith(`${currentYear}-`),
   );
 
-  const monthTotalMinor = thisMonthIssued.reduce((a, i) => a + i.totalMinor, 0);
-  const monthVatOutputMinor = thisMonthIssued.reduce((a, i) => a + i.vatTotalMinor, 0);
-  const prevMonthTotalMinor = prevMonthIssued.reduce((a, i) => a + i.totalMinor, 0);
-  const yearTotalMinor = thisYearIssued.reduce((a, i) => a + i.totalMinor, 0);
+  const monthTotalMinor = thisMonthIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
+  const monthVatOutputMinor = thisMonthIssued.reduce((a, i) => a + i.vatTotalCzkMinor, 0);
+  const prevMonthTotalMinor = prevMonthIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
+  const yearTotalMinor = thisYearIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
 
-  const unpaidInvoices = activeIssued.filter((i) => i.derived.remainingMinor > 0);
-  const unpaidTotalMinor = unpaidInvoices.reduce((a, i) => a + i.derived.remainingMinor, 0);
-  const overdueInvoices = activeIssued.filter((i) => i.derived.derived === "overdue");
-  const overdueTotalMinor = overdueInvoices.reduce((a, i) => a + i.derived.remainingMinor, 0);
+  const unpaidInvoices = receivableIssued.filter((i) => i.derived.remainingMinor > 0);
+  const unpaidTotalMinor = unpaidInvoices.reduce(
+    (a, i) => a + toCzkMinor(i.derived.remainingMinor, i.currency, i.exchangeRateMilli),
+    0,
+  );
+  const overdueInvoices = receivableIssued.filter((i) => i.derived.derived === "overdue");
+  const overdueTotalMinor = overdueInvoices.reduce(
+    (a, i) => a + toCzkMinor(i.derived.remainingMinor, i.currency, i.exchangeRateMilli),
+    0,
+  );
 
   const oldestOverdue = [...overdueInvoices].sort(
     (a, b) => b.derived.daysOverdue - a.derived.daysOverdue,
@@ -147,7 +166,7 @@ export default async function DashboardPage() {
       monthIndex: idx,
       shortLabel: czechMonthShort(idx),
       fullLabel: czechMonthName(idx),
-      totalMinor: rows.reduce((a, r) => a + r.totalMinor, 0),
+      totalMinor: rows.reduce((a, r) => a + r.totalCzkMinor, 0),
       count: rows.length,
       isFuture: idx + 1 > currentMonth,
       isCurrent: idx + 1 === currentMonth,
@@ -163,7 +182,7 @@ export default async function DashboardPage() {
         )
       : 0;
 
-  const recentInvoices = enriched.slice(0, 6);
+  const recentInvoices = enriched.filter((i) => isRevenueDocType(i.docType)).slice(0, 6);
   const monthName = czechMonthName(currentMonth - 1);
 
   return (

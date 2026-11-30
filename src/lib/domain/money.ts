@@ -279,6 +279,26 @@ export function pluralCz(n: number, one: string, few: string, many: string): str
   return `${n} ${many}`;
 }
 
+export function toCzkMinor(
+  minor: number,
+  currency: string,
+  exchangeRateMilli?: number | null,
+): number {
+  if (!currency || currency.toUpperCase() === "CZK") return minor;
+  const rate = exchangeRateMilli && exchangeRateMilli > 0 ? exchangeRateMilli : 1000;
+  return Math.round((minor * rate) / 1000);
+}
+
+/** Doklady vstupující do tržeb / fakturace na přehledu (bez nabídek, záloh a daňových dokladů k platbě). */
+export function isRevenueDocType(docType: string): boolean {
+  return docType === "invoice" || docType === "credit_note" || docType === "sales_receipt";
+}
+
+/** Doklady představující pohledávku k úhradě na přehledu (odpovídá záložce Faktury). */
+export function isReceivableDocType(docType: string): boolean {
+  return docType === "invoice";
+}
+
 export const DOC_TYPE_LABELS: Record<
   SalesDocType,
   { cs: string; en: string; short: string; prefix: string }

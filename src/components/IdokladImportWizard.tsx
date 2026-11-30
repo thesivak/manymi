@@ -39,6 +39,7 @@ import type { ImportExecutionReport } from "@/lib/import/runner";
 interface IdokladImportWizardProps {
   activeCompanyId: string;
   activeCompanyName: string;
+  companies?: Array<{ id: string; name: string; ico: string }>;
   onSuccessToast?: (msg: string) => void;
 }
 
@@ -47,6 +48,7 @@ type ImportMode = "files" | "api";
 export function IdokladImportWizard({
   activeCompanyId,
   activeCompanyName,
+  companies = [],
   onSuccessToast,
 }: IdokladImportWizardProps) {
   const router = useRouter();
@@ -78,6 +80,8 @@ export function IdokladImportWizard({
   const [previewSummary, setPreviewSummary] = useState<ImportBundleSummary | null>(null);
   const [previewBundle, setPreviewBundle] = useState<ManymiImportBundle | null>(null);
   const [targetMode, setTargetMode] = useState<"new_company" | "existing_company">("new_company");
+  const [targetCompanyId, setTargetCompanyId] = useState(activeCompanyId);
+  const [matchedCompanyName, setMatchedCompanyName] = useState<string | null>(null);
   const [companyNameOverride, setCompanyNameOverride] = useState("");
 
   // Module toggles
@@ -151,6 +155,20 @@ export function IdokladImportWizard({
     setCompanyNameOverride(summary.company.name);
     setSelectedRecurringIds(summary.recurringPreview.map((r) => r.externalId));
     setReport(null);
+
+    const importedIco = (summary.company.ico || "").replace(/\D/g, "");
+    const existingMatch = importedIco
+      ? companies.find((c) => c.ico.replace(/\D/g, "") === importedIco)
+      : undefined;
+    if (existingMatch) {
+      setTargetMode("existing_company");
+      setTargetCompanyId(existingMatch.id);
+      setMatchedCompanyName(`${existingMatch.name} (${existingMatch.ico})`);
+    } else {
+      setTargetMode("new_company");
+      setTargetCompanyId(activeCompanyId);
+      setMatchedCompanyName(null);
+    }
   }
 
   async function handlePreviewFiles(e: React.FormEvent) {
@@ -234,7 +252,7 @@ export function IdokladImportWizard({
           options: {
             ...opts,
             targetMode,
-            existingCompanyId: targetMode === "existing_company" ? activeCompanyId : undefined,
+            existingCompanyId: targetMode === "existing_company" ? targetCompanyId : undefined,
             companyNameOverride: companyNameOverride.trim() || undefined,
             selectedRecurringExternalIds: selectedRecurringIds,
           },
@@ -621,13 +639,40 @@ export function IdokladImportWizard({
                     setTargetMode(e.target.value as "new_company" | "existing_company")
                   }
                 >
-                  <option value="new_company">Vytvořit novou firmu a přepnout na ni (doporučeno)</option>
                   <option value="existing_company">
-                    Importovat do aktivní firmy ({activeCompanyName})
+                    Sloučit do existující firmy{matchedCompanyName ? " (shodné IČO — doporučeno)" : ""}
+                  </option>
+                  <option value="new_company">
+                    Vytvořit novou firmu a přepnout na ni{!matchedCompanyName ? " (doporučeno)" : ""}
                   </option>
                 </Select>
+                {matchedCompanyName && targetMode === "existing_company" && (
+                  <p className="text-xs text-muted-foreground">
+                    Nalezena existující firma se stejným IČO: <strong>{matchedCompanyName}</strong>.
+                    Import data idempotentně sloučí bez vytvoření duplicity.
+                  </p>
+                )}
               </div>
-              {targetMode === "new_company" && (
+              {targetMode === "existing_company" ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="imp-existing-comp">Cílová firma v Manymi</Label>
+                  <Select
+                    id="imp-existing-comp"
+                    value={targetCompanyId}
+                    onChange={(e) => setTargetCompanyId(e.target.value)}
+                  >
+                    {(companies.length > 0
+                      ? companies
+                      : [{ id: activeCompanyId, name: activeCompanyName, ico: "" }]
+                    ).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                        {c.ico ? ` (${c.ico})` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ) : (
                 <div className="space-y-1.5">
                   <Label htmlFor="imp-comp-name">Název nové firmy v Manymi</Label>
                   <Input

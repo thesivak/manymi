@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, ensureDatabaseReady } from "@/db";
 import {
@@ -58,11 +59,24 @@ export async function POST(req: Request) {
   const year = new Date().getFullYear();
   const companyId = crypto.randomUUID();
   const input = parsed.data;
+  const normalizedIco = input.ico.replace(/\D/g, "");
+
+  if (normalizedIco) {
+    const duplicate = ctx.companies.find(
+      (c) => c.ico.replace(/\D/g, "") === normalizedIco,
+    );
+    if (duplicate) {
+      return NextResponse.json(
+        { error: `Firma s IČO ${normalizedIco} (${duplicate.name}) už ve vašem účtu existuje.` },
+        { status: 409 },
+      );
+    }
+  }
 
   await db.insert(companies).values({
     id: companyId,
     name: input.name,
-    ico: input.ico,
+    ico: normalizedIco || input.ico,
     dic: input.vatPayer ? input.dic : "",
     vatPayer: input.vatPayer,
     vatPeriod: !input.vatPayer ? "none" : input.vatPeriod && input.vatPeriod !== "none" ? input.vatPeriod : "monthly",
@@ -137,4 +151,64 @@ export async function POST(req: Request) {
     });
 
   return NextResponse.json({ id: companyId }, { status: 201 });
+}
+
+export async function DELETE(req: Request) {
+  const ctx = await getAuthContext();
+  if (!ctx) {
+    return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  }
+
+  const url = new URL(req.url);
+  const companyId = url.searchParams.get("id")?.trim();
+  if (!companyId) {
+    return NextResponse.json({ error: "Chybí identifikátor firmy." }, { status: 400 });
+  }
+
+  if (ctx.companies.length <= 1) {
+    return NextResponse.json(
+      { error: "Nelze smazat poslední zbývající firmu v účtu." },
+      { status: 400 },
+    );
+  }
+
+  await ensureDatabaseReady();
+  const [membership] = await db
+    .select()
+    .from(companyMemberships)
+    .where(
+      and(
+        eq(companyMemberships.companyId, companyId),
+        eq(companyMemberships.clerkUserId, ctx.clerkUserId),
+      ),
+    );
+  if (!membership || membership.role !== "owner") {
+    return NextResponse.json(
+      { error: "Smazat firmu může pouze její vlastník." },
+      { status: 403 },
+    );
+  }
+
+  await db.delete(companies).where(eq(companies.id, companyId));
+
+  const remaining = ctx.companies.filter((c) => c.id !== companyId);
+  const nextActiveId =
+    ctx.activeCompany.id === companyId ? remaining[0]?.id ?? null : ctx.activeCompany.id;
+
+  if (ctx.activeCompany.id === companyId && nextActiveId) {
+    const now = new Date().toISOString();
+    await db
+      .insert(userPreferences)
+      .values({
+        clerkUserId: ctx.clerkUserId,
+        activeCompanyId: nextActiveId,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: userPreferences.clerkUserId,
+        set: { activeCompanyId: nextActiveId, updatedAt: now },
+      });
+  }
+
+  return NextResponse.json({ ok: true, activeCompanyId: nextActiveId });
 }

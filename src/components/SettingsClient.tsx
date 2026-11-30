@@ -806,6 +806,7 @@ export function SettingsClient({
           <IdokladImportWizard
             activeCompanyId={company.id}
             activeCompanyName={company.name}
+            companies={companies.map((c) => ({ id: c.id, name: c.name, ico: c.ico }))}
             onSuccessToast={(msg) => showToast(msg)}
           />
 
@@ -920,25 +921,62 @@ export function SettingsClient({
                           : "Plátce DPH (měsíční)"}
                     </TableCell>
                     <TableCell className="text-right">
-                      {c.id === company.id ? (
-                        <Badge>Aktivní</Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="link"
-                          className="text-xs"
-                          onClick={async () => {
-                            await fetch("/api/companies/switch", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ companyId: c.id }),
-                            });
-                            router.refresh();
-                          }}
-                        >
-                          Přepnout
-                        </Button>
-                      )}
+                      <div className="inline-flex items-center gap-3">
+                        {c.id === company.id ? (
+                          <Badge>Aktivní</Badge>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="link"
+                            className="text-xs"
+                            onClick={async () => {
+                              await fetch("/api/companies/switch", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ companyId: c.id }),
+                              });
+                              router.refresh();
+                            }}
+                          >
+                            Přepnout
+                          </Button>
+                        )}
+                        {companies.length > 1 && (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            disabled={saving}
+                            onClick={async () => {
+                              const label = c.ico ? `${c.name} (IČO ${c.ico})` : c.name;
+                              if (
+                                !window.confirm(
+                                  `Opravdu chcete trvale smazat firmu „${label}“ včetně všech jejích dokladů a kontaktů?`,
+                                )
+                              ) {
+                                return;
+                              }
+                              setSaving(true);
+                              try {
+                                const res = await fetch(
+                                  `/api/companies?id=${encodeURIComponent(c.id)}`,
+                                  { method: "DELETE" },
+                                );
+                                const json = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  showToast(json.error ?? "Firmu se nepodařilo smazat.");
+                                } else {
+                                  showToast(`Firma „${c.name}“ byla smazána.`);
+                                  router.refresh();
+                                }
+                              } finally {
+                                setSaving(false);
+                              }
+                            }}
+                          >
+                            Smazat
+                          </button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

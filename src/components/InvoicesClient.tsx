@@ -8,6 +8,7 @@ import {
   DOC_TYPE_LABELS,
   formatCzk,
   formatDateCz,
+  toCzkMinor,
   type SalesDocType,
 } from "@/lib/domain/money";
 import type { DerivedInvoiceStatus, InvoiceStatusInfo } from "@/lib/domain/invoice-status";
@@ -44,6 +45,7 @@ export interface InvoiceListRow {
   issueDate: string;
   dueDate: string;
   currency: string;
+  exchangeRateMilli: number;
   totalMinor: number;
   paidMinor: number;
   exportedAt: string | null;
@@ -229,10 +231,11 @@ export function InvoicesClient({
     let overdue = 0;
     for (const r of filtered) {
       if (r.status === "cancelled") continue;
-      total += r.totalMinor;
+      total += toCzkMinor(r.totalMinor, r.currency, r.exchangeRateMilli);
       if (r.status === "issued") {
-        unpaid += r.derived.remainingMinor;
-        if (r.derived.derived === "overdue") overdue += r.derived.remainingMinor;
+        const remCzk = toCzkMinor(r.derived.remainingMinor, r.currency, r.exchangeRateMilli);
+        unpaid += remCzk;
+        if (r.derived.derived === "overdue") overdue += remCzk;
       }
     }
     return { total, unpaid, overdue };
@@ -292,9 +295,12 @@ export function InvoicesClient({
           note: "Ručně označeno jako zaplacené",
         }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(`Doklad ${row.number} byl označen jako zaplacený.`);
         router.refresh();
+      } else {
+        showToast(json.error ?? "Doklad se nepodařilo označit jako zaplacený.");
       }
     } finally {
       setBusyId(null);
@@ -681,27 +687,32 @@ export function InvoicesClient({
                           >
                             Dokončit
                           </Link>
-                        ) : row.derived.derived === "overdue" ? (
-                          <button
-                            type="button"
-                            className="font-semibold underline underline-offset-4 cursor-pointer"
-                            disabled={busyId === row.id}
-                            onClick={() => sendQuickReminder(row)}
-                          >
-                            Upomenout
-                          </button>
-                        ) : row.status === "issued" &&
-                          row.docType !== "quote" &&
-                          row.derived.remainingMinor > 0 ? (
-                          <button
-                            type="button"
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
-                            disabled={busyId === row.id}
-                            onClick={() => markFullyPaid(row)}
-                          >
-                            Označit zaplacené
-                          </button>
-                        ) : null}
+                        ) : (
+                          <>
+                            {row.status === "issued" &&
+                              row.docType !== "quote" &&
+                              row.derived.remainingMinor > 0 && (
+                                <button
+                                  type="button"
+                                  className="text-muted-foreground hover:text-foreground cursor-pointer"
+                                  disabled={busyId === row.id}
+                                  onClick={() => markFullyPaid(row)}
+                                >
+                                  Označit zaplacené
+                                </button>
+                              )}
+                            {row.derived.derived === "overdue" && (
+                              <button
+                                type="button"
+                                className="font-semibold underline underline-offset-4 cursor-pointer"
+                                disabled={busyId === row.id}
+                                onClick={() => sendQuickReminder(row)}
+                              >
+                                Upomenout
+                              </button>
+                            )}
+                          </>
+                        )}
 
                         {row.status === "issued" && (
                           <a
