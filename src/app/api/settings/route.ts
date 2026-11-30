@@ -126,19 +126,18 @@ export async function PATCH(req: Request) {
       ? bankAccountNumber.split("/")[1] ?? ""
       : "";
     const iban = czechAccountToIban(bankAccountNumber, bankCode);
-    await db
-      .delete(bankAccounts)
-      .where(
-        and(
-          eq(bankAccounts.companyId, ctx.activeCompany.id),
-          eq(bankAccounts.accountNumber, "2100000000/2010"),
-        ),
-      );
+    // Stejný účet se nepřidává znovu: jen se nastaví jako výchozí.
+    const [sameAccount] = await db
+      .select({ id: bankAccounts.id })
+      .from(bankAccounts)
+      .where(and(eq(bankAccounts.companyId, ctx.activeCompany.id), eq(bankAccounts.accountNumber, bankAccountNumber)));
     await db
       .update(bankAccounts)
       .set({ isDefault: false })
       .where(eq(bankAccounts.companyId, ctx.activeCompany.id));
-    await db.insert(bankAccounts).values({
+    if (sameAccount) {
+      await db.update(bankAccounts).set({ isDefault: true }).where(eq(bankAccounts.id, sameAccount.id));
+    } else await db.insert(bankAccounts).values({
       id: crypto.randomUUID(),
       companyId: ctx.activeCompany.id,
       label: "Hlavní účet CZK",

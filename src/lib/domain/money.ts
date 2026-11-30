@@ -47,6 +47,11 @@ export interface InvoiceTotals {
   totalMinor: number;
 }
 
+/** Zaokrouhlení na celé haléře symetricky k nule (dobropis = přesný opak faktury). */
+export function roundMinor(value: number): number {
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 export function calculateLineItem(
   item: LineItemCalcInput,
   vatMode: VatMode,
@@ -54,11 +59,11 @@ export function calculateLineItem(
 ): LineItemCalcResult {
   const effectiveVatRate = vatMode === "standard" ? item.vatRate : 0;
   const mode = item.priceType ?? defaultPriceType;
-  const rawLineMinor = Math.round((item.quantityMilli * item.unitPriceMinor) / 1000);
+  const rawLineMinor = roundMinor((item.quantityMilli * item.unitPriceMinor) / 1000);
 
   if (mode === "with_vat" && effectiveVatRate > 0) {
     // § 37 ZDPH: daň = celkem - celkem / (1 + sazba/100)
-    const subtotalMinor = Math.round((rawLineMinor * 100) / (100 + effectiveVatRate));
+    const subtotalMinor = roundMinor((rawLineMinor * 100) / (100 + effectiveVatRate));
     const vatMinor = rawLineMinor - subtotalMinor;
     return {
       subtotalMinor,
@@ -69,7 +74,7 @@ export function calculateLineItem(
   }
 
   const subtotalMinor = rawLineMinor;
-  const vatMinor = Math.round((subtotalMinor * effectiveVatRate) / 100);
+  const vatMinor = roundMinor((subtotalMinor * effectiveVatRate) / 100);
   return {
     subtotalMinor,
     vatMinor,
@@ -93,22 +98,28 @@ export function calculateInvoiceTotals(params: {
   );
   const rawSubtotalMinor = calculated.reduce((acc, r) => acc + r.subtotalMinor, 0);
 
-  const byRate = new Map<number, number>();
-  for (const row of calculated) {
-    const discountedBase =
-      discountPct > 0
-        ? Math.round((row.subtotalMinor * (100 - discountPct)) / 100)
-        : row.subtotalMinor;
-    byRate.set(
-      row.effectiveVatRate,
-      (byRate.get(row.effectiveVatRate) ?? 0) + discountedBase,
-    );
-  }
+  // Za každou sazbu zvlášť: ceny bez DPH (daň zdola ze základu) a ceny s DPH (daň shora
+  // z částky s DPH, § 37 ZDPH), aby faktura na „100 Kč s DPH“ dala přesně 100 Kč.
+  const byRate = new Map<number, { netMinor: number; grossMinor: number }>();
+  params.items.forEach((item, i) => {
+    const row = calculated[i];
+    const mode = item.priceType ?? defaultPriceType;
+    const fromGross = mode === "with_vat" && row.effectiveVatRate > 0;
+    const amount = fromGross ? row.totalMinor : row.subtotalMinor;
+    const discounted = discountPct > 0 ? roundMinor((amount * (100 - discountPct)) / 100) : amount;
+    const bucket = byRate.get(row.effectiveVatRate) ?? { netMinor: 0, grossMinor: 0 };
+    if (fromGross) bucket.grossMinor += discounted;
+    else bucket.netMinor += discounted;
+    byRate.set(row.effectiveVatRate, bucket);
+  });
 
   const vatBreakdown: VatBucket[] = Array.from(byRate.entries())
     .sort((a, b) => b[0] - a[0])
-    .map(([rate, baseMinor]) => {
-      const vatMinor = Math.round((baseMinor * rate) / 100);
+    .map(([rate, { netMinor, grossMinor }]) => {
+      const vatFromNet = roundMinor((netMinor * rate) / 100);
+      const vatFromGross = roundMinor((grossMinor * rate) / (100 + rate));
+      const baseMinor = netMinor + grossMinor - vatFromGross;
+      const vatMinor = vatFromNet + vatFromGross;
       return {
         rate,
         baseMinor,
@@ -127,7 +138,7 @@ export function calculateInvoiceTotals(params: {
   let totalMinor = rawTotalMinor;
 
   if (params.roundToWhole) {
-    const roundedCzk = Math.round(rawTotalMinor / 100) * 100;
+    const roundedCzk = roundMinor(rawTotalMinor / 100) * 100;
     roundingMinor = roundedCzk - rawTotalMinor;
     totalMinor = roundedCzk;
   }
@@ -286,7 +297,7 @@ export function toCzkMinor(
 ): number {
   if (!currency || currency.toUpperCase() === "CZK") return minor;
   const rate = exchangeRateMilli && exchangeRateMilli > 0 ? exchangeRateMilli : 1000;
-  return Math.round((minor * rate) / 1000);
+  return roundMinor((minor * rate) / 1000);
 }
 
 /** Doklady vstupující do tržeb / fakturace na přehledu (bez nabídek, záloh a daňových dokladů k platbě). */

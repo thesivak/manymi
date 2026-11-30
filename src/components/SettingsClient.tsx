@@ -1313,10 +1313,10 @@ export function SettingsClient({
             <div className="space-y-4">
               <h2 className="h3">MCP server pro AI agenty</h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
-                Manymi vystavuje vlastní Streamable HTTP MCP endpoint na{" "}
-                <code className="mono">/api/mcp</code>. AI agenti (Claude, Codex, Cursor, T3 Code)
-                mohou číst přehled, vyhledávat v ARES, vystavovat faktury a zapisovat úhrady pod
-                přístupovým klíčem této firmy.
+                AI asistenti mohou přes MCP číst přehled, vyhledávat v ARES, vystavovat faktury a
+                zapisovat úhrady. Claude, ChatGPT a další se připojí přes OAuth, viz vpravo, bez
+                klíče. API klíč potřebujete jen pro ruční konfiguraci nástrojů, které OAuth
+                neumí (např. skripty, Codex, Cursor, T3 Code).
               </p>
 
               {!isOwner && <OwnerOnlyNote />}

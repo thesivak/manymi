@@ -378,18 +378,21 @@ export async function POST(req: Request) {
         if (!btx.variableSymbol || btx.paymentId) continue;
         try {
           if (btx.direction === "credit") {
-            const match = openInvs.find(
+            // Automaticky jen jednoznačná shoda; víc kandidátů nechá pohyb k ručnímu spárování.
+            const candidates = openInvs.filter(
               (i) => !usedInv.has(i.id) && isCandidate(btx, { kind: "invoice", ...i }),
             );
+            const match = candidates.length === 1 ? candidates[0] : undefined;
             if (match) {
               usedInv.add(match.id);
               await pairWithInvoice(companyId, btx.id, match.id);
               matchedCount += 1;
             }
           } else {
-            const matchP = openPurch.find(
+            const candidatesP = openPurch.filter(
               (p) => !usedPurch.has(p.id) && isCandidate(btx, { kind: "purchase", ...p }),
             );
+            const matchP = candidatesP.length === 1 ? candidatesP[0] : undefined;
             if (matchP) {
               usedPurch.add(matchP.id);
               await pairWithPurchase(companyId, btx.id, matchP.id);

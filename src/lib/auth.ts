@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isExpiredImpersonation } from "./superadmin-config";
 import { cache } from "react";
 import { headers } from "next/headers";
 import { eq, and, asc } from "drizzle-orm";
@@ -12,7 +13,7 @@ import {
   userPreferences,
   type Company,
 } from "@/db/schema";
-import { auth } from "./better-auth";
+import { auth, SESSION_LIFETIME } from "./better-auth";
 import { hasAccess } from "./access-db";
 import { LEGAL_DOCUMENTS_VERSION } from "./legal/config";
 import { isInvitationExpired, isKnownRole } from "./permissions";
@@ -24,6 +25,8 @@ export interface AuthContext {
   activeCompany: Company;
   companies: Company[];
   role: string;
+  /** Impersonace superadmina: nic se nezapisuje (pozvánky, výchozí firma, preference, export). */
+  impersonating: boolean;
 }
 
 const INVITE_CHECK_TTL_MS = 60 * 1000; // 1 min throttle for pending-invite scan
@@ -44,16 +47,38 @@ export interface SessionUser {
   email: string;
   name: string;
   image: string | null;
+  /** Session vznikla impersonací superadmina (jen pro čtení, bez vedlejších zápisů). */
+  impersonating: boolean;
+}
+
+/**
+ * Načte session bez prodloužení; prodloužení (rolling session) povolí jen u běžné session,
+ * a to až když je na řadě. Impersonovaná session se nikdy neprodlužuje.
+ */
+export async function loadSessionNoImpersonationRefresh(h: Headers) {
+  const session = await auth.api.getSession({ headers: h, query: { disableRefresh: true } });
+  if (!session) return null;
+  const s = session.session as { impersonatedBy?: string | null; expiresAt?: Date | string };
+  if (s.impersonatedBy) return session;
+  const expiresAt = s.expiresAt ? new Date(s.expiresAt).getTime() : 0;
+  const { expiresIn, updateAge } = SESSION_LIFETIME;
+  if (expiresAt - expiresIn * 1000 + updateAge * 1000 <= Date.now()) {
+    return (await auth.api.getSession({ headers: h })) ?? session;
+  }
+  return session;
 }
 
 /** Ověřená session z EU databáze (Better Auth), deduplikovaná v rámci požadavku. */
 export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   await ensureDatabaseReady();
-  const session = await auth.api.getSession({ headers: await headers() });
+  const session = await loadSessionNoImpersonationRefresh(await headers());
   if (!session?.user) return null;
+  // Impersonace po 30 minutách neplatí, i kdyby si session prodloužila platnost.
+  if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;
   const email = session.user.email ?? "";
   const name = session.user.name?.trim() || email.split("@")[0] || "Uživatel";
-  return { id: session.user.id, email, name, image: session.user.image ?? null };
+  const impersonating = Boolean((session.session as { impersonatedBy?: string | null }).impersonatedBy);
+  return { id: session.user.id, email, name, image: session.user.image ?? null, impersonating };
 });
 
 export async function hasAcceptedCurrentLegalDocuments(userId: string): Promise<boolean> {
@@ -152,15 +177,26 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   const sessionUser = await getSessionUser();
   if (!sessionUser) return null;
 
-  const { id: userId, email: userEmail, name: userName } = sessionUser;
+  const { id: userId, email: userEmail, name: userName, impersonating } = sessionUser;
+  // Druhá vrstva „jen pro čtení“: zápis z impersonované session odmítne každé API.
+  if (impersonating) {
+    const method = (await headers()).get("x-manymi-method") ?? "GET";
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) return null;
+  }
   if (!(await hasAccess(userEmail))) {
+    return null;
+  }
+  // Souhlas s aktuální verzí podmínek a DPA platí i pro API (nejen pro stránky aplikace).
+  if (!(await hasAcceptedCurrentLegalDocuments(userId))) {
     return null;
   }
 
   // Throttle pending-invitation scan to at most once per 60s per warm user
   const inviteCache = getInviteCheckCache();
   const lastInviteCheck = inviteCache.get(userId) ?? 0;
-  const shouldCheckInvites = Boolean(userEmail) && Date.now() - lastInviteCheck > INVITE_CHECK_TTL_MS;
+  // Během impersonace se pozvánky za uživatele nepřijímají.
+  const shouldCheckInvites =
+    !impersonating && Boolean(userEmail) && Date.now() - lastInviteCheck > INVITE_CHECK_TTL_MS;
 
   if (shouldCheckInvites) {
     inviteCache.set(userId, Date.now());
@@ -236,6 +272,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   let roleByCompany = new Map(memberships.map((m) => [m.company.id, m.role]));
 
   if (userCompanies.length === 0) {
+    if (impersonating) return null;
     const created = await provisionDefaultCompanyForUser(userId, userName, userEmail);
     userCompanies = [created];
     roleByCompany = new Map([[created.id, "owner"]]);
@@ -245,7 +282,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   const activeCompany =
     userCompanies.find((c) => c.id === pref?.activeCompanyId) ?? userCompanies[0];
 
-  if (!pref || pref.activeCompanyId !== activeCompany.id) {
+  if (!impersonating && (!pref || pref.activeCompanyId !== activeCompany.id)) {
     const now = new Date().toISOString();
     await db
       .insert(userPreferences)
@@ -267,6 +304,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
     activeCompany,
     companies: userCompanies,
     role: roleByCompany.get(activeCompany.id) ?? "accountant",
+    impersonating,
   };
 }
 

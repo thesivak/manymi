@@ -10,6 +10,23 @@ html:has(.lp),
 body:has(.lp) {
   background: var(--surface);
 }
+/* Plynulé posouvání na kotvy z menu; kotva končí pod lepicí hlavičkou, ne pod ní. */
+html:has(.lp) {
+  scroll-behavior: smooth;
+}
+.lp [id] {
+  scroll-margin-top: 96px;
+}
+@media (max-width: 760px) {
+  .lp [id] {
+    scroll-margin-top: 124px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:has(.lp) {
+    scroll-behavior: auto;
+  }
+}
 
 /* Top bar */
 .lp-top {
@@ -45,17 +62,52 @@ body:has(.lp) {
   gap: 20px;
 }
 @media (max-width: 760px) {
+  /* Mobil: logo a CTA nahoře, navigace jako druhý vodorovně posouvatelný řádek. */
   .lp-top__in {
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 0 16px;
     justify-content: space-between;
+    min-height: 0;
+    padding-top: 12px;
   }
   .lp-top__nav {
+    order: 3;
+    flex: 1 0 100%;
+    gap: 22px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 12px 0;
+    margin-top: 12px;
+    border-top: 1px solid var(--line);
+    font-size: 14.5px;
+    white-space: nowrap;
+  }
+  .lp-top__nav::-webkit-scrollbar {
     display: none;
   }
 }
 @media (max-width: 420px) {
   .lp-top__actions .link {
     display: none;
+  }
+}
+.lp-cta-short,
+.lp-top__nav-signin {
+  display: none;
+}
+@media (max-width: 420px) {
+  .lp-top__nav .lp-top__nav-signin {
+    display: inline;
+    color: var(--ink);
+    font-weight: 600;
+  }
+}
+@media (max-width: 360px) {
+  .lp-cta-long {
+    display: none;
+  }
+  .lp-cta-short {
+    display: inline;
   }
 }
 
@@ -68,8 +120,14 @@ body:has(.lp) {
   padding-top: 88px;
   padding-bottom: 96px;
 }
+.lp-hero h1 {
+  text-wrap: balance;
+}
+/* Druhá věta vždy na vlastním řádku (žádné osamocené „Od“ za první větou). */
 .lp-hero__second {
+  display: block;
   color: var(--muted);
+  text-wrap: balance;
 }
 .lp-hero__lead {
   margin-top: 28px;

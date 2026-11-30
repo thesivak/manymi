@@ -147,3 +147,114 @@ describe("bankovní CSV import", () => {
     });
   });
 });
+
+describe("exporty berou uložené částky dokladu (council review)", () => {
+  it("ISDOC zachová odpočet zálohy a zaokrouhlení z vystaveného dokladu", () => {
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      proformaDeductionMinor: 40000,
+      roundingMinor: 0,
+      totalMinor: SAMPLE_INVOICE.subtotalMinor + SAMPLE_INVOICE.vatTotalMinor - 40000,
+    });
+    expect(xml).toContain("<PaidDepositsAmount>400.00</PaidDepositsAmount>");
+    expect(xml).toContain(`<PayableAmount>${((SAMPLE_INVOICE.subtotalMinor + SAMPLE_INVOICE.vatTotalMinor - 40000) / 100).toFixed(2)}</PayableAmount>`);
+  });
+
+  it("Pohoda rozepíše DPH podle sazeb a cizí měnu přepočte do Kč", () => {
+    const items = [
+      { ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21, subtotalMinor: 10000, vatMinor: 2100, totalMinor: 12100 },
+      { ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 12, subtotalMinor: 10000, vatMinor: 1200, totalMinor: 11200 },
+    ];
+    const czk = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items }]);
+    expect(czk).toContain("<typ:priceHigh>100.00</typ:priceHigh>");
+    expect(czk).toContain("<typ:priceLow>100.00</typ:priceLow>");
+    expect(czk).toContain("<typ:priceLowVAT>12.00</typ:priceLowVAT>");
+
+    const eur = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, currency: "EUR", exchangeRateMilli: 25000 }]);
+    expect(eur).toContain("<typ:priceHigh>2500.00</typ:priceHigh>");
+    expect(eur).toContain("<typ:ids>EUR</typ:ids>");
+    expect(eur).toContain("<inv:foreignCurrency>");
+  });
+
+  it("CSV neutralizuje vzorce v textu, záporné částky ponechá", () => {
+    const csv = buildInvoicesCsv([
+      { ...SAMPLE_INVOICE, customer: { ...SAMPLE_INVOICE.customer, name: "=HYPERLINK(\"http://x\")" }, paidMinor: -500 },
+    ]);
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).toContain(";-5,00");
+  });
+});
+
+describe("zaokrouhlení DPH (council review)", () => {
+  it("cena s DPH 100 Kč dá na faktuře přesně 100 Kč", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const t = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21, priceType: "with_vat" }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    expect(t.totalMinor).toBe(10000);
+    expect(t.vatTotalMinor + t.subtotalMinor).toBe(10000);
+  });
+
+  it("dobropis je přesný opak faktury (symetrické zaokrouhlení)", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const invoice = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: 1250, vatRate: 21 }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    const credit = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: -1250, vatRate: 21 }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    expect(credit.vatTotalMinor).toBe(-invoice.vatTotalMinor);
+    expect(credit.totalMinor).toBe(-invoice.totalMinor);
+  });
+});
+
+describe("council kolo 2", () => {
+  it("zaokrouhlení na celé koruny je symetrické", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const a = calculateInvoiceTotals({ items: [{ quantityMilli: 1000, unitPriceMinor: 10050, vatRate: 0 }], vatMode: "non_vat", roundToWhole: true });
+    const b = calculateInvoiceTotals({ items: [{ quantityMilli: 1000, unitPriceMinor: -10050, vatRate: 0 }], vatMode: "non_vat", roundToWhole: true });
+    expect(b.totalMinor).toBe(-a.totalMinor);
+  });
+
+  it("ISDOC rozpis DPH počítá po slevě stejně jako hlavička", () => {
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      discountPercent: 10,
+      vatMode: "standard",
+      subtotalMinor: 9000,
+      vatTotalMinor: 1890,
+      totalMinor: 10890,
+      items: [{ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21 }],
+    });
+    expect(xml).toContain("<TaxableAmount>90.00</TaxableAmount>");
+  });
+});
+
+describe("council kolo 4", () => {
+  it("rozpis DPH nativní faktury sedí s hlavičkou i u haléřových řádků", () => {
+    const items = [0, 1].map(() => ({ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 3, vatRate: 21, subtotalMinor: 3, vatMinor: 1, totalMinor: 4 }));
+    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: 6, vatTotalMinor: 1, totalMinor: 7 });
+    const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
+    expect(sub).toEqual(["0.01"]);
+    expect(xml).toContain("<TaxAmount>0.01</TaxAmount>");
+  });
+});
+
+describe("council kolo 4 — Claude A", () => {
+  it("2 × 101,50 Kč při 21 %: rozpis DPH v ISDOC sedí s hlavičkou (42,63 Kč)", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const lineItems = [0, 1].map(() => ({ quantityMilli: 1000, unitPriceMinor: 10150, vatRate: 21 }));
+    const t = calculateInvoiceTotals({ items: lineItems, vatMode: "standard", roundToWhole: false });
+    expect(t.vatTotalMinor).toBe(4263);
+    const items = t.items.map((row, i) => ({ ...SAMPLE_INVOICE.items[0], ...lineItems[i], subtotalMinor: row.subtotalMinor, vatMinor: row.vatMinor, totalMinor: row.totalMinor }));
+    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: t.subtotalMinor, vatTotalMinor: t.vatTotalMinor, totalMinor: t.totalMinor });
+    const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
+    expect(sub).toEqual(["42.63"]);
+  });
+});

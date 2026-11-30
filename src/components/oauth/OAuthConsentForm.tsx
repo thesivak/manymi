@@ -8,12 +8,16 @@ import { authClient } from "@/lib/auth-client";
 export function OAuthConsentForm({
   clientName,
   clientHost,
+  redirectTarget,
   companyName,
+  companyId,
   scopes,
 }: {
   clientName: string;
   clientHost: string | null;
+  redirectTarget: string | null;
   companyName: string;
+  companyId: string;
   scopes: Array<{ id: string; label: string }>;
 }) {
   const [pending, setPending] = useState<"accept" | "deny" | null>(null);
@@ -22,6 +26,15 @@ export function OAuthConsentForm({
   async function decide(accept: boolean) {
     setPending(accept ? "accept" : "deny");
     setError(null);
+    if (accept) {
+      // Výběr firmy se mohl mezitím změnit v jiné záložce: povolit jen zobrazenou firmu.
+      const check = await fetch(`/api/oauth/company?expected=${encodeURIComponent(companyId)}`);
+      if (!check.ok) {
+        setError("Výběr firmy se mezitím změnil. Spusťte připojení v asistentovi znovu.");
+        setPending(null);
+        return;
+      }
+    }
     const { data, error: err } = await authClient.oauth2.consent({ accept });
     if (err) {
       setError(err.message ?? "Rozhodnutí se nepodařilo uložit. Spusťte připojení v asistentovi znovu.");
@@ -36,7 +49,12 @@ export function OAuthConsentForm({
     <div className="auth-form">
       <p className="oauth-consent__who">
         <strong>{clientName}</strong>
-        {clientHost && <span className="muted"> ({clientHost})</span>} žádá o přístup k firmě{" "}
+        {clientHost ? (
+          <span className="muted"> (ověřeno: {clientHost})</span>
+        ) : (
+          <span className="muted"> (neověřená aplikace)</span>
+        )}{" "}
+        žádá o přístup k firmě{" "}
         <strong>{companyName}</strong>. Aplikace bude moct:
       </p>
       <ul className="oauth-consent__scopes">
@@ -44,8 +62,14 @@ export function OAuthConsentForm({
           <li key={scope.id}>{scope.label}</li>
         ))}
       </ul>
+      {redirectTarget && (
+        <p className="small">
+          Po povolení vás přesměrujeme na: <strong style={{ overflowWrap: "anywhere" }}>{redirectTarget}</strong>
+        </p>
+      )}
+
       <p className="small muted">
-        Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
+        {clientHost ? "" : "Název uvádí aplikace sama, Manymi ho neověřuje — rozhodující je adresa přesměrování výše. "}Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
         kterým věříte.
       </p>
       {error && (

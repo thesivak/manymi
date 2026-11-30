@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { isImpersonating } from "@/lib/superadmin";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { OAuthBlocked } from "@/components/oauth/OAuthGate";
 import { OAuthCompanyForm } from "@/components/oauth/OAuthCompanyForm";
@@ -12,6 +13,14 @@ export const metadata = { title: "Připojení AI asistenta — Manymi" };
 export default async function OAuthCompanyPage() {
   const user = await getSessionUser();
   if (!user) redirect("/sign-in");
+
+  if (await isImpersonating()) {
+    return (
+      <AuthShell eyebrow="Připojení AI asistenta" title="Nelze během impersonace.">
+        <p className="lead">AI asistenta může připojit jen sám uživatel. Ukončete impersonaci.</p>
+      </AuthShell>
+    );
+  }
 
   if (!(await hasAccess(user.email))) {
     return (

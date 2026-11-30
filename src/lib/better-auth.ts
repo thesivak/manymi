@@ -3,17 +3,17 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
-import { jwt } from "better-auth/plugins";
+import { admin, jwt } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
-import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { authSchema, companyMemberships, legalAcceptances, userPreferences } from "@/db/schema";
+import { authSchema, legalAcceptances } from "@/db/schema";
 import { hasAccess } from "./access-db";
 import { AUTH_COOKIE_PREFIX } from "./auth-constants";
 import { LEGAL_DOCUMENTS_VERSION, OPERATOR } from "./legal/config";
 import { sendTransactionalEmail } from "./mailer";
+import { getOAuthCompanySelection } from "./oauth/company-selection";
 import { APP_URL } from "./site-urls";
 import {
   MCP_COMPANY_CLAIM,
@@ -72,10 +72,16 @@ function authEmail(params: { heading: string; body: string; url: string; cta: st
   return { text, html };
 }
 
-/** Lokální vývoj bez Cloudflare: odkaz se vypíše do konzole serveru (nikdy v produkci). */
-function logUndeliveredInDev(delivered: boolean, url: string) {
-  if (!delivered && process.env.NODE_ENV !== "production") {
+/**
+ * Lokální vývoj bez Cloudflare: odkaz se vypíše do konzole serveru (nikdy v produkci).
+ * V produkci se nedoručení zaloguje bez adresy a bez odkazu s tokenem.
+ */
+function logUndeliveredInDev(delivered: boolean, url: string, kind = "auth") {
+  if (delivered) return;
+  if (process.env.NODE_ENV !== "production") {
     console.info(`[auth] E-mail nebyl odeslán (chybí poskytovatel). Odkaz: ${url}`);
+  } else {
+    console.error(`[auth] E-mail (${kind}) se nepodařilo doručit.`);
   }
 }
 
@@ -108,23 +114,11 @@ const TRUSTED_ORIGINS = [
     .filter(Boolean),
 ];
 
-/**
- * Firma, se kterou uživatel právě pracuje (vybraná na stránce /oauth/firma), pokud je
- * stále jejím členem. Slouží jako reference souhlasu a claim v přístupovém tokenu MCP.
- */
-async function selectedMemberCompanyId(userId: string): Promise<string | undefined> {
-  await ensureDatabaseReady();
-  const [pref] = await db
-    .select({ companyId: userPreferences.activeCompanyId })
-    .from(userPreferences)
-    .where(eq(userPreferences.userId, userId));
-  if (!pref?.companyId) return undefined;
-  const [membership] = await db
-    .select({ id: companyMemberships.id })
-    .from(companyMemberships)
-    .where(and(eq(companyMemberships.companyId, pref.companyId), eq(companyMemberships.userId, userId)));
-  return membership ? pref.companyId : undefined;
-}
+/** Životnost session: 30 dní, prodloužení nejvýš jednou denně (impersonace se neprodlužuje). */
+export const SESSION_LIFETIME = {
+  expiresIn: 60 * 60 * 24 * 30,
+  updateAge: 60 * 60 * 24,
+};
 
 export const auth = betterAuth({
   appName: OPERATOR.serviceName,
@@ -135,15 +129,41 @@ export const auth = betterAuth({
   database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
   telemetry: { enabled: false },
   // JWT plugin podepisuje jen přístupové tokeny OAuth; vlastní /token endpoint pro session JWT vypínáme.
-  disabledPaths: ["/token"],
+  disabledPaths: [
+    "/token",
+    // Plugin admin voláme jen serverově (auth.api) z našich auditovaných endpointů;
+    // jeho HTTP cesty jsou vypnuté všechny, aby audit nešlo obejít.
+    "/admin/create-user",
+    "/admin/set-user-password",
+    "/admin/remove-user",
+    "/admin/update-user",
+    "/admin/set-role",
+    "/admin/impersonate-user",
+    "/admin/stop-impersonating",
+    "/admin/list-users",
+    "/admin/list-user-sessions",
+    "/admin/ban-user",
+    "/admin/unban-user",
+    "/admin/revoke-user-session",
+    "/admin/revoke-user-sessions",
+    "/admin/get-user",
+    "/admin/has-permission",
+    // Výdej tokenů poskytovatelů (Google) aplikace nepotřebuje; během impersonace by šly zneužít.
+    "/get-access-token",
+    "/refresh-token",
+    "/account-info",
+    // Správa OAuth souhlasů jen přes Nastavení → MCP & API (revokuje i tokeny).
+    "/oauth2/update-consent",
+    "/oauth2/delete-consent",
+  ],
   advanced: {
     cookiePrefix: AUTH_COOKIE_PREFIX,
+    // Vercel dává skutečnou IP klienta do x-vercel-forwarded-for / x-real-ip; bez toho by
+    // vícehopový x-forwarded-for spadl do sdíleného bucketu rate limitu.
+    ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"] },
     database: { generateId: () => crypto.randomUUID() },
   },
-  session: {
-    expiresIn: 60 * 60 * 24 * 30, // 30 dní
-    updateAge: 60 * 60 * 24, // obnova jednou denně
-  },
+  session: SESSION_LIFETIME,
   rateLimit: {
     enabled: true,
     storage: "database",
@@ -176,7 +196,7 @@ export const auth = betterAuth({
         html,
         fromName: OPERATOR.serviceName,
       });
-      logUndeliveredInDev(result.delivered, url);
+      logUndeliveredInDev(result.delivered, url, "reset-hesla");
     },
   },
   emailVerification: {
@@ -197,7 +217,7 @@ export const auth = betterAuth({
         html,
         fromName: OPERATOR.serviceName,
       });
-      logUndeliveredInDev(result.delivered, url);
+      logUndeliveredInDev(result.delivered, url, "overeni-emailu");
     },
   },
   socialProviders: googleProvider(),
@@ -235,6 +255,14 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    // Superadmin: role „admin“ má jen e-mail ze SUPERADMIN_EMAILS (synchronizuje bootstrap DB).
+    admin({
+      adminRoles: ["admin"],
+      defaultRole: "user",
+      impersonationSessionDuration: 30 * 60,
+      allowImpersonatingAdmins: false,
+      bannedUserMessage: "Účet je zablokovaný. Kontaktujte podporu na podpora@manymi.cz.",
+    }),
     jwt({ disableSettingJwtHeader: true }),
     // OAuth 2.1 server pro MCP: AI asistenti (Claude, ChatGPT, Grok…) se připojí tlačítkem
     // „Připojit“ — discovery (RFC 9728/8414), registrace klienta (DCR nebo CIMD), PKCE.
@@ -251,12 +279,13 @@ export const auth = betterAuth({
       postLogin: {
         page: OAUTH_COMPANY_PAGE,
         // Uživatel vždy výslovně vybere firmu, ke které asistent dostane přístup.
-        shouldRedirect: async ({ user, isContinuation }) => {
+        shouldRedirect: async ({ user, session, isContinuation }) => {
           if (!isContinuation) return true;
-          return !(await selectedMemberCompanyId(user.id));
+          return !(await getOAuthCompanySelection(session.id, user.id));
         },
-        consentReferenceId: async ({ user }) => {
-          const companyId = await selectedMemberCompanyId(user.id);
+        // Firma z výběru v tomto OAuth toku (vázaného na session), ne „aktivní firma“ aplikace.
+        consentReferenceId: async ({ user, session }) => {
+          const companyId = await getOAuthCompanySelection(session.id, user.id);
           if (!companyId) {
             throw new APIError("BAD_REQUEST", { message: "Vyberte firmu, ke které chcete asistentovi povolit přístup." });
           }

@@ -60,6 +60,23 @@ function isCrossSiteWrite(request: NextRequest): boolean {
   return !EXTRA_TRUSTED_ORIGINS.includes(origin);
 }
 
+/** Plugin admin během impersonace drží původní session superadmina v cookie `….admin_session`. */
+function isImpersonationRequest(request: NextRequest): boolean {
+  return request.cookies.getAll().some((c) => c.name.endsWith(`${AUTH_COOKIE_PREFIX}.admin_session`));
+}
+
+// Impersonace je jen pro čtení: za zákazníka nic neměníme. Povolené je jen ukončení,
+// odhlášení a nové přihlášení (to vytvoří vlastní session, za zákazníka nic nedělá).
+const IMPERSONATION_WRITE_ALLOWLIST = new Set([
+  "/api/admin/impersonate/stop",
+  "/api/auth/sign-out",
+  "/api/auth/sign-in/email",
+  "/api/auth/sign-in/social",
+  "/api/auth/sign-up/email",
+  "/api/auth/request-password-reset",
+  "/api/auth/reset-password",
+]);
+
 export default function middleware(request: NextRequest) {
   // Host-routing: manymi.cz → landing page, ostatní cesty → app.manymi.cz
   const route = resolveHostRoute(
@@ -79,18 +96,35 @@ export default function middleware(request: NextRequest) {
     return NextResponse.rewrite(url);
   }
 
+  if (
+    !SAFE_METHODS.has(request.method) &&
+    isImpersonationRequest(request) &&
+    !IMPERSONATION_WRITE_ALLOWLIST.has(request.nextUrl.pathname)
+  ) {
+    return NextResponse.json(
+      { error: "Probíhá impersonace — v režimu jen pro čtení nelze nic měnit. Ukončete ji v pruhu nahoře." },
+      { status: 403 },
+    );
+  }
+
   if (isCrossSiteWrite(request)) {
     return NextResponse.json({ error: "Požadavek z cizího webu byl odmítnut." }, { status: 403 });
   }
 
   const { pathname } = request.nextUrl;
+  // Metodu požadavku předáme serveru v hlavičce, kterou klient nemůže podvrhnout (přepíšeme ji),
+  // aby getAuthContext mohl odmítnout zápis z impersonované session i bez cookie admin_session.
+  const forwarded = new Headers(request.headers);
+  forwarded.set("x-manymi-method", request.method);
+  const next = () => NextResponse.next({ request: { headers: forwarded } });
+
   if (isPublicPath(pathname)) {
-    return NextResponse.next();
+    return next();
   }
 
   const sessionCookie = getSessionCookie(request, { cookiePrefix: AUTH_COOKIE_PREFIX });
   if (sessionCookie) {
-    return NextResponse.next();
+    return next();
   }
 
   if (pathname.startsWith("/api/")) {

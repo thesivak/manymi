@@ -521,7 +521,10 @@ function parseSchedulePayload(body: Record<string, unknown>, company: Company, t
     endDate,
     maxOccurrences,
     duzpMode: body.duzpMode === "last_day_of_month" ? "last_day_of_month" : "issue_date",
-    dueDays: Math.max(0, Math.min(365, Number(body.dueDays) ?? company.defaultDueDays)),
+    dueDays: Math.max(
+      0,
+      Math.min(365, Number.isFinite(Number(body.dueDays)) ? Number(body.dueDays) : company.defaultDueDays),
+    ),
     paymentMethod:
       typeof body.paymentMethod === "string" && body.paymentMethod
         ? body.paymentMethod

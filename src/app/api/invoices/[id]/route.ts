@@ -12,18 +12,27 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
+import { isUniqueViolation } from "@/lib/domain/numbering";
+import { lockInvoice } from "@/lib/domain/settlement";
+
+class InvoiceConflict extends Error {}
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 
 const itemSchema = z.object({
   description: z.string().trim().min(1),
   quantityMilli: z.number().int().positive(),
   unit: z.string().trim().min(1).default("ks"),
-  unitPriceMinor: z.number().int().min(0),
+  // Dobropisy mají záporné ceny.
+  unitPriceMinor: z.number().int(),
+  // Režim ceny položky (bez/s DPH) se musí zachovat, jinak by se částka při úpravě přepočítala.
+  priceType: z.enum(["without_vat", "with_vat"]).optional(),
+  catalogItemId: z.string().nullable().optional(),
   vatRate: z.number().int().refine((v) => v === 0 || v === 12 || v === 21),
 });
 
 const patchSchema = z.object({
   action: z.enum(["update", "issue", "cancel", "restore"]).optional().default("update"),
+  priceType: z.enum(["without_vat", "with_vat"]).optional(),
   number: z.string().trim().optional(),
   customer: z
     .object({
@@ -135,20 +144,27 @@ export async function PATCH(
   const input = parsed.data;
   const now = new Date().toISOString();
 
-  if (input.action === "cancel") {
-    await db
-      .update(invoices)
-      .set({ status: "cancelled", updatedAt: now })
-      .where(eq(invoices.id, existing.id));
-    return NextResponse.json({ ok: true, status: "cancelled" });
-  }
-
-  if (input.action === "restore") {
-    await db
-      .update(invoices)
-      .set({ status: "issued", updatedAt: now })
-      .where(eq(invoices.id, existing.id));
-    return NextResponse.json({ ok: true, status: "issued" });
+  // Storno a obnovení nad uzamčeným řádkem: souběžně zapsaná úhrada se nesmí přehlédnout.
+  if (input.action === "cancel" || input.action === "restore") {
+    const action = input.action;
+    const result = await db.transaction(async (tx) => {
+      const inv = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
+      if (!inv) return { status: 404 as const, error: "Faktura nenalezena." };
+      if (action === "cancel" && inv.paidMinor !== 0) {
+        return {
+          status: 409 as const,
+          error: "Fakturu s evidovanou úhradou nelze stornovat. Nejdřív úhradu zrušte nebo vystavte dobropis.",
+        };
+      }
+      if (action === "restore" && inv.status !== "cancelled") {
+        return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
+      }
+      const nextStatus = action === "cancel" ? "cancelled" : "issued";
+      await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
+      return { status: 200 as const, nextStatus };
+    });
+    if (result.status !== 200) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json({ ok: true, status: result.nextStatus });
   }
 
   const currentBank = JSON.parse(existing.bankSnapshotJson);
@@ -186,17 +202,26 @@ export async function PATCH(
         .where(eq(invoiceItems.invoiceId, existing.id))
         .orderBy(asc(invoiceItems.position));
 
+  const headerPriceType = ((input.priceType ?? existing.priceType) === "with_vat" ? "with_vat" : "without_vat") as PriceType;
+  // Změna režimu ceny v hlavičce bez nových položek se promítne do všech uložených řádků.
+  const headerPriceTypeChanged = !input.items && input.priceType !== undefined && input.priceType !== existing.priceType;
+  const itemPriceType = (it: { priceType?: string | null }): PriceType =>
+    !headerPriceTypeChanged && (it.priceType === "with_vat" || it.priceType === "without_vat")
+      ? it.priceType
+      : headerPriceType;
+  const storedItems = input.items ? null : (currentItems as Array<typeof invoiceItems.$inferSelect>);
+
   const totals = calculateInvoiceTotals({
     items: currentItems.map((it) => ({
       quantityMilli: it.quantityMilli,
       unitPriceMinor: it.unitPriceMinor,
       vatRate: it.vatRate,
-      priceType: (existing.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
+      priceType: itemPriceType(it),
     })),
     vatMode: nextVatMode,
     roundToWhole: nextRound,
     discountPercent: nextDiscount,
-    priceType: (existing.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
+    priceType: headerPriceType,
     proformaDeductionMinor: existing.proformaDeductionMinor,
   });
 
@@ -216,8 +241,22 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
+
+
   // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
+  try {
   await db.transaction(async (tx) => {
+    // Kontroly nad uzamčeným řádkem (souběžná úhrada nebo storno mezi načtením a uložením).
+    const locked = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
+    // Optimistické zamykání: položky i součty se počítaly z načteného stavu; pokud se doklad
+    // mezitím změnil (jiná úprava, úhrada, storno), neukládáme výsledek ze zastaralých dat.
+    if (!locked || locked.status !== existing.status || locked.updatedAt !== existing.updatedAt) {
+      throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
+    }
+    // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
+    if (locked.paidMinor !== 0 && Math.abs(totals.totalMinor) < Math.abs(locked.paidMinor)) {
+      throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
+    }
     await tx
       .update(invoices)
       .set({
@@ -231,6 +270,7 @@ export async function PATCH(
         constantSymbol: nextKs,
         orderNumber: input.orderNumber ?? existing.orderNumber,
         discountPercent: nextDiscount,
+        priceType: headerPriceType,
         vatMode: nextVatMode,
         roundToWhole: nextRound,
         showQr: nextShowQr,
@@ -264,6 +304,8 @@ export async function PATCH(
             quantityMilli: it.quantityMilli,
             unit: it.unit,
             unitPriceMinor: it.unitPriceMinor,
+            priceType: itemPriceType(it),
+            catalogItemId: it.catalogItemId ?? null,
             vatRate: calc.effectiveVatRate,
             subtotalMinor: calc.subtotalMinor,
             vatMinor: calc.vatMinor,
@@ -271,8 +313,33 @@ export async function PATCH(
           };
         }),
       );
+    } else if (storedItems) {
+      // Bez nových položek (např. změna režimu DPH nebo slevy) přepočítáme i uložené řádky,
+      // aby součty řádků odpovídaly hlavičce.
+      for (const [i, item] of storedItems.entries()) {
+        const calc = totals.items[i];
+        await tx
+          .update(invoiceItems)
+          .set({
+            priceType: itemPriceType(item),
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          })
+          .where(eq(invoiceItems.id, item.id));
+      }
     }
   });
+  } catch (err) {
+    if (err instanceof InvoiceConflict) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (isUniqueViolation(err)) {
+      return NextResponse.json({ error: `Číslo dokladu ${nextNumber} už ve firmě existuje.` }, { status: 409 });
+    }
+    throw err;
+  }
 
   return NextResponse.json({ ok: true, id: existing.id, status: nextStatus });
 }
@@ -299,6 +366,15 @@ export async function DELETE(
       { status: 400 },
     );
   }
-  await db.delete(invoices).where(eq(invoices.id, existing.id));
+  // Podmínka na stav i v samotném DELETE: souběžné vystavení nesmí vést ke smazání vydané faktury.
+  const deleted = await db
+    .delete(invoices)
+    .where(
+      and(eq(invoices.id, existing.id), eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.status, "draft")),
+    )
+    .returning({ id: invoices.id });
+  if (deleted.length === 0) {
+    return NextResponse.json({ error: "Fakturu mezitím někdo vystavil — smazat ji nelze." }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

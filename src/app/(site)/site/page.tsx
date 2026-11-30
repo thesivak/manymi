@@ -9,6 +9,16 @@ export const metadata: Metadata = {
   description:
     "Kompletní česká online fakturace: prodej, nákup, banka, pokladna, sklad, export pro účetní a AI asistent přes MCP. Všechny funkce v jednom předplatném.",
   alternates: { canonical: "/" },
+  openGraph: {
+    title: "Manymi",
+    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
+    url: "/",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Manymi",
+    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
+  },
 };
 
 const NBSP = " ";
@@ -128,12 +138,12 @@ const AI_PROMPTS = [
 
 const AI_STEPS = [
   {
-    title: "Vygenerujte API klíč",
-    body: "V Manymi v Nastavení → MCP & API. Klíč patří vždy jedné firmě a kdykoli ho zrušíte.",
+    title: "Přidejte konektor",
+    body: "V Claudovi nebo ChatGPT přidejte vlastní konektor s adresou app.manymi.cz/api/mcp. Žádný API klíč není potřeba.",
   },
   {
-    title: "Připojte Manymi k asistentovi",
-    body: "Vložte adresu MCP serveru a klíč. Ukázkovou konfiguraci najdete přímo v aplikaci.",
+    title: "Přihlaste se a vyberte firmu",
+    body: "Asistent vás pošle do Manymi. Vyberete firmu a povolíte přístup, odpojit ho jde kdykoli v Nastavení.",
   },
   {
     title: "Pište česky",
@@ -167,7 +177,7 @@ const FAQ = [
   },
   {
     q: "Uvidí AI asistent všechna moje data?",
-    a: "Jen data firmy, ke které patří API klíč. Klíčů můžete mít víc a každý v Nastavení kdykoli zrušíte. Asistent pak k Manymi okamžitě ztratí přístup.",
+    a: "Jen data firmy, kterou při připojení vyberete. Přístup můžete v Nastavení kdykoli odpojit a asistent ho okamžitě ztratí.",
   },
   {
     q: "Je Manymi pro plátce i neplátce DPH?",

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isImpersonating } from "@/lib/superadmin";
 import { NextResponse } from "next/server";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -34,6 +35,9 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  if (await isImpersonating(req.headers)) {
+    return NextResponse.json({ error: "Během impersonace tuto akci nelze provést za uživatele." }, { status: 403 });
+  }
   const ctx = await getAuthContext();
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });

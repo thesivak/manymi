@@ -2,10 +2,11 @@ import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { authUsers, companies, companyMemberships, oauthConsents, type Company } from "@/db/schema";
 import { hasAccess } from "@/lib/access-db";
+import { hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
 import { MCP_COMPANY_CLAIM, MCP_SCOPE_WRITE, MCP_TOOLS_WRITE_SAFE } from "@/lib/oauth-mcp";
 
 /** Ověřené claims přístupového tokenu (JWT payload). */
-type JWTPayload = Record<string, unknown> & { sub?: string; scope?: unknown };
+type JWTPayload = Record<string, unknown> & { sub?: string; scope?: unknown; iat?: number };
 
 export interface McpOAuthContext {
   company: Company;
@@ -30,8 +31,14 @@ export async function resolveMcpOAuthContext(
   if (!userId || !companyId || !clientId) return null;
 
   await ensureDatabaseReady();
-  const [user] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, userId));
+  const [user] = await db
+    .select({ email: authUsers.email, banned: authUsers.banned, banExpires: authUsers.banExpires })
+    .from(authUsers)
+    .where(eq(authUsers.id, userId));
   if (!user || !(await hasAccess(user.email))) return null;
+  // Zablokovaný účet ztrácí i přístup asistentů.
+  if (user.banned && (!user.banExpires || user.banExpires.getTime() > Date.now())) return null;
+  if (!(await hasAcceptedCurrentLegalDocuments(userId))) return null;
 
   const [row] = await db
     .select({ company: companies })
@@ -41,7 +48,7 @@ export async function resolveMcpOAuthContext(
   if (!row) return null;
 
   const [consent] = await db
-    .select({ id: oauthConsents.id, scopes: oauthConsents.scopes })
+    .select({ id: oauthConsents.id, scopes: oauthConsents.scopes, createdAt: oauthConsents.createdAt })
     .from(oauthConsents)
     .where(
       and(
@@ -51,6 +58,10 @@ export async function resolveMcpOAuthContext(
       ),
     );
   if (!consent) return null;
+  // Token vydaný před odpojením a novým připojením (nový souhlas) už neplatí.
+  // iat i createdAt jsou na sekundy; token starší než aktuální souhlas neplatí.
+  const issuedAtSec = typeof claims.iat === "number" ? claims.iat : 0;
+  if (issuedAtSec < Math.floor(consent.createdAt.getTime() / 1000)) return null;
 
   const tokenScopes = new Set(typeof claims.scope === "string" ? claims.scope.split(" ") : []);
   const canWrite = tokenScopes.has(MCP_SCOPE_WRITE) && consent.scopes.includes(MCP_SCOPE_WRITE);

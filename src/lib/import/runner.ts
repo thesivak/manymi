@@ -516,13 +516,50 @@ export async function executeImportBundle(params: {
       .where(eq(invoices.companyId, companyId));
     const existingByNumber = new Map(existingRows.map((r) => [r.number, r.id]));
 
+    // Položky mají deterministická ID: opakovaný import je idempotentně doplní (oprava
+    // dokladu, jehož předchozí import skončil po zápisu hlavičky).
+    const insertItems = async (executor: Pick<typeof db, "insert">, inv: (typeof bundle.invoices)[number], id: string) => {
+      if (inv.items.length === 0) return 0;
+      const rows = await executor
+        .insert(invoiceItems)
+        .values(
+            inv.items.map((it, position) => ({
+              id: deterministicImportUuid(companyId, "invoice_item", `${inv.externalId}:${position}`),
+              invoiceId: id,
+              position,
+              description: it.description || "Položka",
+              quantityMilli: it.quantityMilli || 1000,
+              unit: it.unit || "ks",
+              unitPriceMinor: it.unitPriceMinor,
+              priceType: it.priceType,
+              catalogItemId: it.catalogExternalId
+                ? (catalogIdMap.get(it.catalogExternalId) ?? null)
+                : null,
+              vatRate: it.vatRate,
+              subtotalMinor: it.subtotalMinor,
+              vatMinor: it.vatMinor,
+              totalMinor: it.totalMinor,
+            })),
+        )
+        .onConflictDoNothing()
+        .returning({ id: invoiceItems.id });
+      return rows.length;
+    };
+
     for (const inv of bundle.invoices) {
       const id = invoiceIdMap.get(inv.externalId)!;
       let docNumber = inv.number;
 
       const existingId = existingByNumber.get(docNumber);
       if (existingId && existingId === id) {
-        // Already imported idempotently in a previous run
+        // Already imported idempotently in a previous run — fill in items only if the earlier
+        // run stopped before writing any (doklad upravený v aplikaci nesmí dostat duplicitní řádky).
+        const [hasItem] = await db
+          .select({ id: invoiceItems.id })
+          .from(invoiceItems)
+          .where(eq(invoiceItems.invoiceId, id))
+          .limit(1);
+        if (!hasItem) report.imported.invoiceItems += await insertItems(db, inv, id);
         report.skipped.invoices += 1;
         continue;
       }
@@ -560,7 +597,9 @@ export async function executeImportBundle(params: {
       const effectivePaidAt =
         inv.paidAt ?? (inv.docType === "tax_document" ? inv.issueDate : null);
 
-      const inserted = await db
+      // Hlavička a položky v jedné transakci: přerušený import nenechá doklad bez položek.
+      const inserted = await db.transaction(async (tx) => {
+      const header = await tx
         .insert(invoices)
         .values({
           id,
@@ -612,6 +651,9 @@ export async function executeImportBundle(params: {
         })
         .onConflictDoNothing()
         .returning({ id: invoices.id });
+        if (header.length > 0) report.imported.invoiceItems += await insertItems(tx, inv, id);
+        return header;
+      });
 
       if (inserted.length === 0) {
         report.skipped.invoices += 1;
@@ -621,31 +663,7 @@ export async function executeImportBundle(params: {
       existingByNumber.set(docNumber, id);
       report.imported.invoices += 1;
 
-      if (inv.items.length > 0) {
-        await db
-          .insert(invoiceItems)
-          .values(
-            inv.items.map((it, position) => ({
-              id: deterministicImportUuid(companyId, "invoice_item", `${inv.externalId}:${position}`),
-              invoiceId: id,
-              position,
-              description: it.description || "Položka",
-              quantityMilli: it.quantityMilli || 1000,
-              unit: it.unit || "ks",
-              unitPriceMinor: it.unitPriceMinor,
-              priceType: it.priceType,
-              catalogItemId: it.catalogExternalId
-                ? (catalogIdMap.get(it.catalogExternalId) ?? null)
-                : null,
-              vatRate: it.vatRate,
-              subtotalMinor: it.subtotalMinor,
-              vatMinor: it.vatMinor,
-              totalMinor: it.totalMinor,
-            })),
-          )
-          .onConflictDoNothing();
-        report.imported.invoiceItems += inv.items.length;
-      }
+
     }
   }
 

@@ -4,7 +4,7 @@ import { Copy } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatDateCz } from "@/lib/domain/money";
-import { MCP_RESOURCE } from "@/lib/oauth-mcp";
+import { MCP_CONNECT_PROMPT, MCP_RESOURCE } from "@/lib/oauth-mcp";
 
 interface AiConnection {
   id: string;
@@ -65,6 +65,29 @@ export function AiConnections({ onToast }: { onToast: (message: string) => void 
             Kopírovat
           </Button>
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              navigator.clipboard?.writeText(MCP_CONNECT_PROMPT);
+              onToast("Prompt zkopírován. Vložte ho svému AI asistentovi.");
+            }}
+          >
+            <Copy className="size-3.5" />
+            Zkopírovat prompt
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            Vložte ho asistentovi: připojí se, řekne vám, co umí, a bez vašeho potvrzení nic nevystaví.
+          </span>
+        </div>
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer text-muted-foreground">Zobrazit prompt</summary>
+          <pre className="mono mt-2 whitespace-pre-wrap rounded-[3px] border border-border bg-card p-3 leading-relaxed">
+            {MCP_CONNECT_PROMPT}
+          </pre>
+        </details>
       </div>
 
       <div>

@@ -33,8 +33,17 @@ export function AuthShell({
 
 /** Povolí jen relativní cesty v rámci aplikace (ochrana proti open redirectu). */
 export function safeNextPath(next: string | undefined): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+  if (typeof next !== "string" || !next.startsWith("/") || next.startsWith("//")) return "/";
+  // Zpětná lomítka a řídicí znaky prohlížeče normalizují různě (open redirect).
+  if (/[\\\u0000-\u001f\u007f]/.test(next)) return "/";
+  try {
+    const base = "https://app.invalid";
+    const url = new URL(next, base);
+    if (url.origin !== base) return "/";
+    const result = `${url.pathname}${url.search}${url.hash}`;
+    // Normalizace může vytvořit "//host" — výsledný řetězec musí zůstat relativní cestou.
+    return result.startsWith("/") && !result.startsWith("//") ? result : "/";
+  } catch {
     return "/";
   }
-  return next;
 }
