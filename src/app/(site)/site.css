@@ -96,6 +96,12 @@ html:has(.lp) {
   display: none;
 }
 @media (max-width: 420px) {
+  /* Všech pět položek se vejde bez posouvání; „Přihlásit se“ se neořízne. */
+  .lp-top__nav {
+    gap: 12px;
+    justify-content: space-between;
+    font-size: 14px;
+  }
   .lp-top__nav .lp-top__nav-signin {
     display: inline;
     color: var(--ink);
