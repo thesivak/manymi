@@ -154,7 +154,10 @@ export function formatInvoiceNumber(
   separator = "-",
 ): string {
   const padded = String(sequenceNumber).padStart(padding, "0");
-  return `${prefix}${year}${separator}${padded}`;
+  // Braces are iDoklad mask syntax ("{RRRR}{CCCC}"), never part of a document number. Older
+  // imports stored them in prefix/separator (e.g. "{" + "}{"), which rendered "{2026}{0029".
+  const stripBraces = (s: string) => s.replace(/[{}]/g, "");
+  return `${stripBraces(prefix)}${year}${stripBraces(separator)}${padded}`;
 }
 
 export function extractVariableSymbol(invoiceNumber: string): string {

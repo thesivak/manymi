@@ -79,6 +79,87 @@ describe("iDoklad import — API v3 mapper", () => {
     expect(formatInvoiceNumber("", 2026, 29, 4)).toBe("2026-0029");
   });
 
+  it("parsuje iDoklad masky se složenými závorkami bez úniku závorek do prefixu", () => {
+    const render = (mask: string, docType: Parameters<typeof parseIdokladNumberFormat>[1], n: number) => {
+      const p = parseIdokladNumberFormat(mask, docType);
+      return formatInvoiceNumber(p.prefix, 2026, n, p.padding, p.separator);
+    };
+
+    expect(parseIdokladNumberFormat("{RRRR}{CCCC}", "invoice")).toEqual({
+      prefix: "",
+      separator: "",
+      padding: 4,
+    });
+    expect(render("{RRRR}{CCCC}", "invoice", 29)).toBe("20260029");
+    expect(render("{RRRR}{NNNN}", "invoice", 29)).toBe("20260029");
+
+    expect(parseIdokladNumberFormat("PR{RRRR}{CCC}", "invoice")).toEqual({
+      prefix: "PR",
+      separator: "",
+      padding: 3,
+    });
+    expect(render("PR{RRRR}{CCC}", "invoice", 1)).toBe("PR2026001");
+    expect(render("PP{RRRR}{CCCC}", "sales_receipt", 1)).toBe("PP20260001");
+    expect(render("Z9{RRRR}{CCCC}", "proforma", 4)).toBe("Z920260004");
+    expect(render("DD{RRRR}{CCCC}", "tax_document", 1)).toBe("DD20260001");
+    expect(render("DF{RRRR}{CCCC}", "received_invoice", 1)).toBe("DF20260001");
+    // Literal prefixes that contain token letters (C, N, R) must not be read as counter/year.
+    expect(parseIdokladNumberFormat("CN{RRRR}{NNNN}", "quote")).toEqual({
+      prefix: "CN",
+      separator: "",
+      padding: 4,
+    });
+    expect(render("UC{RRRR}{CCCC}", "invoice", 1)).toBe("UC20260001");
+    expect(render("CN{RRRR}{CCCC}", "quote", 2)).toBe("CN20260002");
+    // RR is the year token (Manymi always renders four digits), not literal text.
+    expect(parseIdokladNumberFormat("Z9{RR}{CCCC}", "proforma")).toEqual({
+      prefix: "Z9",
+      separator: "",
+      padding: 4,
+    });
+    // MM has no slot in Manymi's format, so it is dropped rather than leaking into the separator.
+    expect(parseIdokladNumberFormat("{RRRR}{MM}{CCCC}", "invoice")).toEqual({
+      prefix: "",
+      separator: "",
+      padding: 4,
+    });
+
+    // Real separators between tokens are kept.
+    expect(parseIdokladNumberFormat("FV-{RRRR}-{CCCC}", "invoice")).toEqual({
+      prefix: "FV-",
+      separator: "-",
+      padding: 4,
+    });
+    expect(render("{RRRR}/{CCCCC}", "invoice", 7)).toBe("2026/00007");
+    expect(render("{RRRR}-{MM}-{CCCC}", "invoice", 7)).toBe("2026-0007");
+    expect(render("FV-RRRR-MM-CCCC", "invoice", 7)).toBe("FV-2026-0007");
+
+    // Empty mask falls back to doc-type defaults.
+    expect(parseIdokladNumberFormat("", "invoice")).toEqual({ prefix: "", separator: "", padding: 4 });
+    expect(parseIdokladNumberFormat("  ", "proforma")).toEqual({ prefix: "Z", separator: "", padding: 4 });
+
+    // Legacy brace-free masks with token letters in the prefix.
+    expect(parseIdokladNumberFormat("PRRRRRCCC", "invoice")).toEqual({
+      prefix: "PR",
+      separator: "",
+      padding: 3,
+    });
+    expect(parseIdokladNumberFormat("CNRRRRCCCC", "quote")).toEqual({
+      prefix: "CN",
+      separator: "",
+      padding: 4,
+    });
+    expect(parseIdokladNumberFormat("RRRR/CCCC", "invoice")).toEqual({
+      prefix: "",
+      separator: "/",
+      padding: 4,
+    });
+
+    // Series stored by older imports with braces in prefix/separator still render cleanly.
+    expect(formatInvoiceNumber("{", 2026, 29, 4, "}{")).toBe("20260029");
+    expect(formatInvoiceNumber("PR{", 2026, 1, 3, "}{")).toBe("PR2026001");
+  });
+
   it("mapuje kompletní agendu včetně pravidelných faktur, EUR reverse charge, historického 15% DPH a banky", () => {
     const bundle = mapIdokladApiDataToBundle({
       agenda: {
