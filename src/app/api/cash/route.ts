@@ -93,9 +93,17 @@ export async function POST(req: Request) {
 
   const registerId = String(body.cashRegisterId ?? "");
   const direction = body.direction === "out" ? "out" : "in";
-  const amountMinor = Math.max(1, Number(body.amountMinor) || 0);
-  if (!registerId || amountMinor <= 0) {
+  const amountMinor = Number(body.amountMinor);
+  if (!registerId || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
     return NextResponse.json({ error: "Vyberte pokladnu a zadejte kladnou částku." }, { status: 400 });
+  }
+  // Pokladna musí patřit aktivní firmě.
+  const [register] = await db
+    .select({ id: cashRegisters.id })
+    .from(cashRegisters)
+    .where(and(eq(cashRegisters.id, registerId), eq(cashRegisters.companyId, ctx.activeCompany.id)));
+  if (!register) {
+    return NextResponse.json({ error: "Pokladna nenalezena." }, { status: 404 });
   }
 
   const existing = await db

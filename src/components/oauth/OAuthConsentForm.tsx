@@ -38,7 +38,12 @@ export function OAuthConsentForm({
     <div className="auth-form">
       <p className="oauth-consent__who">
         <strong>{clientName}</strong>
-        {clientHost && <span className="muted"> ({clientHost})</span>} žádá o přístup k firmě{" "}
+        {clientHost ? (
+          <span className="muted"> (ověřeno: {clientHost})</span>
+        ) : (
+          <span className="muted"> (neověřená aplikace)</span>
+        )}{" "}
+        žádá o přístup k firmě{" "}
         <strong>{companyName}</strong>. Aplikace bude moct:
       </p>
       <ul className="oauth-consent__scopes">
@@ -51,8 +56,9 @@ export function OAuthConsentForm({
           Po povolení vás přesměrujeme na: <strong>{redirectTarget}</strong>
         </p>
       )}
+
       <p className="small muted">
-        Název a adresu uvádí aplikace sama, Manymi je neověřuje. Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
+        {clientHost ? "" : "Název uvádí aplikace sama, Manymi ho neověřuje — rozhodující je adresa přesměrování výše. "}Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
         kterým věříte.
       </p>
       {error && (

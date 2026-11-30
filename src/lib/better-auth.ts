@@ -126,6 +126,9 @@ export const auth = betterAuth({
   disabledPaths: ["/token"],
   advanced: {
     cookiePrefix: AUTH_COOKIE_PREFIX,
+    // Vercel dává skutečnou IP klienta do x-vercel-forwarded-for / x-real-ip; bez toho by
+    // vícehopový x-forwarded-for spadl do sdíleného bucketu rate limitu.
+    ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"] },
     database: { generateId: () => crypto.randomUUID() },
   },
   session: {

@@ -12,13 +12,15 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
+import { isUniqueViolation } from "@/lib/domain/numbering";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 
 const itemSchema = z.object({
   description: z.string().trim().min(1),
   quantityMilli: z.number().int().positive(),
   unit: z.string().trim().min(1).default("ks"),
-  unitPriceMinor: z.number().int().min(0),
+  // Dobropisy mají záporné ceny.
+  unitPriceMinor: z.number().int(),
   // Režim ceny položky (bez/s DPH) se musí zachovat, jinak by se částka při úpravě přepočítala.
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   catalogItemId: z.string().nullable().optional(),
@@ -140,6 +142,12 @@ export async function PATCH(
   const now = new Date().toISOString();
 
   if (input.action === "cancel") {
+    if (existing.paidMinor !== 0) {
+      return NextResponse.json(
+        { error: "Fakturu s evidovanou úhradou nelze stornovat. Nejdřív úhradu zrušte nebo vystavte dobropis." },
+        { status: 409 },
+      );
+    }
     await db
       .update(invoices)
       .set({ status: "cancelled", updatedAt: now })
@@ -148,6 +156,9 @@ export async function PATCH(
   }
 
   if (input.action === "restore") {
+    if (existing.status !== "cancelled") {
+      return NextResponse.json({ error: "Obnovit lze jen stornovanou fakturu." }, { status: 409 });
+    }
     await db
       .update(invoices)
       .set({ status: "issued", updatedAt: now })
@@ -225,7 +236,16 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
+  // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
+  if (existing.paidMinor > 0 && totals.totalMinor < existing.paidMinor) {
+    return NextResponse.json(
+      { error: "Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady." },
+      { status: 409 },
+    );
+  }
+
   // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
+  try {
   await db.transaction(async (tx) => {
     await tx
       .update(invoices)
@@ -300,6 +320,12 @@ export async function PATCH(
       }
     }
   });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return NextResponse.json({ error: `Číslo dokladu ${nextNumber} už ve firmě existuje.` }, { status: 409 });
+    }
+    throw err;
+  }
 
   return NextResponse.json({ ok: true, id: existing.id, status: nextStatus });
 }

@@ -118,8 +118,27 @@ function colLettersToIndex(col: string): number {
   return idx - 1;
 }
 
+/** Limity rozbalování (ochrana proti ZIP bombě): celková velikost a počet souborů. */
+const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 5000;
+
+export function safeUnzip(bytes: Uint8Array): Record<string, Uint8Array> {
+  let total = 0;
+  let count = 0;
+  return unzipSync(bytes, {
+    filter: (file) => {
+      count += 1;
+      total += file.originalSize;
+      if (count > MAX_ZIP_ENTRIES || total > MAX_UNZIPPED_BYTES) {
+        throw new Error("Archiv je po rozbalení příliš velký.");
+      }
+      return true;
+    },
+  });
+}
+
 export function parseXlsxSheets(bytes: Uint8Array): Array<{ name: string; rows: string[][] }> {
-  const files = unzipSync(bytes);
+  const files = safeUnzip(bytes);
   const decoder = new TextDecoder("utf-8");
 
   // Shared strings table
@@ -1376,7 +1395,7 @@ export function buildBundleFromFiles(
 
     if (lower.endsWith(".zip")) {
       try {
-        const entries = unzipSync(bytes);
+        const entries = safeUnzip(bytes);
         const innerNames = Object.keys(entries).filter(
           (k) => !k.startsWith("__MACOSX/") && !k.endsWith("/"),
         );

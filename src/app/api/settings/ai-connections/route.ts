@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { companies, oauthClients, oauthConsents, oauthRefreshTokens } from "@/db/schema";
+import { companies, oauthAccessTokens, oauthClients, oauthConsents, oauthRefreshTokens } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 
 // Připojení AI asistenti (OAuth souhlasy) přihlášeného uživatele. Každý souhlas
@@ -64,7 +64,26 @@ export async function DELETE(req: Request) {
           consent.referenceId ? eq(oauthRefreshTokens.referenceId, consent.referenceId) : isNull(oauthRefreshTokens.referenceId),
         ),
       );
-    await tx.delete(oauthConsents).where(eq(oauthConsents.id, consent.id));
+    await tx
+      .update(oauthAccessTokens)
+      .set({ revoked: new Date() })
+      .where(
+        and(
+          eq(oauthAccessTokens.clientId, consent.clientId),
+          eq(oauthAccessTokens.userId, ctx.userId),
+          isNull(oauthAccessTokens.revoked),
+        ),
+      );
+    // Všechny souhlasy stejné trojice klient–uživatel–firma (i případné duplicity ze souběhu).
+    await tx
+      .delete(oauthConsents)
+      .where(
+        and(
+          eq(oauthConsents.clientId, consent.clientId),
+          eq(oauthConsents.userId, ctx.userId),
+          consent.referenceId ? eq(oauthConsents.referenceId, consent.referenceId) : isNull(oauthConsents.referenceId),
+        ),
+      );
   });
 
   return NextResponse.json({ ok: true });

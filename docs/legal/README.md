@@ -35,7 +35,7 @@ přihlášení uživatelé vyzváni k novému souhlasu.
 1. Na Vercelu nastavte `BETTER_AUTH_SECRET` (`openssl rand -base64 32`), `BETTER_AUTH_URL=https://app.manymi.cz`
    (nebo aktuální doménu aplikace) a případně `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
    (Google Cloud Console → OAuth client typu Web, redirect `https://app.manymi.cz/api/auth/callback/google`).
-2. Nasaďte a jednou otevřete aplikaci (vytvoří tabulky `auth_*` a `legal_acceptances`, schéma v5).
+2. Nasaďte a jednou otevřete aplikaci (vytvoří tabulky `auth_*` a `legal_acceptances`, schéma v9).
 3. Převeďte stávající uživatele se zachováním ID (členství ve firmách zůstanou):
    `CLERK_SECRET_KEY=sk_live_… DATABASE_URL=… pnpm tsx scripts/migrate-clerk-users.ts --dry-run`, pak bez `--dry-run`.
 4. Přihlaste se přes Google (stejný e-mail) nebo „Zapomenuté heslo“; odsouhlaste podmínky.

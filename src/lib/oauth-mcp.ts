@@ -28,8 +28,20 @@ export const OAUTH_SCOPES = [
 /** Nástroje, které mění data; vyžadují scope manymi:write. */
 export const MCP_WRITE_TOOLS = new Set(["create_invoice", "record_payment"]);
 
+/**
+ * Nástroje, které stačí se scope manymi:read. Allowlist (fail-closed): nový nástroj je
+ * bez zápisového scope nedostupný, dokud ho sem výslovně nepřidáme.
+ */
+export const MCP_READ_TOOLS = new Set([
+  "get_dashboard_summary",
+  "list_invoices",
+  "get_invoice",
+  "list_contacts",
+  "lookup_ares",
+]);
+
 /** `true` pro nástroje, které stačí se scope manymi:read. */
-export const MCP_TOOLS_WRITE_SAFE = (toolName: string) => !MCP_WRITE_TOOLS.has(toolName);
+export const MCP_TOOLS_WRITE_SAFE = (toolName: string) => MCP_READ_TOOLS.has(toolName);
 
 /** Česká vysvětlení scopes pro stránku souhlasu. */
 export const SCOPE_LABELS: Record<string, string> = {

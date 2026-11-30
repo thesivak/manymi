@@ -184,3 +184,32 @@ describe("exporty berou uložené částky dokladu (council review)", () => {
     expect(csv).toContain(";-5,00");
   });
 });
+
+describe("zaokrouhlení DPH (council review)", () => {
+  it("cena s DPH 100 Kč dá na faktuře přesně 100 Kč", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const t = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21, priceType: "with_vat" }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    expect(t.totalMinor).toBe(10000);
+    expect(t.vatTotalMinor + t.subtotalMinor).toBe(10000);
+  });
+
+  it("dobropis je přesný opak faktury (symetrické zaokrouhlení)", async () => {
+    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+    const invoice = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: 1250, vatRate: 21 }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    const credit = calculateInvoiceTotals({
+      items: [{ quantityMilli: 1000, unitPriceMinor: -1250, vatRate: 21 }],
+      vatMode: "standard",
+      roundToWhole: false,
+    });
+    expect(credit.vatTotalMinor).toBe(-invoice.vatTotalMinor);
+    expect(credit.totalMinor).toBe(-invoice.totalMinor);
+  });
+});

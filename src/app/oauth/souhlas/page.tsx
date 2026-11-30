@@ -61,7 +61,9 @@ export default async function OAuthConsentPage({
     : null;
   // Název klienta si aplikace při registraci určuje sama, proto ho zobrazujeme jen jako text.
   const clientName = (client as { client_name?: string } | null)?.client_name?.trim() || "Neznámá aplikace";
-  const clientUri = (client as { client_uri?: string } | null)?.client_uri;
+  // Ověřená identita jen u CIMD (client_id je URL dokumentu na doméně aplikace).
+  // client_uri z dynamické registrace si aplikace uvádí sama — jako identitu ho nezobrazujeme.
+  const verifiedHost = clientId.startsWith("https://") ? safeHost(clientId) : null;
   const scopes = (sp.scope ?? "").split(" ").filter(Boolean);
   // Skutečný cíl přesměrování je podstatnější než název, který si aplikace zvolila sama.
   const redirectTarget = sp.redirect_uri ? redirectLabel(sp.redirect_uri) : null;
@@ -70,7 +72,7 @@ export default async function OAuthConsentPage({
     <AuthShell eyebrow="Připojení AI asistenta" title="Povolit přístup?">
       <OAuthConsentForm
         clientName={clientName}
-        clientHost={clientUri ? safeHost(clientUri) : null}
+        clientHost={verifiedHost}
         redirectTarget={redirectTarget}
         companyName={selectedCompany.name}
         scopes={scopes.map((s) => ({ id: s, label: SCOPE_LABELS[s] ?? s }))}
