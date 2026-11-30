@@ -491,9 +491,72 @@ const BOOTSTRAP_STATEMENTS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS api_keys_hash_idx ON api_keys(key_hash)`,
   `CREATE INDEX IF NOT EXISTS api_keys_company_idx ON api_keys(company_id)`,
+  // Autentizace (Better Auth) — v EU databázi, ne u třetí strany
+  `CREATE TABLE IF NOT EXISTS auth_users (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    image TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ip_address TEXT,
+    user_agent TEXT,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id)`,
+  `CREATE TABLE IF NOT EXISTS auth_accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+    access_token TEXT,
+    refresh_token TEXT,
+    id_token TEXT,
+    access_token_expires_at TIMESTAMPTZ,
+    refresh_token_expires_at TIMESTAMPTZ,
+    scope TEXT,
+    password TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS auth_accounts_user_idx ON auth_accounts(user_id)`,
+  `CREATE TABLE IF NOT EXISTS auth_verifications (
+    id TEXT PRIMARY KEY NOT NULL,
+    identifier TEXT NOT NULL,
+    value TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS auth_verifications_identifier_idx ON auth_verifications(identifier)`,
+  `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    id TEXT PRIMARY KEY NOT NULL,
+    key TEXT NOT NULL UNIQUE,
+    count INTEGER NOT NULL,
+    last_request BIGINT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS legal_acceptances (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    documents_version TEXT NOT NULL,
+    method TEXT NOT NULL,
+    ip_address TEXT,
+    user_agent TEXT,
+    accepted_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS legal_acceptances_user_idx ON legal_acceptances(user_id, documents_version)`,
 ];
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { getAllowedEmails, isEmailAllowed } from "@/lib/access";
+import { getAllowedEmails, isEmailAllowed, isRegistrationOpen } from "@/lib/access";
 
 describe("access allowlist", () => {
   const original = process.env.ALLOWED_EMAILS;
@@ -27,5 +27,17 @@ describe("access allowlist", () => {
     expect(isEmailAllowed("mirek@sivak.ai")).toBe(true);
     expect(isEmailAllowed("ucetni@firma.cz")).toBe(true);
     expect(isEmailAllowed("jiny@firma.cz")).toBe(false);
+  });
+
+  it("hvězdička otevře registraci všem", () => {
+    process.env.ALLOWED_EMAILS = "*";
+    expect(isRegistrationOpen()).toBe(true);
+    expect(isEmailAllowed("kdokoli@firma.cz")).toBe(true);
+    expect(isEmailAllowed("")).toBe(false);
+  });
+
+  it("bez hvězdičky je registrace uzavřená", () => {
+    process.env.ALLOWED_EMAILS = "ucetni@firma.cz";
+    expect(isRegistrationOpen()).toBe(false);
   });
 });

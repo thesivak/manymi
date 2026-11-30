@@ -153,7 +153,7 @@ describe("Supabase PostgreSQL end-to-end doménový průchod", () => {
     async () => {
       await ensureDatabaseReady();
       const now = new Date().toISOString();
-      const clerkUserId = `test-user-${crypto.randomUUID()}`;
+      const userId = `test-user-${crypto.randomUUID()}`;
       const osvcId = `test-osvc-${crypto.randomUUID()}`;
       const sroId = `test-sro-${crypto.randomUUID()}`;
 
@@ -181,33 +181,33 @@ describe("Supabase PostgreSQL end-to-end doménový průchod", () => {
         ]);
 
         await db.insert(companyMemberships).values([
-          { id: crypto.randomUUID(), companyId: osvcId, clerkUserId, role: "owner", createdAt: now },
-          { id: crypto.randomUUID(), companyId: sroId, clerkUserId, role: "owner", createdAt: now },
+          { id: crypto.randomUUID(), companyId: osvcId, userId, role: "owner", createdAt: now },
+          { id: crypto.randomUUID(), companyId: sroId, userId, role: "owner", createdAt: now },
         ]);
 
-        const switchedToOsvc = await switchActiveCompany(clerkUserId, osvcId);
+        const switchedToOsvc = await switchActiveCompany(userId, osvcId);
         expect(switchedToOsvc).toBe(true);
         const [pref1] = await db
           .select()
           .from(userPreferences)
-          .where(eq(userPreferences.clerkUserId, clerkUserId));
+          .where(eq(userPreferences.userId, userId));
         expect(pref1.activeCompanyId).toBe(osvcId);
 
-        const switchedToSro = await switchActiveCompany(clerkUserId, sroId);
+        const switchedToSro = await switchActiveCompany(userId, sroId);
         expect(switchedToSro).toBe(true);
         const [pref2] = await db
           .select()
           .from(userPreferences)
-          .where(eq(userPreferences.clerkUserId, clerkUserId));
+          .where(eq(userPreferences.userId, userId));
         expect(pref2.activeCompanyId).toBe(sroId);
 
         const switchedToUnauthorized = await switchActiveCompany(
-          clerkUserId,
+          userId,
           `foreign-${crypto.randomUUID()}`,
         );
         expect(switchedToUnauthorized).toBe(false);
       } finally {
-        await db.delete(userPreferences).where(eq(userPreferences.clerkUserId, clerkUserId));
+        await db.delete(userPreferences).where(eq(userPreferences.userId, userId));
         await db.delete(companies).where(eq(companies.id, osvcId));
         await db.delete(companies).where(eq(companies.id, sroId));
       }

@@ -65,6 +65,24 @@ interface SettingsClientProps {
   invitations?: InvitationRow[];
   mcpTools: McpToolSummary[];
   emailProvider?: EmailProviderInfo;
+  /** Jen vlastník smí měnit nastavení firmy, API klíče a pozvánky (API vrací 403). */
+  isOwner: boolean;
+}
+
+const OWNER_ONLY_NOTE = "Tuto část může měnit jen vlastník firmy.";
+
+const INVITATION_STATUS: Record<
+  string,
+  { label: string; variant: "default" | "outline" | "muted" | "destructive" }
+> = {
+  pending: { label: "Čeká na přijetí", variant: "outline" },
+  accepted: { label: "Přijato", variant: "default" },
+  expired: { label: "Vypršela", variant: "muted" },
+  invalid: { label: "Neplatná", variant: "destructive" },
+};
+
+function OwnerOnlyNote() {
+  return <p className="text-sm text-muted-foreground">{OWNER_ONLY_NOTE}</p>;
 }
 
 export function SettingsClient({
@@ -77,6 +95,7 @@ export function SettingsClient({
   invitations = [],
   mcpTools,
   emailProvider,
+  isOwner,
 }: SettingsClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -308,17 +327,22 @@ export function SettingsClient({
   }
 
   async function bankAction(kind: "set_default_bank" | "delete_bank", id: string) {
-    await fetch("/api/settings", {
+    const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, id }),
     });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      showToast(d.error ?? "Akce s bankovním účtem se nezdařila.");
+      return;
+    }
     showToast(kind === "set_default_bank" ? "Výchozí účet změněn." : "Účet odstraněn.");
     router.refresh();
   }
 
   async function saveSequence(seq: NumberSequence, nextNumber: number, prefix: string) {
-    await fetch("/api/settings", {
+    const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -331,6 +355,11 @@ export function SettingsClient({
         padding: seq.padding,
       }),
     });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      showToast(d.error ?? "Číselnou řadu se nepodařilo uložit.");
+      return;
+    }
     showToast("Číselná řada byla uložena.");
     router.refresh();
   }
@@ -423,181 +452,186 @@ export function SettingsClient({
 
       {tab === "company" && (
         <form onSubmit={saveCompany} className="max-w-2xl space-y-4 pt-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="s-ico">IČO</Label>
-            <div className="flex gap-2.5">
+          {!isOwner && <OwnerOnlyNote />}
+          <fieldset disabled={!isOwner} className="min-w-0 space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="s-ico">IČO</Label>
+              <div className="flex gap-2.5">
+                <Input
+                  id="s-ico"
+                  className="num"
+                  value={comp.ico}
+                  onChange={(e) => setComp((p) => ({ ...p, ico: e.target.value }))}
+                />
+                <Button type="button" variant="outline" onClick={autofillCompanyAres}>
+                  <Search className="size-4" />
+                  Načíst z ARES
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="s-name">Název firmy</Label>
+                <Input
+                  id="s-name"
+                  required
+                  value={comp.name}
+                  onChange={(e) => setComp((p) => ({ ...p, name: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-dic">DIČ</Label>
+                <Input
+                  id="s-dic"
+                  className="num"
+                  value={comp.dic}
+                  onChange={(e) => setComp((p) => ({ ...p, dic: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="s-street">Ulice</Label>
+                <Input
+                  id="s-street"
+                  value={comp.street}
+                  onChange={(e) => setComp((p) => ({ ...p, street: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-city">Obec</Label>
+                <Input
+                  id="s-city"
+                  value={comp.city}
+                  onChange={(e) => setComp((p) => ({ ...p, city: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-zip">PSČ</Label>
+                <Input
+                  id="s-zip"
+                  className="num"
+                  value={comp.zip}
+                  onChange={(e) => setComp((p) => ({ ...p, zip: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="s-email">Kontaktní e-mail</Label>
+                <Input
+                  id="s-email"
+                  type="email"
+                  value={comp.email}
+                  onChange={(e) => setComp((p) => ({ ...p, email: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-acc-email">E-mail účetního</Label>
+                <Input
+                  id="s-acc-email"
+                  type="email"
+                  placeholder="ucetni@kancelar.cz"
+                  value={comp.accountantEmail}
+                  onChange={(e) => setComp((p) => ({ ...p, accountantEmail: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-phone">Telefon</Label>
+                <Input
+                  id="s-phone"
+                  className="num"
+                  value={comp.phone}
+                  onChange={(e) => setComp((p) => ({ ...p, phone: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="s-reg">Zápis v obchodním rejstříku (patička PDF)</Label>
               <Input
-                id="s-ico"
-                className="num"
-                value={comp.ico}
-                onChange={(e) => setComp((p) => ({ ...p, ico: e.target.value }))}
+                id="s-reg"
+                value={comp.registryNote}
+                onChange={(e) => setComp((p) => ({ ...p, registryNote: e.target.value }))}
+                placeholder="Zapsána v OR u MS v Praze, oddíl C, vložka …"
               />
-              <Button type="button" variant="outline" onClick={autofillCompanyAres}>
-                <Search className="size-4" />
-                Načíst z ARES
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="s-due">Výchozí splatnost (dny)</Label>
+                <Input
+                  id="s-due"
+                  type="number"
+                  className="num"
+                  value={comp.defaultDueDays}
+                  onChange={(e) => setComp((p) => ({ ...p, defaultDueDays: Number(e.target.value) }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-vatrate">Výchozí sazba DPH</Label>
+                <Select
+                  id="s-vatrate"
+                  className="num"
+                  value={comp.defaultVatRate}
+                  onChange={(e) => setComp((p) => ({ ...p, defaultVatRate: Number(e.target.value) }))}
+                >
+                  <option value={21}>21 %</option>
+                  <option value={12}>12 %</option>
+                  <option value={0}>0 %</option>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="s-plan">Roční plán fakturace (Kč)</Label>
+                <Input
+                  id="s-plan"
+                  type="number"
+                  className="num"
+                  value={comp.annualPlanCzk}
+                  onChange={(e) => setComp((p) => ({ ...p, annualPlanCzk: Number(e.target.value) }))}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 pt-1 pb-2">
+              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={comp.vatPayer}
+                  onChange={(e) => setComp((p) => ({ ...p, vatPayer: e.target.checked }))}
+                />
+                Plátce DPH
+              </label>
+              {comp.vatPayer && (
+                <Select
+                  aria-label="Období DPH"
+                  className="h-8 w-36 text-xs"
+                  value={comp.vatPeriod === "quarterly" ? "quarterly" : "monthly"}
+                  onChange={(e) => setComp((p) => ({ ...p, vatPeriod: e.target.value }))}
+                >
+                  <option value="monthly">Měsíční plátce</option>
+                  <option value="quarterly">Čtvrtletní plátce</option>
+                </Select>
+              )}
+              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={comp.defaultRounding}
+                  onChange={(e) => setComp((p) => ({ ...p, defaultRounding: e.target.checked }))}
+                />
+                Výchozí zaokrouhlování na celé Kč
+              </label>
+            </div>
+
+            {isOwner && (
+              <Button type="submit" disabled={saving}>
+                {saving ? "Ukládám…" : "Uložit nastavení firmy"}
               </Button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="s-name">Název firmy</Label>
-              <Input
-                id="s-name"
-                required
-                value={comp.name}
-                onChange={(e) => setComp((p) => ({ ...p, name: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-dic">DIČ</Label>
-              <Input
-                id="s-dic"
-                className="num"
-                value={comp.dic}
-                onChange={(e) => setComp((p) => ({ ...p, dic: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="s-street">Ulice</Label>
-              <Input
-                id="s-street"
-                value={comp.street}
-                onChange={(e) => setComp((p) => ({ ...p, street: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-city">Obec</Label>
-              <Input
-                id="s-city"
-                value={comp.city}
-                onChange={(e) => setComp((p) => ({ ...p, city: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-zip">PSČ</Label>
-              <Input
-                id="s-zip"
-                className="num"
-                value={comp.zip}
-                onChange={(e) => setComp((p) => ({ ...p, zip: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="s-email">Kontaktní e-mail</Label>
-              <Input
-                id="s-email"
-                type="email"
-                value={comp.email}
-                onChange={(e) => setComp((p) => ({ ...p, email: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-acc-email">E-mail účetního</Label>
-              <Input
-                id="s-acc-email"
-                type="email"
-                placeholder="ucetni@kancelar.cz"
-                value={comp.accountantEmail}
-                onChange={(e) => setComp((p) => ({ ...p, accountantEmail: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-phone">Telefon</Label>
-              <Input
-                id="s-phone"
-                className="num"
-                value={comp.phone}
-                onChange={(e) => setComp((p) => ({ ...p, phone: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="s-reg">Zápis v obchodním rejstříku (patička PDF)</Label>
-            <Input
-              id="s-reg"
-              value={comp.registryNote}
-              onChange={(e) => setComp((p) => ({ ...p, registryNote: e.target.value }))}
-              placeholder="Zapsána v OR u MS v Praze, oddíl C, vložka …"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="s-due">Výchozí splatnost (dny)</Label>
-              <Input
-                id="s-due"
-                type="number"
-                className="num"
-                value={comp.defaultDueDays}
-                onChange={(e) => setComp((p) => ({ ...p, defaultDueDays: Number(e.target.value) }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-vatrate">Výchozí sazba DPH</Label>
-              <Select
-                id="s-vatrate"
-                className="num"
-                value={comp.defaultVatRate}
-                onChange={(e) => setComp((p) => ({ ...p, defaultVatRate: Number(e.target.value) }))}
-              >
-                <option value={21}>21 %</option>
-                <option value={12}>12 %</option>
-                <option value={0}>0 %</option>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="s-plan">Roční plán fakturace (Kč)</Label>
-              <Input
-                id="s-plan"
-                type="number"
-                className="num"
-                value={comp.annualPlanCzk}
-                onChange={(e) => setComp((p) => ({ ...p, annualPlanCzk: Number(e.target.value) }))}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-6 pt-1 pb-2">
-            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={comp.vatPayer}
-                onChange={(e) => setComp((p) => ({ ...p, vatPayer: e.target.checked }))}
-              />
-              Plátce DPH
-            </label>
-            {comp.vatPayer && (
-              <Select
-                aria-label="Období DPH"
-                className="h-8 w-36 text-xs"
-                value={comp.vatPeriod === "quarterly" ? "quarterly" : "monthly"}
-                onChange={(e) => setComp((p) => ({ ...p, vatPeriod: e.target.value }))}
-              >
-                <option value="monthly">Měsíční plátce</option>
-                <option value="quarterly">Čtvrtletní plátce</option>
-              </Select>
             )}
-            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={comp.defaultRounding}
-                onChange={(e) => setComp((p) => ({ ...p, defaultRounding: e.target.checked }))}
-              />
-              Výchozí zaokrouhlování na celé Kč
-            </label>
-          </div>
-
-          <Button type="submit" disabled={saving}>
-            {saving ? "Ukládám…" : "Uložit nastavení firmy"}
-          </Button>
+          </fieldset>
 
           {emailProvider && (
             <Card className="mt-8 border-foreground">
@@ -668,6 +702,7 @@ export function SettingsClient({
 
       {tab === "bank" && (
         <div className="space-y-7 pt-2">
+          {!isOwner && <OwnerOnlyNote />}
           <Table>
             <TableHeader>
               <TableRow>
@@ -701,24 +736,28 @@ export function SettingsClient({
                     </TableCell>
                     <TableCell className="mono">{acc.swift || "—"}</TableCell>
                     <TableCell className="text-right">
-                      <div className="inline-flex items-center gap-3 text-xs">
-                        {!acc.isDefault && (
+                      {!isOwner ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <div className="inline-flex items-center gap-3 text-xs">
+                          {!acc.isDefault && (
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-foreground cursor-pointer"
+                              onClick={() => bankAction("set_default_bank", acc.id)}
+                            >
+                              Nastavit výchozí
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
-                            onClick={() => bankAction("set_default_bank", acc.id)}
+                            className="text-destructive hover:underline cursor-pointer"
+                            onClick={() => bankAction("delete_bank", acc.id)}
                           >
-                            Nastavit výchozí
+                            Smazat
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="text-destructive hover:underline cursor-pointer"
-                          onClick={() => bankAction("delete_bank", acc.id)}
-                        >
-                          Smazat
-                        </button>
-                      </div>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
@@ -726,61 +765,64 @@ export function SettingsClient({
             </TableBody>
           </Table>
 
-          <Card className="max-w-2xl border-foreground">
-            <CardHeader className="pb-4">
-              <CardTitle className="text-lg">Přidat bankovní účet</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={addBankAccount} className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="b-label">Název</Label>
-                    <Input
-                      id="b-label"
-                      required
-                      placeholder="Fio podnikatelský"
-                      value={newBank.label}
-                      onChange={(e) => setNewBank((p) => ({ ...p, label: e.target.value }))}
-                    />
+          {isOwner && (
+            <Card className="max-w-2xl border-foreground">
+              <CardHeader className="pb-4">
+                <CardTitle className="text-lg">Přidat bankovní účet</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={addBankAccount} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="b-label">Název</Label>
+                      <Input
+                        id="b-label"
+                        required
+                        placeholder="Fio podnikatelský"
+                        value={newBank.label}
+                        onChange={(e) => setNewBank((p) => ({ ...p, label: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="b-num">Číslo účtu</Label>
+                      <Input
+                        id="b-num"
+                        className="num"
+                        required
+                        placeholder="2104891234/2010"
+                        value={newBank.accountNumber}
+                        onChange={(e) => setNewBank((p) => ({ ...p, accountNumber: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="b-swift">SWIFT</Label>
+                      <Input
+                        id="b-swift"
+                        className="mono"
+                        placeholder="FIOBCZPPXXX"
+                        value={newBank.swift}
+                        onChange={(e) => setNewBank((p) => ({ ...p, swift: e.target.value }))}
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="b-num">Číslo účtu</Label>
-                    <Input
-                      id="b-num"
-                      className="num"
-                      required
-                      placeholder="2104891234/2010"
-                      value={newBank.accountNumber}
-                      onChange={(e) => setNewBank((p) => ({ ...p, accountNumber: e.target.value }))}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="b-swift">SWIFT</Label>
-                    <Input
-                      id="b-swift"
-                      className="mono"
-                      placeholder="FIOBCZPPXXX"
-                      value={newBank.swift}
-                      onChange={(e) => setNewBank((p) => ({ ...p, swift: e.target.value }))}
-                    />
-                  </div>
-                </div>
-                {previewIban && (
-                  <p className="text-xs text-muted-foreground mono">
-                    Automatický IBAN: {formatIban(previewIban)}
-                  </p>
-                )}
-                <Button type="submit" disabled={saving}>
-                  Přidat účet
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
+                  {previewIban && (
+                    <p className="text-xs text-muted-foreground mono">
+                      Automatický IBAN: {formatIban(previewIban)}
+                    </p>
+                  )}
+                  <Button type="submit" disabled={saving}>
+                    Přidat účet
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 
       {tab === "sequences" && (
-        <div className="pt-2">
+        <div className="space-y-4 pt-2">
+          {!isOwner && <OwnerOnlyNote />}
           <Table>
             <TableHeader>
               <TableRow>
@@ -794,7 +836,7 @@ export function SettingsClient({
             </TableHeader>
             <TableBody>
               {sequences.map((seq) => (
-                <SequenceRow key={seq.id} seq={seq} onSave={saveSequence} />
+                <SequenceRow key={seq.id} seq={seq} onSave={saveSequence} readOnly={!isOwner} />
               ))}
             </TableBody>
           </Table>
@@ -1163,50 +1205,53 @@ export function SettingsClient({
 
           <div className="space-y-4">
             <h2 className="h3">Uživatelé a přístup pro účetní</h2>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!inviteEmail.trim()) return;
-                setSaving(true);
-                try {
-                  const res = await fetch("/api/settings/invitations", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
-                  });
-                  const json = await res.json();
-                  if (!res.ok) showToast(json.error ?? "Pozvánku se nepodařilo odeslat.");
-                  else {
-                    setInviteEmail("");
-                    showToast("Pozvánka byla vytvořena.");
-                    router.refresh();
+            {!isOwner && <OwnerOnlyNote />}
+            {isOwner && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!inviteEmail.trim()) return;
+                  setSaving(true);
+                  try {
+                    const res = await fetch("/api/settings/invitations", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) showToast(json.error ?? "Pozvánku se nepodařilo odeslat.");
+                    else {
+                      setInviteEmail("");
+                      showToast("Pozvánka byla vytvořena.");
+                      router.refresh();
+                    }
+                  } finally {
+                    setSaving(false);
                   }
-                } finally {
-                  setSaving(false);
-                }
-              }}
-              className="flex max-w-2xl flex-wrap gap-2.5"
-            >
-              <Input
-                type="email"
-                className="flex-1 min-w-56"
-                required
-                placeholder="ucetni@kancelar.cz"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-              />
-              <Select
-                className="w-56"
-                value={inviteRole}
-                onChange={(e) => setInviteRole(e.target.value as "accountant" | "owner")}
+                }}
+                className="flex max-w-2xl flex-wrap gap-2.5"
               >
-                <option value="accountant">Účetní (čtení + export)</option>
-                <option value="owner">Vlastník (plný přístup)</option>
-              </Select>
-              <Button type="submit" variant="outline" disabled={saving}>
-                Pozvat
-              </Button>
-            </form>
+                <Input
+                  type="email"
+                  className="flex-1 min-w-56"
+                  required
+                  placeholder="ucetni@kancelar.cz"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                />
+                <Select
+                  className="w-56"
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as "accountant" | "owner")}
+                >
+                  <option value="accountant">Účetní (čtení + export)</option>
+                  <option value="owner">Vlastník (plný přístup)</option>
+                </Select>
+                <Button type="submit" variant="outline" disabled={saving}>
+                  Pozvat
+                </Button>
+              </form>
+            )}
 
             {invitations.length > 0 && (
               <Table>
@@ -1224,21 +1269,32 @@ export function SettingsClient({
                       <TableCell className="font-semibold">{inv.email}</TableCell>
                       <TableCell>{inv.role === "owner" ? "Vlastník" : "Účetní"}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">Pozváno</Badge>
+                        <Badge variant={INVITATION_STATUS[inv.status]?.variant ?? "outline"}>
+                          {INVITATION_STATUS[inv.status]?.label ?? "Neplatná"}
+                        </Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                          onClick={async () => {
-                            await fetch(`/api/settings/invitations?id=${inv.id}`, {
-                              method: "DELETE",
-                            });
-                            router.refresh();
-                          }}
-                        >
-                          Zrušit
-                        </button>
+                        {isOwner ? (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            onClick={async () => {
+                              const res = await fetch(`/api/settings/invitations?id=${inv.id}`, {
+                                method: "DELETE",
+                              });
+                              if (!res.ok) {
+                                const d = await res.json().catch(() => ({}));
+                                showToast(d.error ?? "Pozvánku se nepodařilo zrušit.");
+                                return;
+                              }
+                              router.refresh();
+                            }}
+                          >
+                            {inv.status === "pending" ? "Zrušit" : "Odstranit"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -1261,51 +1317,54 @@ export function SettingsClient({
                 přístupovým klíčem této firmy.
               </p>
 
-              <Card className="border-foreground">
-                <CardContent className="pt-6">
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!newKeyName.trim()) return;
-                      setSaving(true);
-                      try {
-                        const res = await fetch("/api/settings/api-keys", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ name: newKeyName.trim() }),
-                        });
-                        const json = await res.json();
-                        if (!res.ok) {
-                          showToast(json.error ?? "Nepodařilo se vytvořit klíč.");
-                        } else {
-                          setCreatedRawKey(json.rawKey);
-                          setNewKeyName("");
-                          showToast("MCP API klíč byl vygenerován.");
-                          router.refresh();
+              {!isOwner && <OwnerOnlyNote />}
+              {isOwner && (
+                <Card className="border-foreground">
+                  <CardContent className="pt-6">
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!newKeyName.trim()) return;
+                        setSaving(true);
+                        try {
+                          const res = await fetch("/api/settings/api-keys", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ name: newKeyName.trim() }),
+                          });
+                          const json = await res.json();
+                          if (!res.ok) {
+                            showToast(json.error ?? "Nepodařilo se vytvořit klíč.");
+                          } else {
+                            setCreatedRawKey(json.rawKey);
+                            setNewKeyName("");
+                            showToast("MCP API klíč byl vygenerován.");
+                            router.refresh();
+                          }
+                        } finally {
+                          setSaving(false);
                         }
-                      } finally {
-                        setSaving(false);
-                      }
-                    }}
-                    className="space-y-3"
-                  >
-                    <div className="space-y-1.5">
-                      <Label htmlFor="mcp-key-name">Nový API klíč</Label>
-                      <Input
-                        id="mcp-key-name"
-                        required
-                        placeholder="např. Claude Desktop nebo T3 Code"
-                        value={newKeyName}
-                        onChange={(e) => setNewKeyName(e.target.value)}
-                      />
-                    </div>
-                    <Button type="submit" disabled={saving}>
-                      <KeyRound className="size-4" />
-                      {saving ? "Generuji…" : "Vygenerovat MCP klíč"}
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
+                      }}
+                      className="space-y-3"
+                    >
+                      <div className="space-y-1.5">
+                        <Label htmlFor="mcp-key-name">Nový API klíč</Label>
+                        <Input
+                          id="mcp-key-name"
+                          required
+                          placeholder="např. Claude Desktop nebo T3 Code"
+                          value={newKeyName}
+                          onChange={(e) => setNewKeyName(e.target.value)}
+                        />
+                      </div>
+                      <Button type="submit" disabled={saving}>
+                        <KeyRound className="size-4" />
+                        {saving ? "Generuji…" : "Vygenerovat MCP klíč"}
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+              )}
 
               {createdRawKey && (
                 <Alert>
@@ -1398,19 +1457,28 @@ export function SettingsClient({
                         {k.lastUsedAt ? formatDateCz(k.lastUsedAt) : "Zatím nepoužit"}
                       </TableCell>
                       <TableCell className="text-right">
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                          onClick={async () => {
-                            await fetch(`/api/settings/api-keys?id=${k.id}`, {
-                              method: "DELETE",
-                            });
-                            showToast(`Klíč „${k.name}“ byl zneplatněn.`);
-                            router.refresh();
-                          }}
-                        >
-                          Zneplatnit
-                        </button>
+                        {isOwner ? (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            onClick={async () => {
+                              const res = await fetch(`/api/settings/api-keys?id=${k.id}`, {
+                                method: "DELETE",
+                              });
+                              if (!res.ok) {
+                                const d = await res.json().catch(() => ({}));
+                                showToast(d.error ?? "Klíč se nepodařilo zneplatnit.");
+                                return;
+                              }
+                              showToast(`Klíč „${k.name}“ byl zneplatněn.`);
+                              router.refresh();
+                            }}
+                          >
+                            Zneplatnit
+                          </button>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -1433,9 +1501,11 @@ export function SettingsClient({
 function SequenceRow({
   seq,
   onSave,
+  readOnly = false,
 }: {
   seq: NumberSequence;
   onSave: (seq: NumberSequence, nextNumber: number, prefix: string) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const [prefix, setPrefix] = useState(seq.prefix);
   const [nextNumber, setNextNumber] = useState(seq.nextNumber);
@@ -1447,6 +1517,7 @@ function SequenceRow({
       <TableCell>
         <Input
           className="h-8 w-24"
+          disabled={readOnly}
           value={prefix}
           onChange={(e) => setPrefix(e.target.value)}
         />
@@ -1456,6 +1527,7 @@ function SequenceRow({
           type="number"
           min={1}
           className="h-8 w-24 num text-right"
+          disabled={readOnly}
           value={nextNumber}
           onChange={(e) => setNextNumber(Math.max(1, Number(e.target.value) || 1))}
         />
@@ -1464,14 +1536,18 @@ function SequenceRow({
         {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding, seq.separator)}
       </TableCell>
       <TableCell className="text-right">
-        <Button
-          type="button"
-          variant="link"
-          className="text-xs"
-          onClick={() => onSave(seq, nextNumber, prefix)}
-        >
-          Uložit
-        </Button>
+        {readOnly ? (
+          <span className="text-xs text-muted-foreground">—</span>
+        ) : (
+          <Button
+            type="button"
+            variant="link"
+            className="text-xs"
+            onClick={() => onSave(seq, nextNumber, prefix)}
+          >
+            Uložit
+          </Button>
+        )}
       </TableCell>
     </TableRow>
   );

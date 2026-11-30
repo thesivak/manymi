@@ -1,48 +1,35 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { invoices, paymentAllocations, payments } from "@/db/schema";
+import { invoices, paymentAllocations } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { todayIso } from "@/lib/domain/czech";
+import {
+  SettlementError,
+  invoicePaymentEligibility,
+  isValidIsoDate,
+  lockInvoice,
+  recordInvoicePayment,
+  reverseInvoicePayment,
+  validatePaymentAmount,
+} from "@/lib/domain/settlement";
 
 const createPaymentSchema = z.object({
   amountMinor: z.number().int().positive("Částka úhrady musí být kladná."),
-  paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  paidAt: z
+    .string()
+    .refine(isValidIsoDate, "Neplatné datum úhrady.")
+    .optional(),
   method: z.enum(["bank_transfer", "cash", "card"]).default("bank_transfer"),
   note: z.string().trim().optional().default(""),
 });
 
-async function recomputeInvoicePaid(invoiceId: string) {
-  const allocs = await db
-    .select({
-      amountMinor: paymentAllocations.amountMinor,
-      paidAt: payments.paidAt,
-    })
-    .from(paymentAllocations)
-    .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-    .where(eq(paymentAllocations.invoiceId, invoiceId));
-
-  const paidMinor = allocs.reduce((acc, a) => acc + a.amountMinor, 0);
-  const latestPaidAt =
-    allocs.length > 0
-      ? allocs
-          .map((a) => a.paidAt)
-          .sort()
-          .at(-1) ?? null
-      : null;
-
-  await db
-    .update(invoices)
-    .set({
-      paidMinor,
-      paidAt: paidMinor > 0 ? latestPaidAt : null,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(invoices.id, invoiceId));
-
-  return { paidMinor, paidAt: latestPaidAt };
+function settlementErrorResponse(err: unknown) {
+  if (err instanceof SettlementError) {
+    return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  throw err;
 }
 
 export async function POST(
@@ -55,20 +42,6 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const [inv] = await db
-    .select()
-    .from(invoices)
-    .where(and(eq(invoices.id, id), eq(invoices.companyId, ctx.activeCompany.id)));
-  if (!inv) {
-    return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
-  }
-  if (inv.status !== "issued") {
-    return NextResponse.json(
-      { error: "Úhradu lze zapsat pouze k vystavené faktuře." },
-      { status: 400 },
-    );
-  }
-
   const body = await req.json().catch(() => null);
   const parsed = createPaymentSchema.safeParse(body);
   if (!parsed.success) {
@@ -78,32 +51,38 @@ export async function POST(
     );
   }
 
-  const now = new Date().toISOString();
-  const paymentId = crypto.randomUUID();
+  const companyId = ctx.activeCompany.id;
   const paidAt = parsed.data.paidAt ?? todayIso();
 
-  await db.insert(payments).values({
-    id: paymentId,
-    companyId: ctx.activeCompany.id,
-    amountMinor: parsed.data.amountMinor,
-    currency: inv.currency,
-    paidAt,
-    method: parsed.data.method,
-    variableSymbol: inv.variableSymbol,
-    note: parsed.data.note,
-    createdAt: now,
-  });
+  try {
+    const result = await db.transaction(async (tx) => {
+      const inv = await lockInvoice(tx, companyId, id);
+      if (!inv) throw new SettlementError("Faktura nenalezena.", 404);
 
-  await db.insert(paymentAllocations).values({
-    id: crypto.randomUUID(),
-    paymentId,
-    invoiceId: inv.id,
-    amountMinor: parsed.data.amountMinor,
-    createdAt: now,
-  });
+      const eligibility = invoicePaymentEligibility(inv);
+      if (!eligibility.ok) throw new SettlementError(eligibility.error);
+      const amountError = validatePaymentAmount(
+        parsed.data.amountMinor,
+        eligibility.remainingMinor,
+        inv.currency,
+      );
+      if (amountError) throw new SettlementError(amountError);
 
-  const summary = await recomputeInvoicePaid(inv.id);
-  return NextResponse.json({ ok: true, paymentId, ...summary }, { status: 201 });
+      return recordInvoicePayment(tx, {
+        companyId,
+        invoice: inv,
+        allocMinor: parsed.data.amountMinor,
+        currency: inv.currency,
+        paidAt,
+        method: parsed.data.method,
+        variableSymbol: inv.variableSymbol,
+        note: parsed.data.note,
+      });
+    });
+    return NextResponse.json({ ok: true, ...result }, { status: 201 });
+  } catch (err) {
+    return settlementErrorResponse(err);
+  }
 }
 
 export async function DELETE(
@@ -121,20 +100,31 @@ export async function DELETE(
     return NextResponse.json({ error: "Chybí paymentId." }, { status: 400 });
   }
 
-  const [inv] = await db
-    .select()
-    .from(invoices)
-    .where(and(eq(invoices.id, id), eq(invoices.companyId, ctx.activeCompany.id)));
-  if (!inv) {
-    return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
+  const companyId = ctx.activeCompany.id;
+
+  try {
+    const summary = await db.transaction(async (tx) => {
+      const [inv] = await tx
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(and(eq(invoices.id, id), eq(invoices.companyId, companyId)));
+      if (!inv) throw new SettlementError("Faktura nenalezena.", 404);
+
+      // Úhrada musí být skutečně alokována k faktuře z URL.
+      const [alloc] = await tx
+        .select({ id: paymentAllocations.id })
+        .from(paymentAllocations)
+        .where(
+          and(eq(paymentAllocations.paymentId, paymentId), eq(paymentAllocations.invoiceId, inv.id)),
+        )
+        .limit(1);
+      if (!alloc) throw new SettlementError("Úhrada k této faktuře nenalezena.", 404);
+
+      const { summaries } = await reverseInvoicePayment(tx, companyId, paymentId);
+      return summaries.get(inv.id) ?? { paidMinor: 0, paidAt: null };
+    });
+    return NextResponse.json({ ok: true, ...summary });
+  } catch (err) {
+    return settlementErrorResponse(err);
   }
-
-  await db
-    .delete(payments)
-    .where(
-      and(eq(payments.id, paymentId), eq(payments.companyId, ctx.activeCompany.id)),
-    );
-
-  const summary = await recomputeInvoicePaid(inv.id);
-  return NextResponse.json({ ok: true, ...summary });
 }

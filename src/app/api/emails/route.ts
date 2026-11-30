@@ -8,7 +8,7 @@ import { getAuthContext } from "@/lib/auth";
 import { getEmailProviderInfo, sendTransactionalEmail } from "@/lib/mailer";
 
 const testEmailSchema = z.object({
-  to: z.string().trim().email("Zadejte platnou e-mailovou adresu."),
+  to: z.string().trim().email("Zadejte platnou e-mailovou adresu.").optional(),
 });
 
 export async function GET() {
@@ -32,10 +32,29 @@ export async function POST(req: Request) {
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
 
   const body = await req.json().catch(() => null);
-  const parsed = testEmailSchema.safeParse(body);
+  const parsed = testEmailSchema.safeParse(body ?? {});
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? "Neplatná e-mailová adresa." },
+      { status: 400 },
+    );
+  }
+
+  // Testovací e-mail smí jít jen na vlastní adresu přihlášeného uživatele nebo na e-mail
+  // firmy — endpoint nesmí sloužit k odesílání na libovolné adresy.
+  const allowedRecipients = [ctx.userEmail, ctx.activeCompany.email]
+    .map((e) => (e ?? "").trim())
+    .filter(Boolean);
+  const requested = parsed.data.to ?? allowedRecipients[0];
+  const recipient = allowedRecipients.find(
+    (e) => requested && e.toLowerCase() === requested.toLowerCase(),
+  );
+  if (!recipient) {
+    return NextResponse.json(
+      {
+        error:
+          "Testovací e-mail lze odeslat pouze na váš přihlašovací e-mail nebo na e-mail firmy.",
+      },
       { status: 400 },
     );
   }
@@ -45,7 +64,7 @@ export async function POST(req: Request) {
   const text = `Dobrý den,\n\ntoto je testovací e-mail z aplikace Manymi (https://www.manymi.cz) pro firmu ${ctx.activeCompany.name}.\n\nOdesílání faktur a upomínek je aktivní a funguje správně.\n\nS pozdravem,\nManymi`;
 
   const result = await sendTransactionalEmail({
-    to: parsed.data.to,
+    to: recipient,
     subject,
     text,
     fromName: ctx.activeCompany.name,
@@ -59,7 +78,7 @@ export async function POST(req: Request) {
     documentId: null,
     documentNumber: "TEST",
     kind: "invoice",
-    recipientEmail: parsed.data.to,
+    recipientEmail: recipient,
     subject,
     body: text,
     status: result.status,

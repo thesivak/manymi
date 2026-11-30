@@ -1,11 +1,15 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { invoices, paymentAllocations, payments } from "@/db/schema";
+import { invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { todayIso } from "@/lib/domain/czech";
+import {
+  invoicePaymentEligibility,
+  lockInvoice,
+  recordInvoicePayment,
+} from "@/lib/domain/settlement";
 
 const bulkSchema = z.object({
   action: z.enum(["mark_paid", "clear_export_flag"]),
@@ -49,34 +53,28 @@ export async function POST(req: Request) {
   }
 
   let updatedCount = 0;
-  for (const inv of rows) {
-    const remaining = Math.max(0, inv.totalMinor - inv.paidMinor);
-    if (inv.status !== "issued" || remaining <= 0) continue;
-    const payId = crypto.randomUUID();
-    await db.insert(payments).values({
-      id: payId,
-      companyId: ctx.activeCompany.id,
-      direction: "in",
-      amountMinor: remaining,
-      currency: inv.currency,
-      paidAt: today,
-      method: "bank_transfer",
-      variableSymbol: inv.variableSymbol,
-      note: "Hromadné označení jako zaplacené",
-      createdAt: now,
+  for (const candidate of rows) {
+    if (candidate.status !== "issued" || candidate.totalMinor <= candidate.paidMinor) continue;
+    // Každá faktura zvlášť: zámek, kontrola zbývající částky, úhrada + alokace + přepočet.
+    const paid = await db.transaction(async (tx) => {
+      const inv = await lockInvoice(tx, ctx.activeCompany.id, candidate.id);
+      if (!inv || inv.totalMinor <= 0) return false;
+      const eligibility = invoicePaymentEligibility(inv);
+      if (!eligibility.ok) return false;
+      await recordInvoicePayment(tx, {
+        companyId: ctx.activeCompany.id,
+        invoice: inv,
+        allocMinor: eligibility.remainingMinor,
+        currency: inv.currency,
+        paidAt: today,
+        method: "bank_transfer",
+        variableSymbol: inv.variableSymbol,
+        note: "Hromadné označení jako zaplacené",
+        now,
+      });
+      return true;
     });
-    await db.insert(paymentAllocations).values({
-      id: crypto.randomUUID(),
-      paymentId: payId,
-      invoiceId: inv.id,
-      amountMinor: remaining,
-      createdAt: now,
-    });
-    await db
-      .update(invoices)
-      .set({ paidMinor: inv.totalMinor, paidAt: today, updatedAt: now })
-      .where(eq(invoices.id, inv.id));
-    updatedCount += 1;
+    if (paid) updatedCount += 1;
   }
 
   return NextResponse.json({ ok: true, count: updatedCount });

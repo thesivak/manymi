@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { apiKeys } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { generateApiKey } from "@/lib/mcp/server";
+import { requireOwner } from "@/lib/permissions";
 
 const createKeySchema = z.object({
   name: z.string().trim().min(1, "Zadejte název klíče (např. Claude Desktop).").max(80),
@@ -37,6 +38,8 @@ export async function POST(req: Request) {
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireOwner(ctx, "API klíče může spravovat pouze vlastník firmy.");
+  if (forbidden) return forbidden;
 
   const body = await req.json().catch(() => null);
   const parsed = createKeySchema.safeParse(body);
@@ -79,6 +82,8 @@ export async function DELETE(req: Request) {
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireOwner(ctx, "API klíče může spravovat pouze vlastník firmy.");
+  if (forbidden) return forbidden;
 
   const url = new URL(req.url);
   const id = url.searchParams.get("id");

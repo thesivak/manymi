@@ -3,7 +3,8 @@ import { z } from "zod";
 import { getAuthContext } from "@/lib/auth";
 import { manymiImportBundleSchema } from "@/lib/import/bundle";
 import { fetchBundleFromIdokladApi } from "@/lib/import/idoklad-api";
-import { executeImportBundle } from "@/lib/import/runner";
+import { executeImportBundle, ImportForbiddenError } from "@/lib/import/runner";
+import { requireOwner } from "@/lib/permissions";
 
 export const maxDuration = 60;
 
@@ -44,6 +45,19 @@ export async function POST(req: Request) {
       );
     }
 
+    // Import do existující firmy smí jen vlastník (runner ověřuje roli i pro jinou než aktivní firmu).
+    // Založení nové firmy importem je povoleno všem přihlášeným uživatelům.
+    if (parsedOpts.data.targetMode === "existing_company") {
+      const targetId = parsedOpts.data.existingCompanyId ?? ctx.activeCompany.id;
+      if (targetId === ctx.activeCompany.id) {
+        const forbidden = requireOwner(
+          ctx,
+          "Importovat do existující firmy může pouze její vlastník.",
+        );
+        if (forbidden) return forbidden;
+      }
+    }
+
     let bundle;
     if (body.bundle) {
       const parsedBundle = manymiImportBundleSchema.safeParse(body.bundle);
@@ -73,7 +87,7 @@ export async function POST(req: Request) {
 
     const report = await executeImportBundle({
       bundle,
-      clerkUserId: ctx.clerkUserId,
+      userId: ctx.userId,
       userEmail: ctx.userEmail,
       options: {
         ...parsedOpts.data,
@@ -86,6 +100,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, report }, { status: 201 });
   } catch (err) {
+    if (err instanceof ImportForbiddenError) {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     const message = err instanceof Error ? err.message : "Import z iDokladu se nezdařil.";
     return NextResponse.json({ error: message }, { status: 400 });
   }

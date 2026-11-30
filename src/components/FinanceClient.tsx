@@ -80,6 +80,27 @@ export function FinanceClient({
     setTimeout(() => setToast(""), 3500);
   }
 
+  /** Bankovní akce (párování / zrušení párování): při chybě zobrazí hlášku z API. */
+  async function runBankAction(payload: Record<string, unknown>, successMsg: string) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/bank", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Akce se nezdařila.");
+        return;
+      }
+      showToast(successMsg);
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function addManualTx(e: React.FormEvent) {
     e.preventDefault();
     const amountMinor = parseCzechAmountToMinor(txForm.amountCzk);
@@ -99,7 +120,10 @@ export function FinanceClient({
           note: txForm.note,
         }),
       });
-      if (res.ok) {
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        showToast(json.error ?? "Bankovní pohyb se nepodařilo přidat.");
+      } else {
         setTxForm((p) => ({
           ...p,
           amountCzk: "",
@@ -145,7 +169,9 @@ export function FinanceClient({
         body: JSON.stringify({ kind: "auto_pair" }),
       });
       const json = await res.json();
-      if (res.ok) {
+      if (!res.ok) {
+        showToast(json.error ?? "Automatické párování selhalo.");
+      } else {
         showToast(`Automaticky spárováno ${json.matchedCount} pohybů podle VS a částky.`);
         router.refresh();
       }
@@ -353,19 +379,17 @@ export function FinanceClient({
                           aria-label="Ručně spárovat s fakturou"
                           className="h-8 w-52 ml-auto text-xs"
                           value=""
+                          disabled={busy}
                           onChange={async (e) => {
                             if (!e.target.value) return;
-                            await fetch("/api/bank", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({
+                            await runBankAction(
+                              {
                                 kind: "pair_manual",
                                 transactionId: tx.id,
                                 invoiceId: e.target.value,
-                              }),
-                            });
-                            showToast("Pohyb byl spárován s fakturou.");
-                            router.refresh();
+                              },
+                              "Pohyb byl spárován s fakturou.",
+                            );
                           }}
                         >
                           <option value="">Spárovat s fakturou…</option>
@@ -375,6 +399,29 @@ export function FinanceClient({
                             </option>
                           ))}
                         </Select>
+                      ) : tx.matchStatus === "matched" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs"
+                          disabled={busy}
+                          onClick={async () => {
+                            if (
+                              !window.confirm(
+                                "Zrušit spárování? Úhrada vzniklá z tohoto pohybu bude odebrána a doklad se vrátí do stavu k úhradě.",
+                              )
+                            ) {
+                              return;
+                            }
+                            await runBankAction(
+                              { kind: "unpair", transactionId: tx.id },
+                              "Spárování bylo zrušeno.",
+                            );
+                          }}
+                        >
+                          Zrušit spárování
+                        </Button>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}

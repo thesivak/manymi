@@ -8,14 +8,12 @@ import {
   invoiceItems,
   invoices,
   invoiceTemplates,
-  numberSequences,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
   addDaysIso,
   buildSpayd,
   extractVariableSymbol,
-  formatInvoiceNumber,
   todayIso,
 } from "@/lib/domain/czech";
 import {
@@ -26,7 +24,12 @@ import {
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
-import { sendTransactionalEmail } from "@/lib/mailer";
+import {
+  allocateDocumentNumber,
+  isUniqueViolation,
+  NumberingError,
+} from "@/lib/domain/numbering";
+import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -47,49 +50,6 @@ const actionSchema = z.discriminatedUnion("action", [
     quoteStatus: z.enum(["open", "accepted", "rejected", "converted"]),
   }),
 ]);
-
-async function allocateSequenceNumber(companyId: string, docType: SalesDocType, year: number) {
-  const now = new Date().toISOString();
-  let [seq] = await db
-    .select()
-    .from(numberSequences)
-    .where(
-      and(
-        eq(numberSequences.companyId, companyId),
-        eq(numberSequences.docType, docType),
-        eq(numberSequences.year, year),
-      ),
-    );
-  if (!seq) {
-    const id = crypto.randomUUID();
-    await db.insert(numberSequences).values({
-      id,
-      companyId,
-      docType,
-      name: DOC_TYPE_LABELS[docType].short,
-      prefix: DOC_TYPE_LABELS[docType].prefix,
-      year,
-      nextNumber: 1,
-      padding: 4,
-      isDefault: true,
-      createdAt: now,
-    });
-    const [created] = await db.select().from(numberSequences).where(eq(numberSequences.id, id));
-    seq = created;
-  }
-  const number = formatInvoiceNumber(
-    seq.prefix,
-    seq.year,
-    seq.nextNumber,
-    seq.padding,
-    seq.separator,
-  );
-  await db
-    .update(numberSequences)
-    .set({ nextNumber: seq.nextNumber + 1 })
-    .where(eq(numberSequences.id, seq.id));
-  return { sequenceId: seq.id, number };
-}
 
 export async function POST(
   req: Request,
@@ -124,7 +84,6 @@ export async function POST(
     .orderBy(asc(invoiceItems.position));
 
   const today = todayIso();
-  const year = Number(today.slice(0, 4));
   const now = new Date().toISOString();
   const input = parsed.data;
 
@@ -188,6 +147,7 @@ export async function POST(
     let pdfAttachment:
       | { filename: string; contentType: string; contentBase64: string }
       | undefined;
+    let pdfError = "";
     if (input.kind !== "thank_you") {
       try {
         const pdfBuf = await generateInvoicePdfBuffer({
@@ -222,21 +182,13 @@ export async function POST(
           contentType: "application/pdf",
           contentBase64: pdfBuf.toString("base64"),
         };
-      } catch {
-        // Fallback: still deliver the email even if PDF rendering fails unexpectedly
+      } catch (err) {
+        console.error("[send_email] PDF generation failed", { invoiceId: src.id, err });
+        pdfError = "PDF dokladu se nepodařilo vygenerovat, e-mail nebyl odeslán. Zkuste to prosím znovu.";
       }
     }
 
-    const delivery = await sendTransactionalEmail({
-      to: input.recipientEmail,
-      subject: finalSubject,
-      text: finalBody,
-      fromName: ctx.activeCompany.name,
-      replyTo: ctx.activeCompany.email || undefined,
-      replyToName: ctx.activeCompany.name,
-      attachments: pdfAttachment ? [pdfAttachment] : undefined,
-    });
-
+    // Záznam vzniká před odesláním a po něm se aktualizuje skutečným výsledkem (N13).
     const logId = crypto.randomUUID();
     await db.insert(emailLogs).values({
       id: logId,
@@ -247,9 +199,56 @@ export async function POST(
       recipientEmail: input.recipientEmail,
       subject: finalSubject,
       body: finalBody,
-      status: delivery.status,
+      status: pdfError ? "failed" : "sending",
       sentAt: now,
     });
+
+    // Fail closed: bez přílohy dokladu se e-mail neodesílá.
+    if (pdfError) {
+      return NextResponse.json(
+        { error: pdfError, emailLogId: logId, status: "failed" },
+        { status: 500 },
+      );
+    }
+
+    let delivery: SendEmailResult;
+    try {
+      delivery = await sendTransactionalEmail({
+        to: input.recipientEmail,
+        subject: finalSubject,
+        text: finalBody,
+        fromName: ctx.activeCompany.name,
+        replyTo: ctx.activeCompany.email || undefined,
+        replyToName: ctx.activeCompany.name,
+        attachments: pdfAttachment ? [pdfAttachment] : undefined,
+      });
+    } catch (err) {
+      console.error("[send_email] provider call failed", { invoiceId: src.id, err });
+      delivery = {
+        delivered: false,
+        provider: "none",
+        status: "failed",
+        detail: "Odeslání e-mailu selhalo.",
+      };
+    }
+
+    await db
+      .update(emailLogs)
+      .set({ status: delivery.status, sentAt: new Date().toISOString() })
+      .where(eq(emailLogs.id, logId));
+
+    if (delivery.status === "failed") {
+      return NextResponse.json(
+        {
+          error: delivery.detail || "Odeslání e-mailu selhalo.",
+          emailLogId: logId,
+          delivered: false,
+          status: delivery.status,
+        },
+        { status: 502 },
+      );
+    }
+
     return NextResponse.json(
       {
         ok: true,
@@ -272,14 +271,8 @@ export async function POST(
           ? "tax_document"
           : "invoice";
 
-  const { sequenceId, number } = await allocateSequenceNumber(
-    ctx.activeCompany.id,
-    targetDocType,
-    year,
-  );
   const newId = crypto.randomUUID();
   const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
-  const vs = extractVariableSymbol(number);
   const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
 
   const derivedItems = items.map((it) => ({
@@ -306,102 +299,135 @@ export async function POST(
     proformaDeductionMinor,
   });
 
-  const spayd =
-    bank.iban && totals.totalMinor > 0 && targetDocType !== "credit_note" && targetDocType !== "quote"
-      ? buildSpayd({
-          iban: bank.iban,
-          amountMinor: totals.totalMinor,
-          currency: src.currency,
-          dueDate,
-          variableSymbol: vs,
-          constantSymbol: src.constantSymbol,
-          message: `${DOC_TYPE_LABELS[targetDocType].short} ${number}`,
-        })
-      : "";
-
   const newStatus = input.action === "duplicate" ? "draft" : "issued";
 
-  await db.insert(invoices).values({
-    id: newId,
-    companyId: ctx.activeCompany.id,
-    sequenceId,
-    contactId: src.contactId,
-    docType: targetDocType,
-    number,
-    status: newStatus,
-    quoteStatus: "open",
-    description:
-      input.action === "credit_note"
-        ? `Dobropis k faktuře ${src.number}`
-        : input.action === "tax_document"
-          ? `Daňový doklad k záloze ${src.number}`
-          : src.description,
-    issueDate: today,
-    duzp: today,
-    dueDate,
-    paymentMethod: src.paymentMethod,
-    variableSymbol: vs,
-    constantSymbol: src.constantSymbol,
-    orderNumber: src.orderNumber,
-    discountPercent: src.discountPercent,
-    currency: src.currency,
-    exchangeRateMilli: src.exchangeRateMilli,
-    printLanguage: src.printLanguage,
-    priceType: src.priceType,
-    vatMode: src.vatMode,
-    roundToWhole: src.roundToWhole,
-    showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
-    noteBefore:
-      input.action === "credit_note"
-        ? `Opravný daňový doklad k původní faktuře č. ${src.number}. ${input.reason}`
-        : proformaDeductionMinor > 0
-          ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zaplacené zálohy ${formatCzk(proformaDeductionMinor, { currency: src.currency })}).`
-          : src.noteBefore,
-    noteAfter: src.noteAfter,
-    tagsJson: src.tagsJson,
-    relatedDocumentId: input.action === "duplicate" ? null : src.id,
-    proformaDeductionMinor,
-    supplierSnapshotJson: src.supplierSnapshotJson,
-    customerSnapshotJson: src.customerSnapshotJson,
-    bankSnapshotJson: src.bankSnapshotJson,
-    subtotalMinor: totals.subtotalMinor,
-    vatTotalMinor: totals.vatTotalMinor,
-    roundingMinor: totals.roundingMinor,
-    totalMinor: totals.totalMinor,
-    paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
-    spaydString: spayd,
-    issuedAt: newStatus === "issued" ? now : null,
-    paidAt: targetDocType === "tax_document" ? today : null,
-    createdAt: now,
-    updatedAt: now,
-  });
+  let newNumber: string;
+  try {
+    // Číslo, hlavička, položky a změna zdroje v jedné transakci (N01/E04).
+    newNumber = await db.transaction(async (tx) => {
+      const allocated = await allocateDocumentNumber(tx, {
+        companyId: ctx.activeCompany.id,
+        docType: targetDocType,
+        issueDate: today,
+      });
+      const { sequenceId, number } = allocated;
+      const vs = extractVariableSymbol(number);
 
-  for (let i = 0; i < derivedItems.length; i++) {
-    const it = derivedItems[i];
-    const calc = totals.items[i];
-    await db.insert(invoiceItems).values({
-      id: crypto.randomUUID(),
-      invoiceId: newId,
-      position: i,
-      description: it.description,
-      quantityMilli: it.quantityMilli,
-      unit: it.unit,
-      unitPriceMinor: it.unitPriceMinor,
-      priceType: it.priceType,
-      catalogItemId: it.catalogItemId,
-      vatRate: calc.effectiveVatRate,
-      subtotalMinor: calc.subtotalMinor,
-      vatMinor: calc.vatMinor,
-      totalMinor: calc.totalMinor,
+      const spayd =
+        bank.iban && totals.totalMinor > 0 && targetDocType !== "credit_note" && targetDocType !== "quote"
+          ? buildSpayd({
+              iban: bank.iban,
+              amountMinor: totals.totalMinor,
+              currency: src.currency,
+              dueDate,
+              variableSymbol: vs,
+              constantSymbol: src.constantSymbol,
+              message: `${DOC_TYPE_LABELS[targetDocType].short} ${number}`,
+            })
+          : "";
+
+      await tx.insert(invoices).values({
+        id: newId,
+        companyId: ctx.activeCompany.id,
+        sequenceId,
+        contactId: src.contactId,
+        docType: targetDocType,
+        number,
+        status: newStatus,
+        quoteStatus: "open",
+        description:
+          input.action === "credit_note"
+            ? `Dobropis k faktuře ${src.number}`
+            : input.action === "tax_document"
+              ? `Daňový doklad k záloze ${src.number}`
+              : src.description,
+        issueDate: today,
+        duzp: today,
+        dueDate,
+        paymentMethod: src.paymentMethod,
+        variableSymbol: vs,
+        constantSymbol: src.constantSymbol,
+        orderNumber: src.orderNumber,
+        discountPercent: src.discountPercent,
+        currency: src.currency,
+        exchangeRateMilli: src.exchangeRateMilli,
+        printLanguage: src.printLanguage,
+        priceType: src.priceType,
+        vatMode: src.vatMode,
+        roundToWhole: src.roundToWhole,
+        showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
+        noteBefore:
+          input.action === "credit_note"
+            ? `Opravný daňový doklad k původní faktuře č. ${src.number}. ${input.reason}`
+            : proformaDeductionMinor > 0
+              ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zaplacené zálohy ${formatCzk(proformaDeductionMinor, { currency: src.currency })}).`
+              : src.noteBefore,
+        noteAfter: src.noteAfter,
+        tagsJson: src.tagsJson,
+        relatedDocumentId: input.action === "duplicate" ? null : src.id,
+        proformaDeductionMinor,
+        supplierSnapshotJson: src.supplierSnapshotJson,
+        customerSnapshotJson: src.customerSnapshotJson,
+        bankSnapshotJson: src.bankSnapshotJson,
+        subtotalMinor: totals.subtotalMinor,
+        vatTotalMinor: totals.vatTotalMinor,
+        roundingMinor: totals.roundingMinor,
+        totalMinor: totals.totalMinor,
+        paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
+        spaydString: spayd,
+        issuedAt: newStatus === "issued" ? now : null,
+        paidAt: targetDocType === "tax_document" ? today : null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      if (derivedItems.length > 0) {
+        await tx.insert(invoiceItems).values(
+          derivedItems.map((it, i) => {
+            const calc = totals.items[i];
+            return {
+              id: crypto.randomUUID(),
+              invoiceId: newId,
+              position: i,
+              description: it.description,
+              quantityMilli: it.quantityMilli,
+              unit: it.unit,
+              unitPriceMinor: it.unitPriceMinor,
+              priceType: it.priceType,
+              catalogItemId: it.catalogItemId,
+              vatRate: calc.effectiveVatRate,
+              subtotalMinor: calc.subtotalMinor,
+              vatMinor: calc.vatMinor,
+              totalMinor: calc.totalMinor,
+            };
+          }),
+        );
+      }
+
+      if (input.action === "convert_to_invoice" && src.docType === "quote") {
+        await tx
+          .update(invoices)
+          .set({ quoteStatus: "converted", updatedAt: now })
+          .where(eq(invoices.id, src.id));
+      }
+
+      return number;
     });
+  } catch (err) {
+    if (err instanceof NumberingError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (isUniqueViolation(err)) {
+      return NextResponse.json(
+        { error: "Doklad s tímto číslem už existuje. Zkontrolujte číselnou řadu v nastavení." },
+        { status: 409 },
+      );
+    }
+    throw err;
   }
 
-  if (input.action === "convert_to_invoice" && src.docType === "quote") {
-    await db
-      .update(invoices)
-      .set({ quoteStatus: "converted", updatedAt: now })
-      .where(eq(invoices.id, src.id));
-  }
-
-  return NextResponse.json({ ok: true, id: newId, number, docType: targetDocType }, { status: 201 });
+  return NextResponse.json(
+    { ok: true, id: newId, number: newNumber, docType: targetDocType },
+    { status: 201 },
+  );
 }

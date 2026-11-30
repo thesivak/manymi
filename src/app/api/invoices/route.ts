@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -9,7 +9,6 @@ import {
   contacts,
   invoiceItems,
   invoices,
-  numberSequences,
   stockMovements,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -17,7 +16,6 @@ import {
   buildSpayd,
   czechAccountToIban,
   extractVariableSymbol,
-  formatInvoiceNumber,
 } from "@/lib/domain/czech";
 import {
   calculateInvoiceTotals,
@@ -27,6 +25,11 @@ import {
   type VatMode,
 } from "@/lib/domain/money";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
+import {
+  allocateDocumentNumber,
+  isUniqueViolation,
+  NumberingError,
+} from "@/lib/domain/numbering";
 
 const itemSchema = z.object({
   description: z.string().trim().min(1, "Vyplňte popis položky."),
@@ -138,6 +141,66 @@ export async function POST(req: Request) {
   const now = new Date().toISOString();
   const docType = input.docType as SalesDocType;
 
+  // Všechny odkazy z požadavku musí patřit aktivní firmě (E25).
+  const catalogIds = [
+    ...new Set(input.items.map((it) => it.catalogItemId).filter((v): v is string => Boolean(v))),
+  ];
+  const [contactRows, bankRows, relatedRows, catalogRows] = await Promise.all([
+    input.contactId
+      ? db
+          .select({ id: contacts.id })
+          .from(contacts)
+          .where(and(eq(contacts.id, input.contactId), eq(contacts.companyId, company.id)))
+      : Promise.resolve([]),
+    input.bankAccountId
+      ? db
+          .select()
+          .from(bankAccounts)
+          .where(
+            and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, company.id)),
+          )
+      : Promise.resolve([]),
+    input.relatedDocumentId
+      ? db
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(
+            and(eq(invoices.id, input.relatedDocumentId), eq(invoices.companyId, company.id)),
+          )
+      : Promise.resolve([]),
+    catalogIds.length > 0
+      ? db
+          .select()
+          .from(catalogItems)
+          .where(and(inArray(catalogItems.id, catalogIds), eq(catalogItems.companyId, company.id)))
+      : Promise.resolve([]),
+  ]);
+  if (input.contactId && !contactRows[0]) {
+    return NextResponse.json(
+      { error: "Vybraný kontakt nepatří do aktivní firmy." },
+      { status: 400 },
+    );
+  }
+  if (input.bankAccountId && !bankRows[0]) {
+    return NextResponse.json(
+      { error: "Vybraný bankovní účet nepatří do aktivní firmy." },
+      { status: 400 },
+    );
+  }
+  if (input.relatedDocumentId && !relatedRows[0]) {
+    return NextResponse.json(
+      { error: "Související doklad nepatří do aktivní firmy." },
+      { status: 400 },
+    );
+  }
+  if (catalogRows.length !== catalogIds.length) {
+    return NextResponse.json(
+      { error: "Položka ceníku nepatří do aktivní firmy." },
+      { status: 400 },
+    );
+  }
+  const catalogById = new Map(catalogRows.map((c) => [c.id, c]));
+
   // Bank account snapshot
   let bankSnapshot = {
     label: "",
@@ -145,142 +208,14 @@ export async function POST(req: Request) {
     iban: input.bankIban || czechAccountToIban(input.bankAccountNumber),
     swift: input.bankSwift,
   };
-  if (input.bankAccountId) {
-    const [acc] = await db
-      .select()
-      .from(bankAccounts)
-      .where(
-        and(
-          eq(bankAccounts.id, input.bankAccountId),
-          eq(bankAccounts.companyId, company.id),
-        ),
-      );
-    if (acc) {
-      bankSnapshot = {
-        label: acc.label,
-        accountNumber: acc.accountNumber,
-        iban: acc.iban || czechAccountToIban(acc.accountNumber, acc.bankCode),
-        swift: acc.swift,
-      };
-    }
-  }
-
-  // Contact resolution
-  let contactId = input.contactId ?? null;
-  if (!contactId && input.saveContact && input.customer.name) {
-    const existingByIco = input.customer.ico
-      ? await db
-          .select()
-          .from(contacts)
-          .where(
-            and(
-              eq(contacts.companyId, company.id),
-              eq(contacts.ico, input.customer.ico),
-            ),
-          )
-      : [];
-    if (existingByIco[0]) {
-      contactId = existingByIco[0].id;
-    } else {
-      contactId = crypto.randomUUID();
-      await db.insert(contacts).values({
-        id: contactId,
-        companyId: company.id,
-        name: input.customer.name,
-        ico: input.customer.ico,
-        dic: input.customer.dic,
-        vatPayer: input.customer.vatPayer,
-        street: input.customer.street,
-        city: input.customer.city,
-        zip: input.customer.zip,
-        country: input.customer.country,
-        email: input.customer.email,
-        phone: "",
-        web: "",
-        defaultDueDays: null,
-        note: "",
-        aresVerifiedAt: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-  }
-
-  // Number sequence resolution per docType
-  const issueYear = Number(input.issueDate.slice(0, 4)) || new Date().getFullYear();
-  let sequenceId = input.sequenceId ?? null;
-  let finalNumber = input.number?.trim() ?? "";
-
-  let [seqRow] = sequenceId
-    ? await db
-        .select()
-        .from(numberSequences)
-        .where(
-          and(
-            eq(numberSequences.id, sequenceId),
-            eq(numberSequences.companyId, company.id),
-          ),
-        )
-    : await db
-        .select()
-        .from(numberSequences)
-        .where(
-          and(
-            eq(numberSequences.companyId, company.id),
-            eq(numberSequences.docType, docType),
-            eq(numberSequences.year, issueYear),
-          ),
-        );
-
-  if (!seqRow) {
-    const defaultPrefix = DOC_TYPE_LABELS[docType].prefix;
-    const newSeqId = crypto.randomUUID();
-    await db.insert(numberSequences).values({
-      id: newSeqId,
-      companyId: company.id,
-      docType,
-      name: DOC_TYPE_LABELS[docType].short,
-      prefix: defaultPrefix,
-      year: issueYear,
-      nextNumber: 1,
-      padding: 4,
-      isDefault: true,
-      createdAt: now,
-    });
-    const [createdSeq] = await db
-      .select()
-      .from(numberSequences)
-      .where(eq(numberSequences.id, newSeqId));
-    seqRow = createdSeq;
-  }
-
-  if (seqRow) {
-    sequenceId = seqRow.id;
-    const expectedNext = formatInvoiceNumber(
-      seqRow.prefix,
-      seqRow.year,
-      seqRow.nextNumber,
-      seqRow.padding,
-      seqRow.separator,
-    );
-    if (!finalNumber) finalNumber = expectedNext;
-    if (finalNumber === expectedNext) {
-      await db
-        .update(numberSequences)
-        .set({ nextNumber: seqRow.nextNumber + 1 })
-        .where(eq(numberSequences.id, seqRow.id));
-    }
-  }
-
-  const [dup] = await db
-    .select({ id: invoices.id })
-    .from(invoices)
-    .where(and(eq(invoices.companyId, company.id), eq(invoices.number, finalNumber)));
-  if (dup) {
-    return NextResponse.json(
-      { error: `Doklad s číslem ${finalNumber} už existuje. Zvolte jiné číslo.` },
-      { status: 409 },
-    );
+  const acc = bankRows[0];
+  if (acc) {
+    bankSnapshot = {
+      label: acc.label,
+      accountNumber: acc.accountNumber,
+      iban: acc.iban || czechAccountToIban(acc.accountNumber, acc.bankCode),
+      swift: acc.swift,
+    };
   }
 
   const effectiveVatMode: VatMode = company.vatPayer ? input.vatMode : "non_vat";
@@ -295,26 +230,6 @@ export async function POST(req: Request) {
     priceType: input.priceType as PriceType,
     proformaDeductionMinor: input.proformaDeductionMinor,
   });
-
-  const variableSymbol =
-    input.variableSymbol.trim() || extractVariableSymbol(finalNumber);
-
-  const spaydString =
-    input.showQr &&
-    bankSnapshot.iban &&
-    totals.totalMinor > 0 &&
-    docType !== "quote" &&
-    docType !== "credit_note"
-      ? buildSpayd({
-          iban: bankSnapshot.iban,
-          amountMinor: totals.totalMinor,
-          currency: input.currency,
-          dueDate: input.dueDate,
-          variableSymbol,
-          constantSymbol: input.constantSymbol,
-          message: `${DOC_TYPE_LABELS[docType].short} ${finalNumber}`,
-        })
-      : "";
 
   const supplierSnapshot = {
     name: company.name,
@@ -336,108 +251,201 @@ export async function POST(req: Request) {
   const immediatePaidMinor =
     docType === "sales_receipt" && status === "issued" ? totals.totalMinor : 0;
 
-  await db.insert(invoices).values({
-    id: invoiceId,
-    companyId: company.id,
-    sequenceId,
-    contactId,
-    docType,
-    number: finalNumber,
-    status,
-    quoteStatus: "open",
-    description: input.description || input.items[0]?.description || "",
-    issueDate: input.issueDate,
-    duzp: input.duzp,
-    dueDate: input.dueDate,
-    paymentMethod: input.paymentMethod,
-    variableSymbol,
-    constantSymbol: input.constantSymbol,
-    orderNumber: input.orderNumber,
-    discountPercent: input.discountPercent,
-    currency: input.currency,
-    exchangeRateMilli: input.exchangeRateMilli,
-    printLanguage: input.printLanguage,
-    priceType: input.priceType,
-    vatMode: effectiveVatMode,
-    roundToWhole: effectiveRound,
-    showQr: input.showQr,
-    noteBefore: input.noteBefore,
-    noteAfter: input.noteAfter,
-    tagsJson: JSON.stringify(input.tags),
-    relatedDocumentId: input.relatedDocumentId ?? null,
-    proformaDeductionMinor: totals.proformaDeductionMinor,
-    supplierSnapshotJson: JSON.stringify(supplierSnapshot),
-    customerSnapshotJson: JSON.stringify(input.customer),
-    bankSnapshotJson: JSON.stringify(bankSnapshot),
-    subtotalMinor: totals.subtotalMinor,
-    vatTotalMinor: totals.vatTotalMinor,
-    roundingMinor: totals.roundingMinor,
-    totalMinor: totals.totalMinor,
-    paidMinor: immediatePaidMinor,
-    spaydString,
-    issuedAt: status === "issued" ? now : null,
-    paidAt: immediatePaidMinor > 0 ? input.issueDate : null,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  for (let i = 0; i < input.items.length; i++) {
-    const it = input.items[i];
-    const calc = totals.items[i];
-    await db.insert(invoiceItems).values({
-      id: crypto.randomUUID(),
-      invoiceId,
-      position: i,
-      description: it.description,
-      quantityMilli: it.quantityMilli,
-      unit: it.unit,
-      unitPriceMinor: it.unitPriceMinor,
-      priceType: it.priceType ?? input.priceType,
-      catalogItemId: it.catalogItemId ?? null,
-      vatRate: calc.effectiveVatRate,
-      subtotalMinor: calc.subtotalMinor,
-      vatMinor: calc.vatMinor,
-      totalMinor: calc.totalMinor,
-    });
-
-    // Auto stock out movement on issued invoice / sales receipt
-    if (
-      status === "issued" &&
-      it.catalogItemId &&
-      (docType === "invoice" || docType === "sales_receipt")
-    ) {
-      const [cat] = await db
-        .select()
-        .from(catalogItems)
-        .where(
-          and(
-            eq(catalogItems.id, it.catalogItemId),
-            eq(catalogItems.companyId, company.id),
-          ),
-        );
-      if (cat && cat.trackStock) {
-        await db.insert(stockMovements).values({
-          id: crypto.randomUUID(),
-          companyId: company.id,
-          catalogItemId: cat.id,
-          direction: "out",
-          quantityMilli: Math.abs(it.quantityMilli),
-          unitPriceMinor: it.unitPriceMinor,
-          sourceDocType: docType,
-          sourceDocId: invoiceId,
-          note: `Výdej k dokladu ${finalNumber}`,
-          movedAt: input.issueDate,
-          createdAt: now,
-        });
-        await db
-          .update(catalogItems)
-          .set({
-            stockQuantityMilli: cat.stockQuantityMilli - Math.abs(it.quantityMilli),
+  let finalNumber: string;
+  try {
+    // Kontakt, číslo z řady, hlavička, položky i skladové pohyby v jedné transakci —
+    // při chybě se nic nezapíše a číslo se nespotřebuje (N01/E03/E04).
+    finalNumber = await db.transaction(async (tx) => {
+      // Contact resolution
+      let contactId = input.contactId || null;
+      if (!contactId && input.saveContact && input.customer.name) {
+        const existingByIco = input.customer.ico
+          ? await tx
+              .select({ id: contacts.id })
+              .from(contacts)
+              .where(
+                and(
+                  eq(contacts.companyId, company.id),
+                  eq(contacts.ico, input.customer.ico),
+                ),
+              )
+              .orderBy(asc(contacts.createdAt), asc(contacts.id))
+              .limit(1)
+          : [];
+        if (existingByIco[0]) {
+          contactId = existingByIco[0].id;
+        } else {
+          contactId = crypto.randomUUID();
+          await tx.insert(contacts).values({
+            id: contactId,
+            companyId: company.id,
+            name: input.customer.name,
+            ico: input.customer.ico,
+            dic: input.customer.dic,
+            vatPayer: input.customer.vatPayer,
+            street: input.customer.street,
+            city: input.customer.city,
+            zip: input.customer.zip,
+            country: input.customer.country,
+            email: input.customer.email,
+            phone: "",
+            web: "",
+            defaultDueDays: null,
+            note: "",
+            aresVerifiedAt: null,
+            createdAt: now,
             updatedAt: now,
-          })
-          .where(eq(catalogItems.id, cat.id));
+          });
+        }
       }
+
+      const allocated = await allocateDocumentNumber(tx, {
+        companyId: company.id,
+        docType,
+        issueDate: input.issueDate,
+        sequenceId: input.sequenceId || null,
+        requestedNumber: input.number ?? "",
+      });
+      const number = allocated.number;
+
+      const [dup] = await tx
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(and(eq(invoices.companyId, company.id), eq(invoices.number, number)));
+      if (dup) {
+        throw new NumberingError(
+          `Doklad s číslem ${number} už existuje. Zvolte jiné číslo.`,
+          409,
+        );
+      }
+
+      const variableSymbol = input.variableSymbol.trim() || extractVariableSymbol(number);
+
+      const spaydString =
+        input.showQr &&
+        bankSnapshot.iban &&
+        totals.totalMinor > 0 &&
+        docType !== "quote" &&
+        docType !== "credit_note"
+          ? buildSpayd({
+              iban: bankSnapshot.iban,
+              amountMinor: totals.totalMinor,
+              currency: input.currency,
+              dueDate: input.dueDate,
+              variableSymbol,
+              constantSymbol: input.constantSymbol,
+              message: `${DOC_TYPE_LABELS[docType].short} ${number}`,
+            })
+          : "";
+
+      await tx.insert(invoices).values({
+        id: invoiceId,
+        companyId: company.id,
+        sequenceId: allocated.sequenceId,
+        contactId,
+        docType,
+        number,
+        status,
+        quoteStatus: "open",
+        description: input.description || input.items[0]?.description || "",
+        issueDate: input.issueDate,
+        duzp: input.duzp,
+        dueDate: input.dueDate,
+        paymentMethod: input.paymentMethod,
+        variableSymbol,
+        constantSymbol: input.constantSymbol,
+        orderNumber: input.orderNumber,
+        discountPercent: input.discountPercent,
+        currency: input.currency,
+        exchangeRateMilli: input.exchangeRateMilli,
+        printLanguage: input.printLanguage,
+        priceType: input.priceType,
+        vatMode: effectiveVatMode,
+        roundToWhole: effectiveRound,
+        showQr: input.showQr,
+        noteBefore: input.noteBefore,
+        noteAfter: input.noteAfter,
+        tagsJson: JSON.stringify(input.tags),
+        relatedDocumentId: input.relatedDocumentId || null,
+        proformaDeductionMinor: totals.proformaDeductionMinor,
+        supplierSnapshotJson: JSON.stringify(supplierSnapshot),
+        customerSnapshotJson: JSON.stringify(input.customer),
+        bankSnapshotJson: JSON.stringify(bankSnapshot),
+        subtotalMinor: totals.subtotalMinor,
+        vatTotalMinor: totals.vatTotalMinor,
+        roundingMinor: totals.roundingMinor,
+        totalMinor: totals.totalMinor,
+        paidMinor: immediatePaidMinor,
+        spaydString,
+        issuedAt: status === "issued" ? now : null,
+        paidAt: immediatePaidMinor > 0 ? input.issueDate : null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await tx.insert(invoiceItems).values(
+        input.items.map((it, i) => {
+          const calc = totals.items[i];
+          return {
+            id: crypto.randomUUID(),
+            invoiceId,
+            position: i,
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            priceType: it.priceType ?? input.priceType,
+            catalogItemId: it.catalogItemId ?? null,
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          };
+        }),
+      );
+
+      // Auto stock out movement on issued invoice / sales receipt
+      if (status === "issued" && (docType === "invoice" || docType === "sales_receipt")) {
+        for (const it of input.items) {
+          const cat = it.catalogItemId ? catalogById.get(it.catalogItemId) : undefined;
+          if (!cat || !cat.trackStock) continue;
+          const qty = Math.abs(it.quantityMilli);
+          await tx.insert(stockMovements).values({
+            id: crypto.randomUUID(),
+            companyId: company.id,
+            catalogItemId: cat.id,
+            direction: "out",
+            quantityMilli: qty,
+            unitPriceMinor: it.unitPriceMinor,
+            sourceDocType: docType,
+            sourceDocId: invoiceId,
+            note: `Výdej k dokladu ${number}`,
+            movedAt: input.issueDate,
+            createdAt: now,
+          });
+          await tx
+            .update(catalogItems)
+            .set({
+              stockQuantityMilli: sql`${catalogItems.stockQuantityMilli} - ${qty}`,
+              updatedAt: now,
+            })
+            .where(and(eq(catalogItems.id, cat.id), eq(catalogItems.companyId, company.id)));
+        }
+      }
+
+      return number;
+    });
+  } catch (err) {
+    if (err instanceof NumberingError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
     }
+    if (isUniqueViolation(err)) {
+      return NextResponse.json(
+        { error: "Doklad s tímto číslem už existuje. Zkuste to prosím znovu nebo zvolte jiné číslo." },
+        { status: 409 },
+      );
+    }
+    throw err;
   }
 
   return NextResponse.json(

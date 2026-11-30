@@ -161,11 +161,25 @@ export function extractVariableSymbol(invoiceNumber: string): string {
   return invoiceNumber.replace(/\D/g, "").slice(0, 10);
 }
 
+const PRAGUE_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Prague",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** YYYY-MM-DD, které je skutečným kalendářním datem (odmítá např. 2026-02-30). */
+export function isRealIsoDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+/** Dnešní datum v českém kalendáři (Europe/Prague), nezávisle na časové zóně serveru. */
 export function todayIso(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return PRAGUE_DATE.format(now);
 }
 
 export function addDaysIso(isoDate: string, days: number): string {

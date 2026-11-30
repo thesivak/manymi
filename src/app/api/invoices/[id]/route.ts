@@ -216,59 +216,63 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
-  await db
-    .update(invoices)
-    .set({
-      number: nextNumber,
-      status: nextStatus,
-      issueDate: input.issueDate ?? existing.issueDate,
-      duzp: input.duzp ?? existing.duzp,
-      dueDate: nextDueDate,
-      paymentMethod: nextPaymentMethod,
-      variableSymbol: nextVs,
-      constantSymbol: nextKs,
-      orderNumber: input.orderNumber ?? existing.orderNumber,
-      discountPercent: nextDiscount,
-      vatMode: nextVatMode,
-      roundToWhole: nextRound,
-      showQr: nextShowQr,
-      noteBefore: input.noteBefore ?? existing.noteBefore,
-      noteAfter: input.noteAfter ?? existing.noteAfter,
-      customerSnapshotJson: input.customer
-        ? JSON.stringify(input.customer)
-        : existing.customerSnapshotJson,
-      bankSnapshotJson: JSON.stringify(nextBank),
-      subtotalMinor: totals.subtotalMinor,
-      vatTotalMinor: totals.vatTotalMinor,
-      roundingMinor: totals.roundingMinor,
-      totalMinor: totals.totalMinor,
-      spaydString,
-      issuedAt:
-        nextStatus === "issued" && !existing.issuedAt ? now : existing.issuedAt,
-      updatedAt: now,
-    })
-    .where(eq(invoices.id, existing.id));
+  // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
+  await db.transaction(async (tx) => {
+    await tx
+      .update(invoices)
+      .set({
+        number: nextNumber,
+        status: nextStatus,
+        issueDate: input.issueDate ?? existing.issueDate,
+        duzp: input.duzp ?? existing.duzp,
+        dueDate: nextDueDate,
+        paymentMethod: nextPaymentMethod,
+        variableSymbol: nextVs,
+        constantSymbol: nextKs,
+        orderNumber: input.orderNumber ?? existing.orderNumber,
+        discountPercent: nextDiscount,
+        vatMode: nextVatMode,
+        roundToWhole: nextRound,
+        showQr: nextShowQr,
+        noteBefore: input.noteBefore ?? existing.noteBefore,
+        noteAfter: input.noteAfter ?? existing.noteAfter,
+        customerSnapshotJson: input.customer
+          ? JSON.stringify(input.customer)
+          : existing.customerSnapshotJson,
+        bankSnapshotJson: JSON.stringify(nextBank),
+        subtotalMinor: totals.subtotalMinor,
+        vatTotalMinor: totals.vatTotalMinor,
+        roundingMinor: totals.roundingMinor,
+        totalMinor: totals.totalMinor,
+        spaydString,
+        issuedAt:
+          nextStatus === "issued" && !existing.issuedAt ? now : existing.issuedAt,
+        updatedAt: now,
+      })
+      .where(eq(invoices.id, existing.id));
 
-  if (input.items) {
-    await db.delete(invoiceItems).where(eq(invoiceItems.invoiceId, existing.id));
-    for (let i = 0; i < input.items.length; i++) {
-      const it = input.items[i];
-      const calc = totals.items[i];
-      await db.insert(invoiceItems).values({
-        id: crypto.randomUUID(),
-        invoiceId: existing.id,
-        position: i,
-        description: it.description,
-        quantityMilli: it.quantityMilli,
-        unit: it.unit,
-        unitPriceMinor: it.unitPriceMinor,
-        vatRate: calc.effectiveVatRate,
-        subtotalMinor: calc.subtotalMinor,
-        vatMinor: calc.vatMinor,
-        totalMinor: calc.totalMinor,
-      });
+    if (input.items) {
+      await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, existing.id));
+      await tx.insert(invoiceItems).values(
+        input.items.map((it, i) => {
+          const calc = totals.items[i];
+          return {
+            id: crypto.randomUUID(),
+            invoiceId: existing.id,
+            position: i,
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          };
+        }),
+      );
     }
-  }
+  });
 
   return NextResponse.json({ ok: true, id: existing.id, status: nextStatus });
 }

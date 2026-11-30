@@ -18,7 +18,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Chybí ID firmy." }, { status: 400 });
   }
 
-  const ok = await switchActiveCompany(ctx.clerkUserId, parsed.data.companyId);
+  const ok = await switchActiveCompany(ctx.userId, parsed.data.companyId);
   if (!ok) {
     return NextResponse.json({ error: "K této firmě nemáte přístup." }, { status: 403 });
   }

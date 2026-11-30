@@ -9,6 +9,7 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { getEmailProviderInfo } from "@/lib/mailer";
 import { MCP_TOOLS } from "@/lib/mcp/server";
+import { isInvitationExpired, isOwnerRole } from "@/lib/permissions";
 import { SettingsClient } from "@/components/SettingsClient";
 
 export const dynamic = "force-dynamic";
@@ -65,7 +66,13 @@ export default async function SettingsPage({
       bankAccounts={accounts}
       sequences={sequences}
       apiKeys={keys}
-      invitations={invitations}
+      invitations={invitations.map((inv) => ({
+        ...inv,
+        // Prošlá pozvánka zůstává v DB jako "pending", dokud se pozvaný nepřihlásí.
+        status:
+          inv.status === "pending" && isInvitationExpired(inv.createdAt) ? "expired" : inv.status,
+      }))}
+      isOwner={isOwnerRole(ctx.role)}
       mcpTools={MCP_TOOLS.map((t) => ({ name: t.name, description: t.description }))}
       emailProvider={getEmailProviderInfo()}
     />

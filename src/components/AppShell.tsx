@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { UserButton } from "@clerk/nextjs";
 import { Building2, Plus } from "lucide-react";
 import { useState, useTransition } from "react";
 import { BrandMark, BrandWord } from "@/components/Brand";
+import { LegalFooter } from "@/components/LegalFooter";
+import { UserMenu, type UserMenuUser } from "@/components/auth/UserMenu";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -22,6 +23,7 @@ interface AppShellProps {
   activeCompany: CompanySummary;
   companies: CompanySummary[];
   todayLabel: string;
+  user: UserMenuUser;
   children: React.ReactNode;
 }
 
@@ -38,6 +40,7 @@ export function AppShell({
   activeCompany,
   companies,
   todayLabel,
+  user,
   children,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -140,20 +143,7 @@ export function AppShell({
                 </Link>
               </Button>
             )}
-            <div className="clerk-mono-avatar">
-              <UserButton
-                appearance={{
-                  elements: {
-                    avatarBox: {
-                      width: "34px",
-                      height: "34px",
-                      borderRadius: "9999px",
-                      border: "1px solid #D1D5DB",
-                    },
-                  },
-                }}
-              />
-            </div>
+            <UserMenu user={user} />
           </div>
         </div>
       </header>
@@ -208,12 +198,7 @@ export function AppShell({
 
       <main key={activeCompany.id}>{children}</main>
 
-      <footer className="footer no-print">
-        <div className="container footer__in">
-          <span>Manymi · česká fakturace pro OSVČ a malé firmy</span>
-          <span>ARES · SPAYD QR · A4 PDF</span>
-        </div>
-      </footer>
+      <LegalFooter />
     </>
   );
 }
