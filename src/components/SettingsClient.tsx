@@ -30,6 +30,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
 import type { BankAccount, Company, NumberSequence } from "@/db/schema";
+import type { EmailProviderInfo } from "@/lib/mailer";
 
 interface ApiKeySummary {
   id: string;
@@ -63,6 +64,7 @@ interface SettingsClientProps {
   apiKeys: ApiKeySummary[];
   invitations?: InvitationRow[];
   mcpTools: McpToolSummary[];
+  emailProvider?: EmailProviderInfo;
 }
 
 export function SettingsClient({
@@ -74,6 +76,7 @@ export function SettingsClient({
   apiKeys,
   invitations = [],
   mcpTools,
+  emailProvider,
 }: SettingsClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -83,6 +86,8 @@ export function SettingsClient({
   const [createdRawKey, setCreatedRawKey] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"accountant" | "owner">("accountant");
+  const [testMailTo, setTestMailTo] = useState(company.email || "");
+  const [sendingTestMail, setSendingTestMail] = useState(false);
   const [importCsvText, setImportCsvText] = useState(
     "Název;IČO;DIČ;Ulice;Město;PSČ;Email\n",
   );
@@ -593,6 +598,71 @@ export function SettingsClient({
           <Button type="submit" disabled={saving}>
             {saving ? "Ukládám…" : "Uložit nastavení firmy"}
           </Button>
+
+          {emailProvider && (
+            <Card className="mt-8 border-foreground">
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base">Odesílání e-mailů (faktury a upomínky)</CardTitle>
+                    <CardDescription className="mt-0.5">
+                      Odesílatel:{" "}
+                      <span className="mono font-medium text-foreground">
+                        {comp.name || company.name} &lt;{emailProvider.fromEmail}&gt;
+                      </span>{" "}
+                      · Odpovědi zákazníků chodí na firemní e-mail ({comp.email || "není vyplněn"}).
+                    </CardDescription>
+                  </div>
+                  <Badge variant={emailProvider.configured ? "default" : "outline"}>
+                    {emailProvider.configured
+                      ? `Aktivní: ${emailProvider.providerLabel}`
+                      : "Neaktivní (pouze historie)"}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="min-w-[240px] flex-1 space-y-1">
+                    <Label htmlFor="test-mail-to" className="text-xs">
+                      Odeslat testovací e-mail na adresu
+                    </Label>
+                    <Input
+                      id="test-mail-to"
+                      type="email"
+                      placeholder="vas@email.cz"
+                      value={testMailTo}
+                      onChange={(e) => setTestMailTo(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={sendingTestMail || !testMailTo.trim()}
+                    onClick={async () => {
+                      setSendingTestMail(true);
+                      try {
+                        const res = await fetch("/api/emails", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ to: testMailTo.trim() }),
+                        });
+                        const json = await res.json();
+                        showToast(
+                          json.detail ??
+                            json.error ??
+                            (res.ok ? "Testovací e-mail odeslán." : "Odeslání selhalo."),
+                        );
+                      } finally {
+                        setSendingTestMail(false);
+                      }
+                    }}
+                  >
+                    {sendingTestMail ? "Odesílám…" : "Odeslat testovací e-mail"}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </form>
       )}
 

@@ -35,6 +35,7 @@ import {
   normalizeStartDate,
 } from "@/lib/domain/recurring";
 import { sendTransactionalEmail } from "@/lib/mailer";
+import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 
 interface RecurringItemInput {
   description: string;
@@ -253,12 +254,83 @@ async function generateInvoiceFromRecurring(
   const subject = `${docType === "proforma" ? "Zálohová faktura" : "Faktura"} ${number} — ${company.name}`;
   const mailBody = `Dobrý den,\n\nvystavili jsme pravidelný doklad ${number} (${description}) na částku ${formatCzk(totals.totalMinor, { currency: rec.currency })} se splatností ${dueDate}.\n\nS pozdravem,\n${company.name}`;
 
+  let pdfAttachment:
+    | { filename: string; contentType: string; contentBase64: string }
+    | undefined;
+  if (recipients.size > 0) {
+    try {
+      const pdfBuf = await generateInvoicePdfBuffer({
+        number,
+        docType,
+        printLanguage: rec.printLanguage === "en" ? "en" : "cs",
+        priceType: rec.priceType === "with_vat" ? "with_vat" : "without_vat",
+        proformaDeductionMinor: 0,
+        issueDate,
+        duzp,
+        dueDate,
+        paymentMethod: rec.paymentMethod || "bank_transfer",
+        variableSymbol: vs,
+        constantSymbol: rec.constantSymbol || "0308",
+        orderNumber,
+        discountPercent: rec.discountPercent,
+        currency: rec.currency,
+        vatMode: rec.vatMode as VatMode,
+        roundToWhole: company.defaultRounding,
+        showQr: Boolean(iban),
+        spaydString: spayd,
+        noteBefore,
+        noteAfter,
+        supplier: {
+          name: company.name,
+          ico: company.ico,
+          dic: company.dic,
+          vatPayer: company.vatPayer,
+          street: company.street,
+          city: company.city,
+          zip: company.zip,
+          country: company.country,
+          email: company.email,
+          phone: company.phone,
+          registryNote: company.registryNote,
+        },
+        customer: JSON.parse(rec.customerSnapshotJson || "{}"),
+        bank: bank
+          ? { label: bank.label, accountNumber: bank.accountNumber, iban, swift: bank.swift }
+          : { label: "", accountNumber: "", iban: "", swift: "" },
+        items: expandedItems.map((it, i) => {
+          const calc = totals.items[i];
+          return {
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          };
+        }),
+      });
+      const safeNum = number.replace(/[^A-Za-z0-9_-]/g, "_");
+      pdfAttachment = {
+        filename: `faktura-${safeNum}.pdf`,
+        contentType: "application/pdf",
+        contentBase64: pdfBuf.toString("base64"),
+      };
+    } catch {
+      // Deliver email even if PDF rendering fails
+    }
+  }
+
   for (const to of recipients) {
     const result = await sendTransactionalEmail({
       to,
       subject,
       text: mailBody,
       fromName: company.name,
+      replyTo: company.email || undefined,
+      replyToName: company.name,
+      attachments: pdfAttachment ? [pdfAttachment] : undefined,
     });
     await db.insert(emailLogs).values({
       id: crypto.randomUUID(),
