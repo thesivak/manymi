@@ -203,8 +203,12 @@ export async function PATCH(
         .orderBy(asc(invoiceItems.position));
 
   const headerPriceType = ((input.priceType ?? existing.priceType) === "with_vat" ? "with_vat" : "without_vat") as PriceType;
+  // Změna režimu ceny v hlavičce bez nových položek se promítne do všech uložených řádků.
+  const headerPriceTypeChanged = !input.items && input.priceType !== undefined && input.priceType !== existing.priceType;
   const itemPriceType = (it: { priceType?: string | null }): PriceType =>
-    it.priceType === "with_vat" || it.priceType === "without_vat" ? it.priceType : headerPriceType;
+    !headerPriceTypeChanged && (it.priceType === "with_vat" || it.priceType === "without_vat")
+      ? it.priceType
+      : headerPriceType;
   const storedItems = input.items ? null : (currentItems as Array<typeof invoiceItems.$inferSelect>);
 
   const totals = calculateInvoiceTotals({
@@ -248,7 +252,7 @@ export async function PATCH(
       throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
     }
     // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
-    if (locked.paidMinor > 0 && totals.totalMinor < locked.paidMinor) {
+    if (locked.paidMinor !== 0 && Math.abs(totals.totalMinor) < Math.abs(locked.paidMinor)) {
       throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
     }
     await tx
@@ -315,6 +319,7 @@ export async function PATCH(
         await tx
           .update(invoiceItems)
           .set({
+            priceType: itemPriceType(item),
             vatRate: calc.effectiveVatRate,
             subtotalMinor: calc.subtotalMinor,
             vatMinor: calc.vatMinor,

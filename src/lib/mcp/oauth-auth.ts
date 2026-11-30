@@ -31,8 +31,13 @@ export async function resolveMcpOAuthContext(
   if (!userId || !companyId || !clientId) return null;
 
   await ensureDatabaseReady();
-  const [user] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, userId));
+  const [user] = await db
+    .select({ email: authUsers.email, banned: authUsers.banned, banExpires: authUsers.banExpires })
+    .from(authUsers)
+    .where(eq(authUsers.id, userId));
   if (!user || !(await hasAccess(user.email))) return null;
+  // Zablokovaný účet ztrácí i přístup asistentů.
+  if (user.banned && (!user.banExpires || user.banExpires.getTime() > Date.now())) return null;
   if (!(await hasAcceptedCurrentLegalDocuments(userId))) return null;
 
   const [row] = await db

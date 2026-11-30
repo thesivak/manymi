@@ -21,7 +21,7 @@ import {
   todayIso,
 } from "@/lib/domain/czech";
 import { lookupAresByIco } from "@/lib/domain/ares";
-import { recordInvoicePayment } from "@/lib/domain/settlement";
+import { invoicePaymentEligibility, recordInvoicePayment } from "@/lib/domain/settlement";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { allocateDocumentNumber, NumberingError } from "@/lib/domain/numbering";
 import {
@@ -840,12 +840,9 @@ async function executeMcpTool(
           )
           .for("update");
         if (!inv) throw new Error("Faktura nebyla nalezena.");
-        if (inv.status !== "issued") {
-          throw new Error("Úhradu lze zapsat pouze k vystavené faktuře.");
-        }
-        if (inv.docType === "quote" || inv.totalMinor <= 0) {
-          throw new Error("K tomuto dokladu nelze zapsat úhradu.");
-        }
+        // Stejná pravidla způsobilosti jako webové API (storno, nabídka, daňový doklad, zůstatek).
+        const eligibility = invoicePaymentEligibility(inv);
+        if (!eligibility.ok) throw new Error(eligibility.error);
         if (inputCurrency !== inv.currency) {
           throw new Error(
             `Faktura ${inv.number} je v měně ${inv.currency}, částka byla zadána v ${inputCurrency}. Zadejte amount a currency: "${inv.currency}".`,

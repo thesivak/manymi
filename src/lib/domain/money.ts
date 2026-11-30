@@ -297,7 +297,7 @@ export function toCzkMinor(
 ): number {
   if (!currency || currency.toUpperCase() === "CZK") return minor;
   const rate = exchangeRateMilli && exchangeRateMilli > 0 ? exchangeRateMilli : 1000;
-  return Math.round((minor * rate) / 1000);
+  return roundMinor((minor * rate) / 1000);
 }
 
 /** Doklady vstupující do tržeb / fakturace na přehledu (bez nabídek, záloh a daňových dokladů k platbě). */

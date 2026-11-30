@@ -122,6 +122,9 @@ function colLettersToIndex(col: string): number {
 const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
 
+const MAX_XLSX_COLUMNS = 16384;
+const MAX_XLSX_ROWS = 200000;
+
 /** Rozpočet rozbalení sdílený celým importem (i vnořenými ZIPy a XLSX). */
 export interface UnzipBudget {
   bytes: number;
@@ -200,13 +203,15 @@ export function parseXlsxSheets(
     const rawRows = asArr(asRec(ws.sheetData).row);
     const rows: string[][] = [];
 
-    for (const row of rawRows) {
+    for (const row of rawRows.slice(0, MAX_XLSX_ROWS)) {
       const cells = asArr(row.c);
       const outRow: string[] = [];
       for (const c of cells) {
         const ref = str(c["@_r"]);
         const colLetters = ref.replace(/\d+/g, "");
         const colIdx = colLetters ? colLettersToIndex(colLetters) : outRow.length;
+        // Excel má nejvýš 16 384 sloupců; vyšší odkaz (např. ZZZZZZ1) by alokoval obří řádek.
+        if (colIdx < 0 || colIdx >= MAX_XLSX_COLUMNS) continue;
         const cellType = str(c["@_t"]);
         let value = "";
 

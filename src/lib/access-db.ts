@@ -9,7 +9,7 @@ import { isSuperadminEmail } from "./superadmin-config";
  * (Nastavení → Waitlist). Pozvánka tak nepotřebuje úpravu proměnných ani redeploy.
  */
 export async function hasAccess(email: string | null | undefined): Promise<boolean> {
-  if (isEmailAllowed(email)) return true;
+  if (isEmailAllowed(email) || isSuperadminEmail(email)) return true;
   const normalized = email?.trim().toLowerCase();
   if (!normalized) return false;
   await ensureDatabaseReady();

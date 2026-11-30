@@ -28,7 +28,10 @@ export default async function AuthenticatedLayout({
   }
 
   if (!(await hasAccess(sessionUser.email))) {
+    const blockedImpersonation = await getImpersonation();
     return (
+      <>
+      {blockedImpersonation && <ImpersonationBanner email={blockedImpersonation.targetEmail} />}
       <main className="auth-wrap">
         <Alert>
           <AlertTitle>Přístup omezen</AlertTitle>
@@ -38,6 +41,7 @@ export default async function AuthenticatedLayout({
           <SignOutButton />
         </Alert>
       </main>
+      </>
     );
   }
 
