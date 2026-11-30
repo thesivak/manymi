@@ -31,6 +31,7 @@ export default async function FinancePage() {
     db
       .select({
         id: invoices.id,
+        docType: invoices.docType,
         number: invoices.number,
         variableSymbol: invoices.variableSymbol,
         totalMinor: invoices.totalMinor,
@@ -79,7 +80,13 @@ export default async function FinancePage() {
     <FinanceClient
       transactions={txs}
       unpaidInvoices={openInvoices
-        .filter((i) => i.totalMinor > i.paidMinor)
+        .filter(
+          (i) =>
+            i.docType !== "quote" &&
+            i.docType !== "tax_document" &&
+            i.totalMinor > 0 &&
+            i.totalMinor > i.paidMinor,
+        )
         .map((i) => ({
           id: i.id,
           number: i.number,

@@ -127,8 +127,27 @@ export async function executeImportBundle(params: {
       country: existingComp.country || companyRecord.country,
       email: existingComp.email || companyRecord.email,
       phone: existingComp.phone || companyRecord.phone,
+      web: existingComp.web || companyRecord.web,
       registryNote: existingComp.registryNote || companyRecord.registryNote,
+      accountantEmail: existingComp.accountantEmail || companyRecord.accountantEmail,
     };
+    await db
+      .update(companies)
+      .set({
+        ico: companyRecord.ico,
+        dic: companyRecord.dic,
+        street: companyRecord.street,
+        city: companyRecord.city,
+        zip: companyRecord.zip,
+        country: companyRecord.country || "Česká republika",
+        email: companyRecord.email,
+        phone: companyRecord.phone,
+        web: companyRecord.web,
+        registryNote: companyRecord.registryNote,
+        accountantEmail: companyRecord.accountantEmail,
+        updatedAt: now,
+      })
+      .where(eq(companies.id, companyId));
   } else {
     companyId = crypto.randomUUID();
     companyName = companyRecord.name;
@@ -524,6 +543,11 @@ export async function executeImportBundle(params: {
         invoiceToDetectedRecurring.get(inv.externalId) ??
         null;
 
+      const effectivePaidMinor =
+        inv.docType === "tax_document" && inv.paidMinor === 0 ? inv.totalMinor : inv.paidMinor;
+      const effectivePaidAt =
+        inv.paidAt ?? (inv.docType === "tax_document" ? inv.issueDate : null);
+
       const inserted = await db
         .insert(invoices)
         .values({
@@ -567,10 +591,10 @@ export async function executeImportBundle(params: {
           vatTotalMinor: inv.vatTotalMinor,
           roundingMinor: inv.roundingMinor,
           totalMinor: inv.totalMinor,
-          paidMinor: inv.paidMinor,
+          paidMinor: effectivePaidMinor,
           spaydString: spayd,
           issuedAt: inv.status === "issued" ? `${inv.issueDate}T00:00:00.000Z` : null,
-          paidAt: inv.paidAt ? `${inv.paidAt}T00:00:00.000Z` : null,
+          paidAt: effectivePaidAt ? `${effectivePaidAt}T00:00:00.000Z` : null,
           createdAt: now,
           updatedAt: now,
         })
@@ -789,20 +813,18 @@ export async function executeImportBundle(params: {
     }
   }
 
-  // Switch active company to the newly created/imported company
-  if (createdNewCompany) {
-    await db
-      .insert(userPreferences)
-      .values({
-        clerkUserId,
-        activeCompanyId: companyId,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: userPreferences.clerkUserId,
-        set: { activeCompanyId: companyId, updatedAt: now },
-      });
-  }
+  // Switch active company to the imported company
+  await db
+    .insert(userPreferences)
+    .values({
+      clerkUserId,
+      activeCompanyId: companyId,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: userPreferences.clerkUserId,
+      set: { activeCompanyId: companyId, updatedAt: now },
+    });
 
   return report;
 }

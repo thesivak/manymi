@@ -35,8 +35,10 @@ export default async function InvoicesPage() {
           issueDate: invoices.issueDate,
           dueDate: invoices.dueDate,
           currency: invoices.currency,
+          exchangeRateMilli: invoices.exchangeRateMilli,
           totalMinor: invoices.totalMinor,
           paidMinor: invoices.paidMinor,
+          paidAt: invoices.paidAt,
           exportedAt: invoices.exportedAt,
           customerSnapshotJson: invoices.customerSnapshotJson,
         })
@@ -100,6 +102,7 @@ export default async function InvoicesPage() {
       issueDate: inv.issueDate,
       dueDate: inv.dueDate,
       currency: inv.currency,
+      exchangeRateMilli: inv.exchangeRateMilli,
       totalMinor: inv.totalMinor,
       paidMinor: inv.paidMinor,
       exportedAt: inv.exportedAt,
