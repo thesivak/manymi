@@ -62,14 +62,143 @@ function asArr(v: unknown): Rec[] {
   return Array.isArray(v) ? (v as Rec[]) : [];
 }
 
+type IdokladMaskToken =
+  | { kind: "literal"; text: string; unknownToken?: boolean }
+  | { kind: "year"; digits: 2 | 4 }
+  | { kind: "month" }
+  | { kind: "counter"; length: number };
+
+function classifyIdokladMaskToken(body: string): IdokladMaskToken | null {
+  if (/^R{4}$/i.test(body)) return { kind: "year", digits: 4 };
+  if (/^R{2}$/i.test(body)) return { kind: "year", digits: 2 };
+  if (/^M{2}$/i.test(body)) return { kind: "month" };
+  if (/^C+$|^N+$/i.test(body)) return { kind: "counter", length: body.length };
+  return null;
+}
+
 /**
- * Parses an iDoklad NumberFormat mask (e.g. "RRRRCCCC", "Z9RRRRCCCC", "CNRRRRCCCC", "FV-RRRR-CCCC")
- * into Manymi's { prefix, separator, padding }.
+ * Tokenizes an iDoklad mask. Braces are token delimiters ("{RRRR}{CCCC}"), never literal text;
+ * text outside braces (e.g. "PR", "Z9", "-", "/") is literal. Unknown braced content is kept as
+ * a literal without its braces (and flagged).
+ */
+function tokenizeBracedIdokladMask(fmt: string): IdokladMaskToken[] {
+  const tokens: IdokladMaskToken[] = [];
+  const literal = (text: string) => text.replace(/[{}]/g, "");
+  const re = /\{([^{}]*)\}?/g;
+  let last = 0;
+  for (const m of fmt.matchAll(re)) {
+    const idx = m.index ?? 0;
+    if (idx > last) tokens.push({ kind: "literal", text: literal(fmt.slice(last, idx)) });
+    const body = m[1].trim();
+    tokens.push(
+      classifyIdokladMaskToken(body) ?? { kind: "literal", text: literal(body), unknownToken: true },
+    );
+    last = idx + m[0].length;
+  }
+  if (last < fmt.length) tokens.push({ kind: "literal", text: literal(fmt.slice(last)) });
+  return tokens;
+}
+
+/**
+ * Finds the counter of a legacy mask. Candidates are the C/N runs after the last year (R) run.
+ * A run is "standalone" when it is delimited by non-letters, the mask boundaries, or directly
+ * follows the year (optionally via an "MM" month), so letters inside words such as "CN" or "FN"
+ * are not mistaken for the counter ("RRRR-CCC-CN" → counter "CCC", suffix "-CN"). The longest
+ * standalone run wins; without one, the longest run after the year is used.
+ */
+function findLegacyCounter(fmt: string): { index: number; length: number } | null {
+  const yearRuns = [...fmt.matchAll(/R{2,}/gi)];
+  const lastYear = yearRuns[yearRuns.length - 1];
+  const yearEnd = lastYear?.index != null ? lastYear.index + lastYear[0].length : 0;
+
+  const candidatesFrom = (from: number) =>
+    [...fmt.slice(from).matchAll(/C+|N+/gi)].map((m) => ({
+      index: from + (m.index ?? 0),
+      length: m[0].length,
+    }));
+  let candidates = candidatesFrom(yearEnd);
+  if (!candidates.length && yearEnd > 0) candidates = candidatesFrom(0);
+  if (!candidates.length) return null;
+
+  const isLetter = (ch: string | undefined) => ch != null && /\p{L}/u.test(ch);
+  const standalone = candidates.filter(({ index, length }) => {
+    const leftOk =
+      !isLetter(fmt[index - 1]) ||
+      (yearEnd > 0 && /^[^\p{L}]*(?:M{2}[^\p{L}]*)?$/iu.test(fmt.slice(yearEnd, index)));
+    return leftOk && !isLetter(fmt[index + length]);
+  });
+  const pool = standalone.length ? standalone : candidates;
+  return pool.reduce((best, c) => (c.length > best.length ? c : best));
+}
+
+/**
+ * Legacy brace-free masks ("RRRRCCCC", "Z9RRRRCCCC", "FV-RRRR-CCCC", "RRRR-FV-CCCC"): the year is
+ * the last R run before the counter (its final four or two letters, so prefixes such as "PR" or
+ * "MR" stay literal). Everything between them is literal, except an exact "MM" run, which is the
+ * month. Text after the counter is kept as a suffix literal (and flagged by the caller).
+ */
+function tokenizeLegacyIdokladMask(fmt: string): IdokladMaskToken[] {
+  const counter = findLegacyCounter(fmt);
+  const head = counter ? fmt.slice(0, counter.index) : fmt;
+  const suffix = counter ? fmt.slice(counter.index + counter.length) : "";
+  const counterTokens: IdokladMaskToken[] = counter
+    ? [{ kind: "counter", length: counter.length }, ...(suffix ? [{ kind: "literal" as const, text: suffix }] : [])]
+    : [];
+
+  const runs = [...head.matchAll(/R{2,}/gi)];
+  const run = runs[runs.length - 1];
+  if (!run || run.index == null) {
+    return [{ kind: "literal", text: head }, ...counterTokens];
+  }
+  const digits: 2 | 4 = run[0].length >= 4 ? 4 : 2;
+  const yearStart = run.index + run[0].length - digits;
+  const between = head.slice(run.index + run[0].length);
+  const month = between.match(/(?<!M)MM(?!M)/i);
+  const middle: IdokladMaskToken[] =
+    month && month.index != null
+      ? [
+          { kind: "literal", text: between.slice(0, month.index) },
+          { kind: "month" },
+          { kind: "literal", text: between.slice(month.index + 2) },
+        ]
+      : [{ kind: "literal", text: between }];
+  return [
+    { kind: "literal", text: head.slice(0, yearStart) },
+    { kind: "year", digits },
+    ...middle,
+    ...counterTokens,
+  ];
+}
+
+/** Joins two literals, collapsing a punctuation character duplicated at the seam ("-" + "-9" → "-9"). */
+function joinAroundDroppedToken(left: string, right: string): string {
+  const l = left.at(-1);
+  if (l && l === right[0] && /[^\p{L}\p{N}]/u.test(l)) return left + right.slice(1);
+  return left + right;
+}
+
+export interface ParsedIdokladNumberFormat {
+  prefix: string;
+  separator: string;
+  padding: number;
+  /** Set when Manymi's `${prefix}${year}${separator}${counter}` cannot reproduce the mask exactly. */
+  warning?: string;
+}
+
+/**
+ * Parses an iDoklad NumberFormat mask into Manymi's { prefix, separator, padding }, where numbers
+ * are rendered as `${prefix}${yyyy}${separator}${counter}`.
+ *
+ * Supported exactly: braced masks ("{RRRR}{CCCC}", "PR{RRRR}{CCC}", "FV-{RRRR}-{CCCC}",
+ * "{RRRR}/{CCCC}") and the legacy brace-free form ("RRRRCCCC", "Z9RRRRCCCC", "RRRR-FV-CCCC").
+ * Masks Manymi cannot render faithfully (2-digit year, month, no year, text after the counter,
+ * counter before the year, unknown tokens) are still mapped as closely as possible, but come
+ * back with a `warning` so the importer can ask the user to review that series.
  */
 export function parseIdokladNumberFormat(
   formatRaw: string,
   docType: ImportSequence["docType"],
-): { prefix: string; separator: string; padding: number } {
+): ParsedIdokladNumberFormat {
   const fmt = formatRaw.trim();
   if (!fmt) {
     const defaultPrefixes: Record<ImportSequence["docType"], string> = {
@@ -84,24 +213,52 @@ export function parseIdokladNumberFormat(
     return { prefix: defaultPrefixes[docType] ?? "", separator: "", padding: 4 };
   }
 
-  // Common iDoklad tokens: RRRR or RR (year), MM (month), CCCC/NNN (counter)
-  const yearMatch = fmt.match(/R{2,4}/i);
-  const counterMatch = fmt.match(/C+|N+/i);
-  const padding = counterMatch ? Math.max(1, Math.min(8, counterMatch[0].length)) : 4;
+  const tokens = /[{}]/.test(fmt) ? tokenizeBracedIdokladMask(fmt) : tokenizeLegacyIdokladMask(fmt);
+  const yearIdx = tokens.findIndex((t) => t.kind === "year");
+  const counterIdx = tokens.findIndex((t) => t.kind === "counter");
+  const year = yearIdx >= 0 ? tokens[yearIdx] : null;
+  const counter = counterIdx >= 0 ? tokens[counterIdx] : null;
+  const padding =
+    counter?.kind === "counter" ? Math.max(1, Math.min(8, counter.length)) : 4;
 
-  if (yearMatch && yearMatch.index != null) {
-    const prefix = fmt.slice(0, yearMatch.index);
-    const afterYear = fmt.slice(yearMatch.index + yearMatch[0].length);
-    const beforeCounter =
-      counterMatch && afterYear.includes(counterMatch[0])
-        ? afterYear.slice(0, afterYear.indexOf(counterMatch[0]))
-        : "";
-    // Preserve hyphen/slash separator if present, otherwise empty (matches e.g. 20260029)
-    const separator = beforeCounter.replace(/[M0-9]/gi, "");
-    return { prefix, separator, padding };
-  }
+  // Literal text in [from, to); a dropped month token joins its neighbours without losing text.
+  const literalText = (from: number, to: number) => {
+    let out = "";
+    let afterMonth = false;
+    for (const t of tokens.slice(from, to)) {
+      if (t.kind === "month") afterMonth = true;
+      if (t.kind !== "literal") continue;
+      out = afterMonth ? joinAroundDroppedToken(out, t.text) : out + t.text;
+      afterMonth = false;
+    }
+    return out;
+  };
 
-  return { prefix: fmt.replace(/[CRNM0-9]+$/i, ""), separator: "", padding };
+  const issues: string[] = [];
+  const count = (kind: IdokladMaskToken["kind"]) => tokens.filter((t) => t.kind === kind).length;
+  if (!year) issues.push("chybí rok (Manymi rok vždy doplní)");
+  if (year?.kind === "year" && year.digits === 2) issues.push("dvoumístný rok (Manymi používá čtyřmístný)");
+  if (count("year") > 1) issues.push("rok je v masce víckrát");
+  if (count("month") > 0) issues.push("měsíc (Manymi ho v čísle nepodporuje)");
+  if (!counter) issues.push("chybí pořadové číslo");
+  if (count("counter") > 1) issues.push("pořadové číslo je v masce víckrát");
+  if (year && counter && counterIdx < yearIdx) issues.push("pořadové číslo je před rokem");
+  if (counter && literalText(counterIdx + 1, tokens.length)) issues.push("text za pořadovým číslem");
+  if (tokens.some((t) => t.kind === "literal" && t.unknownToken)) issues.push("neznámý token v {}");
+  const warning = issues.length
+    ? `Číselná řada s maskou „${fmt}“ nejde v Manymi zobrazit přesně (${issues.join(", ")}); zkontrolujte ji v Nastavení → Číselné řady.`
+    : undefined;
+
+  const end = counterIdx >= 0 ? counterIdx : tokens.length;
+  const result =
+    yearIdx >= 0 && (counterIdx < 0 || yearIdx < counterIdx)
+      ? {
+          prefix: literalText(0, yearIdx),
+          separator: counterIdx >= 0 ? literalText(yearIdx + 1, counterIdx) : "",
+          padding,
+        }
+      : { prefix: literalText(0, end), separator: "", padding };
+  return warning ? { ...result, warning } : result;
 }
 
 function mapIdokladDocType(
@@ -410,6 +567,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
   const sequences: ImportSequence[] = dump.numericSequences.map((s, idx) => {
     const docType = mapIdokladDocType(s.DocumentType);
     const parsedFmt = parseIdokladNumberFormat(str(s.NumberFormat), docType);
+    if (parsedFmt.warning) warnings.push(`${str(s.Name) || `Řada ${docType}`}: ${parsedFmt.warning}`);
     return {
       externalId: `seq:${num(s.Id, idx + 1)}`,
       docType,
