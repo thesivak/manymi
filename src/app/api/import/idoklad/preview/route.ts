@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import {
-  manymyImportBundleSchema,
+  manymiImportBundleSchema,
   summarizeImportBundle,
 } from "@/lib/import/bundle";
 import { fetchBundleFromIdokladApi } from "@/lib/import/idoklad-api";
@@ -75,7 +75,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, summary, bundle });
     }
 
-    // 2. JSON payload: iDoklad API v3 credentials OR pre-built ManymyImportBundle
+    // 2. JSON payload: iDoklad API v3 credentials OR pre-built ManymiImportBundle
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) {
       return NextResponse.json({ error: "Neplatný požadavek." }, { status: 400 });
@@ -104,7 +104,7 @@ export async function POST(req: Request) {
     }
 
     if (body.source === "bundle" && body.bundle) {
-      const parsed = manymyImportBundleSchema.safeParse(body.bundle);
+      const parsed = manymiImportBundleSchema.safeParse(body.bundle);
       if (!parsed.success) {
         return NextResponse.json(
           { error: "Neplatný formát importního balíčku." },

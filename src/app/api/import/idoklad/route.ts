@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth";
-import { manymyImportBundleSchema } from "@/lib/import/bundle";
+import { manymiImportBundleSchema } from "@/lib/import/bundle";
 import { fetchBundleFromIdokladApi } from "@/lib/import/idoklad-api";
 import { executeImportBundle } from "@/lib/import/runner";
 
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
 
     let bundle;
     if (body.bundle) {
-      const parsedBundle = manymyImportBundleSchema.safeParse(body.bundle);
+      const parsedBundle = manymiImportBundleSchema.safeParse(body.bundle);
       if (!parsedBundle.success) {
         return NextResponse.json(
           { error: `Neplatný importní balíček: ${parsedBundle.error.issues[0]?.message ?? ""}` },

@@ -20,7 +20,7 @@ import {
   type ImportPurchase,
   type ImportRecurringInvoice,
   type ImportSequence,
-  type ManymyImportBundle,
+  type ManymiImportBundle,
 } from "./bundle";
 
 const IDOKLAD_TOKEN_URL = "https://identity.idoklad.cz/server/connect/token";
@@ -64,7 +64,7 @@ function asArr(v: unknown): Rec[] {
 
 /**
  * Parses an iDoklad NumberFormat mask (e.g. "RRRRCCCC", "Z9RRRRCCCC", "CNRRRRCCCC", "FV-RRRR-CCCC")
- * into Manymy's { prefix, separator, padding }.
+ * into Manymi's { prefix, separator, padding }.
  */
 export function parseIdokladNumberFormat(
   formatRaw: string,
@@ -208,7 +208,7 @@ function mapIdokladAddressToParty(
 function mapIdokladLineItems(rawItems: Rec[]): ImportLineItem[] {
   const result: ImportLineItem[] = [];
   for (const it of rawItems) {
-    // Skip ItemType === 1 (rounding line item) and 2 (proforma deduction) as Manymy stores them separately
+    // Skip ItemType === 1 (rounding line item) and 2 (proforma deduction) as Manymi stores them separately
     const itemType = num(it.ItemType, 0);
     if (itemType === 1 || itemType === 2) continue;
 
@@ -270,10 +270,10 @@ export interface RawIdokladApiDump {
 }
 
 /**
- * Pure mapper from raw iDoklad API v3 responses to the canonical `ManymyImportBundle`.
+ * Pure mapper from raw iDoklad API v3 responses to the canonical `ManymiImportBundle`.
  * Exported directly for unit testing without network calls.
  */
-export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymyImportBundle {
+export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImportBundle {
   const warnings = [...(dump.warnings ?? [])];
 
   const currenciesById = new Map<number, string>();
@@ -1093,12 +1093,12 @@ async function fetchIdokladPaged(
 /**
  * Connects to iDoklad API v3 using `Client ID` & `Client Secret`, downloads the entire
  * company account (including all historical documents and exact recurring invoice schedules),
- * and returns a normalized `ManymyImportBundle`.
+ * and returns a normalized `ManymiImportBundle`.
  */
 export async function fetchBundleFromIdokladApi(
   creds: IdokladApiCredentials,
   options: IdokladApiFetchOptions = {},
-): Promise<ManymyImportBundle> {
+): Promise<ManymiImportBundle> {
   const token = await fetchIdokladAccessToken(creds);
   const warnings: string[] = [];
 

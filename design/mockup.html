@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Manymy — fakturace</title>
-<meta name="description" content="Grafický návrh aplikace Manymy pro vystavování faktur — přehled, seznam faktur, editor s A4 náhledem a design systém.">
+<title>Manymi — fakturace</title>
+<meta name="description" content="Grafický návrh aplikace Manymi pro vystavování faktur — přehled, seznam faktur, editor s A4 náhledem a design systém.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 /* =========================================================
-   MANYMY — DESIGN TOKENS
+   MANYMI — DESIGN TOKENS
    ========================================================= */
 :root{
   /* Inkoust a neutrální škála */
@@ -458,14 +458,14 @@ input[type="checkbox"]{ accent-color:var(--ink); width:16px; height:16px; margin
 <!-- ============================ TOP BAR ============================ -->
 <header class="topbar">
   <div class="container topbar__in">
-    <a class="brand" href="#prehled" aria-label="Manymy — přehled">
+    <a class="brand" href="#prehled" aria-label="Manymi — přehled">
       <svg width="22" height="28" viewBox="0 0 22 28" aria-hidden="true">
         <path d="M0 0H15L22 7V28H0Z" fill="#0B1220"/>
         <path d="M15 0V7H22" fill="#FFFFFF"/>
         <rect x="5" y="15" width="12" height="2" fill="#FFFFFF"/>
         <rect x="5" y="20" width="7" height="2" fill="#FFFFFF"/>
       </svg>
-      <span class="brand__word">manymy</span>
+      <span class="brand__word">manymi</span>
     </a>
     <nav class="mainnav" aria-label="Hlavní navigace">
       <a href="#prehled" data-view="prehled">Přehled</a>
@@ -704,7 +704,7 @@ input[type="checkbox"]{ accent-color:var(--ink); width:16px; height:16px; margin
     <div class="hero" style="padding-bottom:64px">
       <p class="eyebrow">Design systém · verze 0.1</p>
       <h1 class="display h-hero">Inkoust, papír<br>a přesná čísla.</h1>
-      <p class="lead">Manymy vychází ze švýcarského editoriálního minimalismu. Kontrast inkoustu na papíře nese hierarchii, barva je jen drobná značka a každá částka sedí v řádu díky tabulkovým číslicím.</p>
+      <p class="lead">Manymi vychází ze švýcarského editoriálního minimalismu. Kontrast inkoustu na papíře nese hierarchii, barva je jen drobná značka a každá částka sedí v řádu díky tabulkovým číslicím.</p>
     </div>
 
     <!-- 01 Barvy -->
@@ -873,7 +873,7 @@ input[type="checkbox"]{ accent-color:var(--ink); width:16px; height:16px; margin
 </main>
 
 <footer class="footer">
-  <div class="container"><span>Manymy — grafický návrh v0.1 · listopad 2026 · ukázková data</span><span>Data a IČO jsou smyšlená · ARES je v ukázce simulovaný</span></div>
+  <div class="container"><span>Manymi — grafický návrh v0.1 · listopad 2026 · ukázková data</span><span>Data a IČO jsou smyšlená · ARES je v ukázce simulovaný</span></div>
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -1450,7 +1450,7 @@ function route(){
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'prehled';
   $$('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
   $$('.mainnav a').forEach(a => a.dataset.view === v ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current'));
-  document.title = $('#view-' + v).dataset.title + ' — Manymy';
+  document.title = $('#view-' + v).dataset.title + ' — Manymi';
   if(current !== v) window.scrollTo(0, 0);
   current = v;
   if(v === 'prehled') renderChart();
