@@ -452,6 +452,23 @@ export function ContactsClient({
             )}
           </TableBody>
         </Table>
+      ) : filtered.length === 0 && initialContacts.length > 0 ? (
+        <Card className="p-9">
+          <p className="mb-3 text-sm text-muted-foreground">
+            Hledanému výrazu ani zvolenému filtru neodpovídá žádný kontakt.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setQuery("");
+              setVatFilter("all");
+            }}
+          >
+            Zrušit hledání a filtr
+          </Button>
+        </Card>
       ) : filtered.length === 0 ? (
         <Card className="p-9">
           <p className="mb-3 text-sm text-muted-foreground">

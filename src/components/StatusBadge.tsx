@@ -22,7 +22,7 @@ const VARIANT_MAP: Record<
   cancelled: "muted",
 };
 
-export function StatusBadge({ status }: { status: DerivedInvoiceStatus }) {
+export function StatusBadge({ status, label }: { status: DerivedInvoiceStatus; label?: string }) {
   return (
     <Badge variant={VARIANT_MAP[status]}>
       {status === "overdue" && (
@@ -31,7 +31,7 @@ export function StatusBadge({ status }: { status: DerivedInvoiceStatus }) {
       {status === "paid" && (
         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
       )}
-      {LABELS[status]}
+      {label ?? LABELS[status]}
     </Badge>
   );
 }

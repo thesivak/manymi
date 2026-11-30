@@ -308,7 +308,11 @@ export function InvoicesClient({
   }
 
   async function sendQuickReminder(row: InvoiceListRow) {
-    const email = row.customerEmail || "fakturace@odberatel.cz";
+    const email = row.customerEmail?.trim();
+    if (!email) {
+      showToast(`Odběratel faktury ${row.number} nemá e-mail. Doplňte ho v kontaktech nebo pošlete upomínku z detailu.`);
+      return;
+    }
     setBusyId(row.id);
     try {
       const res = await fetch(`/api/invoices/${row.id}/actions`, {
@@ -323,6 +327,9 @@ export function InvoicesClient({
       if (res.ok) {
         showToast(`Upomínka k ${row.number} byla zařazena k odeslání na ${email}.`);
         router.refresh();
+      } else {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        showToast(json.error ?? "Upomínku se nepodařilo odeslat.");
       }
     } finally {
       setBusyId(null);
@@ -551,7 +558,25 @@ export function InvoicesClient({
             )}
           </div>
 
-          {filtered.length === 0 ? (
+          {filtered.length === 0 && docsInSection.length > 0 ? (
+            <Card className="p-10">
+              <p className="mb-1.5 font-semibold">Nic neodpovídá hledání ani filtru.</p>
+              <p className="mb-4 text-sm text-muted-foreground">
+                Zkuste jiný výraz nebo zobrazte všechny doklady v této sekci.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setFilter("all");
+                }}
+              >
+                Zrušit hledání a filtr
+              </Button>
+            </Card>
+          ) : filtered.length === 0 ? (
             <Card className="p-10">
               <p className="mb-1.5 font-semibold">Žádné doklady v této sekci.</p>
               <p className="mb-4 text-sm text-muted-foreground">
@@ -675,7 +700,7 @@ export function InvoicesClient({
                                 : "Otevřená"}
                         </Badge>
                       ) : (
-                        <StatusBadge status={row.derived.derived} />
+                        <StatusBadge status={row.derived.derived} label={row.derived.label} />
                       )}
                     </TableCell>
                     <TableCell className="text-right">
@@ -701,7 +726,7 @@ export function InvoicesClient({
                                   Označit zaplacené
                                 </button>
                               )}
-                            {row.derived.derived === "overdue" && (
+                            {row.derived.derived === "overdue" && row.totalMinor > 0 && (
                               <button
                                 type="button"
                                 className="font-semibold underline underline-offset-4 cursor-pointer"
