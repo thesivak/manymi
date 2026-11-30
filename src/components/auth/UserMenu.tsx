@@ -9,7 +9,7 @@ export interface UserMenuUser {
   name: string;
   email: string;
   image: string | null;
-  /** Provozovatel: vidí správu waitlistu. */
+  /** Superadmin (provozovatel): vidí administraci. */
   isAdmin?: boolean;
 }
 
@@ -64,8 +64,8 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
             Účet a data
           </Link>
           {user.isAdmin && (
-            <Link href="/nastaveni/waitlist" role="menuitem" onClick={() => setOpen(false)}>
-              Waitlist
+            <Link href="/admin" role="menuitem" onClick={() => setOpen(false)}>
+              Superadmin
             </Link>
           )}
           <button

@@ -1,6 +1,7 @@
 import postgres, { type Sql } from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
+import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 
 const globalForDb = globalThis as unknown as {
   __manymiSql?: Sql;
@@ -694,13 +695,34 @@ const BOOTSTRAP_STATEMENTS = [
     company_id TEXT NOT NULL,
     selected_at TIMESTAMPTZ NOT NULL
   )`,
+  // Superadmin (plugin admin): role, blokace, impersonace a audit
+  `ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS role TEXT`,
+  `ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS banned BOOLEAN DEFAULT FALSE`,
+  `ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS ban_reason TEXT`,
+  `ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS ban_expires TIMESTAMPTZ`,
+  `ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS impersonated_by TEXT`,
+  `CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id TEXT PRIMARY KEY NOT NULL,
+    admin_user_id TEXT NOT NULL,
+    admin_email TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_user_id TEXT,
+    target_email TEXT,
+    reason TEXT,
+    ip_address TEXT,
+    created_at TIMESTAMPTZ NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS admin_audit_log_created_idx ON admin_audit_log(created_at)`,
+  // Role „admin“ smí mít jen superadmin; komukoli jinému se odebere.
+  `UPDATE auth_users SET role = NULL WHERE role = 'admin' AND lower(email) NOT IN (${SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ")})`,
+  `UPDATE auth_users SET role = 'admin' WHERE lower(email) IN (${SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ")})`,
   `CREATE TABLE IF NOT EXISTS oauth_client_assertions (
     id TEXT PRIMARY KEY NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL
   )`,
 ];
 
-const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

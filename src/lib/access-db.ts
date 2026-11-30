@@ -2,6 +2,7 @@ import { and, eq, gte, isNotNull, or } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { companyInvitations, waitlistEntries } from "@/db/schema";
 import { isEmailAllowed } from "./access";
+import { isSuperadminEmail } from "./superadmin-config";
 
 /**
  * Kdo smí do aplikace: e-maily z ALLOWED_EMAILS (nebo "*") a lidé pozvaní z waitlistu
@@ -35,13 +36,7 @@ export async function hasAccess(email: string | null | undefined): Promise<boole
   return Boolean(invite);
 }
 
-/** Provozovatel, který spravuje waitlist (OPERATOR_ADMIN_EMAILS, výchozí mirek@sivak.ai). */
+/** Správa waitlistu a administrace: jen superadmin (viz superadmin-config). */
 export function isOperatorAdmin(email: string | null | undefined): boolean {
-  const normalized = email?.trim().toLowerCase();
-  if (!normalized) return false;
-  const admins = (process.env.OPERATOR_ADMIN_EMAILS?.trim() || "mirek@sivak.ai")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  return admins.includes(normalized);
+  return isSuperadminEmail(email);
 }

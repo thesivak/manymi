@@ -3,7 +3,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
-import { jwt } from "better-auth/plugins";
+import { admin, jwt } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
@@ -123,7 +123,15 @@ export const auth = betterAuth({
   database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
   telemetry: { enabled: false },
   // JWT plugin podepisuje jen přístupové tokeny OAuth; vlastní /token endpoint pro session JWT vypínáme.
-  disabledPaths: ["/token"],
+  disabledPaths: [
+    "/token",
+    // Plugin admin používáme jen pro impersonaci a blokaci; ostatní správu uživatelů vypínáme.
+    "/admin/create-user",
+    "/admin/set-user-password",
+    "/admin/remove-user",
+    "/admin/update-user",
+    "/admin/set-role",
+  ],
   advanced: {
     cookiePrefix: AUTH_COOKIE_PREFIX,
     // Vercel dává skutečnou IP klienta do x-vercel-forwarded-for / x-real-ip; bez toho by
@@ -226,6 +234,14 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    // Superadmin: role „admin“ má jen e-mail ze SUPERADMIN_EMAILS (synchronizuje bootstrap DB).
+    admin({
+      adminRoles: ["admin"],
+      defaultRole: "user",
+      impersonationSessionDuration: 30 * 60,
+      allowImpersonatingAdmins: false,
+      bannedUserMessage: "Účet je zablokovaný. Kontaktujte podporu na podpora@manymi.cz.",
+    }),
     jwt({ disableSettingJwtHeader: true }),
     // OAuth 2.1 server pro MCP: AI asistenti (Claude, ChatGPT, Grok…) se připojí tlačítkem
     // „Připojit“ — discovery (RFC 9728/8414), registrace klienta (DCR nebo CIMD), PKCE.

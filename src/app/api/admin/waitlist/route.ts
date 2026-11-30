@@ -7,7 +7,7 @@ import { isOperatorAdmin } from "@/lib/access-db";
 import { getSessionUser } from "@/lib/auth";
 import { listWaitlist, sendWaitlistInvite } from "@/lib/waitlist-admin";
 
-// Správa waitlistu — jen pro provozovatele (OPERATOR_ADMIN_EMAILS).
+// Správa waitlistu — jen pro superadmina (src/lib/superadmin-config.ts).
 
 async function requireAdmin() {
   const user = await getSessionUser();

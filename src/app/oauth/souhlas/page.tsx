@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { isImpersonating } from "@/lib/superadmin";
 import { redirect } from "next/navigation";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { OAuthBlocked } from "@/components/oauth/OAuthGate";
@@ -20,6 +21,14 @@ export default async function OAuthConsentPage({
   const sp = await searchParams;
   const user = await getSessionUser();
   if (!user) redirect("/sign-in");
+
+  if (await isImpersonating()) {
+    return (
+      <AuthShell eyebrow="Připojení AI asistenta" title="Nelze během impersonace.">
+        <p className="lead">AI asistenta může připojit jen sám uživatel. Ukončete impersonaci.</p>
+      </AuthShell>
+    );
+  }
 
   if (!(await hasAccess(user.email))) {
     return (

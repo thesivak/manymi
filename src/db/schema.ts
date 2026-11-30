@@ -23,6 +23,12 @@ export const authUsers = pgTable("auth_users", {
   image: text("image"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  // Plugin admin (superadmin): role „admin“ má jen e-mail ze SUPERADMIN_EMAILS (synchronizuje
+  // ensureDatabaseReady), blokace uživatele.
+  role: text("role"),
+  banned: boolean("banned").default(false),
+  banReason: text("ban_reason"),
+  banExpires: timestamp("ban_expires", { withTimezone: true }),
 });
 
 export const authSessions = pgTable(
@@ -38,6 +44,8 @@ export const authSessions = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => authUsers.id, { onDelete: "cascade" }),
+    /** Impersonace: ID superadmina, který session vytvořil. */
+    impersonatedBy: text("impersonated_by"),
   },
   (table) => [index("auth_sessions_user_idx").on(table.userId)],
 );
@@ -243,6 +251,23 @@ export const oauthConsents = pgTable(
     updatedAt: ts("updated_at").notNull(),
   },
   (table) => [index("oauth_consents_user_idx").on(table.userId)],
+);
+
+/** Auditní záznam akcí superadmina (impersonace, blokace). */
+export const adminAuditLog = pgTable(
+  "admin_audit_log",
+  {
+    id: text("id").primaryKey(),
+    adminUserId: text("admin_user_id").notNull(),
+    adminEmail: text("admin_email").notNull(),
+    action: text("action").notNull(), // impersonate_start | impersonate_stop | ban | unban
+    targetUserId: text("target_user_id"),
+    targetEmail: text("target_email"),
+    reason: text("reason"),
+    ipAddress: text("ip_address"),
+    createdAt: ts("created_at").notNull(),
+  },
+  (table) => [index("admin_audit_log_created_idx").on(table.createdAt)],
 );
 
 /**

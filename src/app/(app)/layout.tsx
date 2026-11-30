@@ -1,4 +1,6 @@
 import { redirect } from "next/navigation";
+import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
+import { getImpersonation } from "@/lib/superadmin";
 import { AppShell } from "@/components/AppShell";
 import { SignOutButton } from "@/components/auth/SignOutButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -47,14 +49,24 @@ export default async function AuthenticatedLayout({
     redirect("/sign-in");
   }
 
+  const impersonation = await getImpersonation();
+
   return (
-    <AppShell
-      activeCompany={ctx.activeCompany}
-      companies={ctx.companies}
-      todayLabel={formatLongTodayCz()}
-      user={{ name: sessionUser.name, email: sessionUser.email, image: sessionUser.image, isAdmin: isOperatorAdmin(sessionUser.email) }}
-    >
-      {children}
-    </AppShell>
+    <>
+      {impersonation && <ImpersonationBanner email={impersonation.targetEmail} />}
+      <AppShell
+        activeCompany={ctx.activeCompany}
+        companies={ctx.companies}
+        todayLabel={formatLongTodayCz()}
+        user={{
+          name: sessionUser.name,
+          email: sessionUser.email,
+          image: sessionUser.image,
+          isAdmin: !impersonation && isOperatorAdmin(sessionUser.email),
+        }}
+      >
+        {children}
+      </AppShell>
+    </>
   );
 }

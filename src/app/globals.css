@@ -1434,3 +1434,124 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* Superadmin (/admin) */
+.admin-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: var(--rule);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 40px;
+}
+.admin-kpi {
+  padding: 20px 24px 22px 0;
+  border-bottom: 1px solid var(--line);
+}
+.admin-kpi:not(:nth-child(3n + 1)) {
+  padding-left: 24px;
+  border-left: 1px solid var(--line);
+}
+.admin-kpi__label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.admin-kpi__value {
+  font-family: var(--font-display);
+  font-stretch: 86%;
+  font-weight: 700;
+  font-size: clamp(26px, 2.6vw, 38px);
+  letter-spacing: -0.03em;
+  margin: 6px 0 4px;
+}
+.admin-kpi__meta {
+  font-size: 13px;
+  color: var(--muted);
+}
+.admin-section {
+  margin-bottom: 48px;
+}
+.admin-section > .h3 {
+  margin-bottom: 12px;
+}
+.admin-note {
+  font-size: 13.5px;
+  color: var(--text-2);
+  max-width: 80ch;
+  margin-bottom: 16px;
+}
+.admin-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 48px;
+}
+.admin-dl {
+  margin: 0;
+  border-top: var(--rule);
+}
+.admin-dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.admin-dl dt {
+  color: var(--muted);
+}
+.admin-dl dd {
+  margin: 0;
+  text-align: right;
+  word-break: break-all;
+}
+.admin-audit {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: var(--rule);
+  font-size: 14px;
+}
+.admin-audit li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+@media (max-width: 980px) {
+  .admin-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+  .admin-kpi:nth-child(n) {
+    padding-left: 24px;
+    border-left: 1px solid var(--line);
+  }
+  .admin-kpi:nth-child(2n + 1) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .admin-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Pruh impersonace */
+.impersonation-banner {
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 14px;
+}
+.impersonation-banner__in {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  flex-wrap: wrap;
+}
+.impersonation-banner button {
+  background: #ffffff;
+  color: var(--danger);
+  border: 0;
+  border-radius: var(--r-2);
+  padding: 6px 12px;
+  font-weight: 700;
+  cursor: pointer;
+}

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isImpersonating } from "@/lib/superadmin";
 import { z } from "zod";
 import { hasAccess } from "@/lib/access-db";
 import { hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
@@ -11,6 +12,9 @@ import { setOAuthCompanySelection } from "@/lib/oauth/company-selection";
 const Body = z.object({ companyId: z.string().min(1) });
 
 export async function POST(req: Request) {
+  if (await isImpersonating(req.headers)) {
+    return NextResponse.json({ error: "Během impersonace tuto akci nelze provést za uživatele." }, { status: 403 });
+  }
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   if (!(await hasAccess(session.user.email)) || !(await hasAcceptedCurrentLegalDocuments(session.user.id))) {
