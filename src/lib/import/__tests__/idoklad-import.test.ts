@@ -646,7 +646,7 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
     });
   });
 
-  it("parsuje ISDOC 6.0.2 XML vygenerovaný v Manymy (round-trip)", () => {
+  it("parsuje ISDOC 6.0.2 XML vygenerovaný v Manymi (round-trip)", () => {
     const isdoc = buildIsdocXml({
       id: "inv-1",
       number: "20260001",

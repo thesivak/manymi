@@ -33,16 +33,16 @@ const CLERK_PROFILE_TTL_MS = 5 * 60 * 1000; // 5 min in-memory cache per warm in
 const INVITE_CHECK_TTL_MS = 60 * 1000; // 1 min throttle for pending-invite scan
 
 const globalAuthCache = globalThis as unknown as {
-  __manymyClerkProfiles?: Map<string, CachedClerkProfile>;
-  __manymyInviteChecks?: Map<string, number>;
-  __manymyAvatarSynced?: Set<string>;
+  __manymiClerkProfiles?: Map<string, CachedClerkProfile>;
+  __manymiInviteChecks?: Map<string, number>;
+  __manymiAvatarSynced?: Set<string>;
 };
 
 function getAvatarSyncSet(): Set<string> {
-  if (!globalAuthCache.__manymyAvatarSynced) {
-    globalAuthCache.__manymyAvatarSynced = new Set();
+  if (!globalAuthCache.__manymiAvatarSynced) {
+    globalAuthCache.__manymiAvatarSynced = new Set();
   }
-  return globalAuthCache.__manymyAvatarSynced;
+  return globalAuthCache.__manymiAvatarSynced;
 }
 
 async function syncGoogleAvatarToClerk(userId: string): Promise<void> {
@@ -92,17 +92,17 @@ async function syncGoogleAvatarToClerk(userId: string): Promise<void> {
 }
 
 function getProfileCache(): Map<string, CachedClerkProfile> {
-  if (!globalAuthCache.__manymyClerkProfiles) {
-    globalAuthCache.__manymyClerkProfiles = new Map();
+  if (!globalAuthCache.__manymiClerkProfiles) {
+    globalAuthCache.__manymiClerkProfiles = new Map();
   }
-  return globalAuthCache.__manymyClerkProfiles;
+  return globalAuthCache.__manymiClerkProfiles;
 }
 
 function getInviteCheckCache(): Map<string, number> {
-  if (!globalAuthCache.__manymyInviteChecks) {
-    globalAuthCache.__manymyInviteChecks = new Map();
+  if (!globalAuthCache.__manymiInviteChecks) {
+    globalAuthCache.__manymiInviteChecks = new Map();
   }
-  return globalAuthCache.__manymyInviteChecks;
+  return globalAuthCache.__manymiInviteChecks;
 }
 
 async function resolveClerkProfile(userId: string): Promise<{ email: string; name: string }> {

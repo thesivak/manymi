@@ -3,7 +3,7 @@ import { z } from "zod";
 
 /**
  * Canonical intermediate format for importing an entire company (account)
- * and its history into Manymy — populated by either:
+ * and its history into Manymi — populated by either:
  *   - iDoklad API v3 (`idoklad-api.ts`)
  *   - File exports: Pohoda XML/ZIP, iDoklad XLSX/CSV, ISDOC XML, or JSON (`idoklad-files.ts`)
  */
@@ -339,7 +339,7 @@ export const importCashVoucherSchema = z.object({
 
 export type ImportCashVoucher = z.infer<typeof importCashVoucherSchema>;
 
-export const manymyImportBundleSchema = z.object({
+export const manymiImportBundleSchema = z.object({
   version: z.literal(1).default(1),
   source: z.enum(["idoklad_api_v3", "idoklad_files", "manymi_json"]).default("idoklad_files"),
   exportedAt: z.string(),
@@ -358,7 +358,7 @@ export const manymyImportBundleSchema = z.object({
   warnings: z.array(z.string()).default([]),
 });
 
-export type ManymyImportBundle = z.infer<typeof manymyImportBundleSchema>;
+export type ManymiImportBundle = z.infer<typeof manymiImportBundleSchema>;
 
 export interface ImportBundleSummary {
   source: ImportSourceKind;
@@ -523,7 +523,7 @@ export function mapPaymentMethod(raw: unknown): string {
   return "bank_transfer";
 }
 
-export function summarizeImportBundle(bundle: ManymyImportBundle): ImportBundleSummary {
+export function summarizeImportBundle(bundle: ManymiImportBundle): ImportBundleSummary {
   let issuedInvoices = 0;
   let proformaInvoices = 0;
   let taxDocuments = 0;

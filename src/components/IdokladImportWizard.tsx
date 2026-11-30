@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/table";
 import { formatCzk, formatDateCz } from "@/lib/domain/money";
 import { formatRecurringIntervalCz } from "@/lib/domain/recurring";
-import type { ImportBundleSummary, ManymyImportBundle } from "@/lib/import/bundle";
+import type { ImportBundleSummary, ManymiImportBundle } from "@/lib/import/bundle";
 import type { ImportExecutionReport } from "@/lib/import/runner";
 
 interface IdokladImportWizardProps {
@@ -76,7 +76,7 @@ export function IdokladImportWizard({
 
   // Preview state
   const [previewSummary, setPreviewSummary] = useState<ImportBundleSummary | null>(null);
-  const [previewBundle, setPreviewBundle] = useState<ManymyImportBundle | null>(null);
+  const [previewBundle, setPreviewBundle] = useState<ManymiImportBundle | null>(null);
   const [targetMode, setTargetMode] = useState<"new_company" | "existing_company">("new_company");
   const [companyNameOverride, setCompanyNameOverride] = useState("");
 
@@ -145,7 +145,7 @@ export function IdokladImportWizard({
     }
   }
 
-  function applyPreviewResponse(summary: ImportBundleSummary, bundle: ManymyImportBundle) {
+  function applyPreviewResponse(summary: ImportBundleSummary, bundle: ManymiImportBundle) {
     setPreviewSummary(summary);
     setPreviewBundle(bundle);
     setCompanyNameOverride(summary.company.name);
@@ -242,7 +242,7 @@ export function IdokladImportWizard({
       });
       const json = await res.json();
       if (!res.ok) {
-        setError(json.error ?? "Import do Manymy selhal.");
+        setError(json.error ?? "Import do Manymi selhal.");
         return;
       }
       setReport(json.report as ImportExecutionReport);
@@ -379,7 +379,7 @@ export function IdokladImportWizard({
                   seznamu klikněte na ikonu <strong>Export → XLSX / CSV</strong>.
                 </li>
                 <li>
-                  Nahrajte <strong>všechny soubory najednou</strong> níže — Manymy je sloučí,
+                  Nahrajte <strong>všechny soubory najednou</strong> níže — Manymi je sloučí,
                   propojí a navíc automaticky rozpozná opakující se faktury z historie.
                 </li>
               </ol>
@@ -629,7 +629,7 @@ export function IdokladImportWizard({
               </div>
               {targetMode === "new_company" && (
                 <div className="space-y-1.5">
-                  <Label htmlFor="imp-comp-name">Název nové firmy v Manymy</Label>
+                  <Label htmlFor="imp-comp-name">Název nové firmy v Manymi</Label>
                   <Input
                     id="imp-comp-name"
                     value={companyNameOverride}
@@ -763,7 +763,7 @@ export function IdokladImportWizard({
                   </>
                 ) : (
                   <>
-                    Spustit import do Manymy
+                    Spustit import do Manymi
                     <ArrowRight className="size-4" />
                   </>
                 )}

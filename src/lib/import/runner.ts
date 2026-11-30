@@ -23,7 +23,7 @@ import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/dom
 import {
   deterministicImportUuid,
   type ImportCompany,
-  type ManymyImportBundle,
+  type ManymiImportBundle,
 } from "./bundle";
 
 export interface ImportExecutionOptions {
@@ -72,7 +72,7 @@ export interface ImportExecutionReport {
 }
 
 export async function executeImportBundle(params: {
-  bundle: ManymyImportBundle;
+  bundle: ManymiImportBundle;
   clerkUserId: string;
   userEmail: string;
   options: ImportExecutionOptions;
@@ -203,7 +203,7 @@ export async function executeImportBundle(params: {
     warnings,
   };
 
-  // ID lookup tables (externalId -> Manymy UUID)
+  // ID lookup tables (externalId -> Manymi UUID)
   const bankIdMap = new Map<string, string>();
   const seqIdMap = new Map<string, string>();
   const contactIdMap = new Map<string, string>();

@@ -3,7 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import { czechAccountToIban, extractVariableSymbol, todayIso } from "@/lib/domain/czech";
 import { advanceRecurringDate } from "@/lib/domain/recurring";
 import {
-  manymyImportBundleSchema,
+  manymiImportBundleSchema,
   mapPaymentMethod,
   normalizeCurrency,
   normalizeDateIso,
@@ -20,7 +20,7 @@ import {
   type ImportPurchase,
   type ImportRecurringInvoice,
   type ImportSequence,
-  type ManymyImportBundle,
+  type ManymiImportBundle,
 } from "./bundle";
 import { detectRecurringFromInvoices, enrichRecurringFromHistory } from "./recurring-detector";
 
@@ -1306,29 +1306,29 @@ function deduplicateContacts(list: ImportContact[]): ImportContact[] {
 
 /**
  * Parses one or more exported files (Pohoda .zip/.xml, ISDOC .isdoc/.xml,
- * iDoklad .xlsx/.csv, or Manymy .json) into a unified `ManymyImportBundle`,
+ * iDoklad .xlsx/.csv, or Manymi .json) into a unified `ManymiImportBundle`,
  * including automatic recurring-invoice detection from historical invoices.
  */
 export function buildBundleFromFiles(
   files: UploadedImportFile[],
   companyOverride?: FileImportCompanyOverride,
   referenceToday = todayIso(),
-): ManymyImportBundle {
+): ManymiImportBundle {
   if (files.length === 0) {
     throw new Error("Nahrajte alespoň jeden soubor (.zip, .xml, .isdoc, .xlsx, .csv nebo .json).");
   }
 
-  // Fast path: single Manymy JSON bundle upload
+  // Fast path: single Manymi JSON bundle upload
   if (files.length === 1 && files[0].name.toLowerCase().endsWith(".json")) {
     const rawJson = JSON.parse(decodeTextSmart(files[0].bytes)) as unknown;
-    const parsed = manymyImportBundleSchema.safeParse(rawJson);
+    const parsed = manymiImportBundleSchema.safeParse(rawJson);
     if (parsed.success) {
       return {
         ...parsed.data,
         source: "manymi_json",
       };
     }
-    throw new Error("JSON soubor neodpovídá schématu Manymy import balíčku.");
+    throw new Error("JSON soubor neodpovídá schématu Manymi import balíčku.");
   }
 
   const acc: MutableImportAcc = {
@@ -1433,7 +1433,7 @@ export function buildBundleFromFiles(
 
     if (lower.endsWith(".json")) {
       try {
-        const parsed = manymyImportBundleSchema.safeParse(JSON.parse(decodeTextSmart(bytes)));
+        const parsed = manymiImportBundleSchema.safeParse(JSON.parse(decodeTextSmart(bytes)));
         if (parsed.success) {
           acc.contacts.push(...parsed.data.contacts);
           acc.catalogItems.push(...parsed.data.catalogItems);

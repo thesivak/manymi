@@ -3,8 +3,8 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as {
-  __manymySql?: Sql;
-  __manymySchemaInit?: Promise<void>;
+  __manymiSql?: Sql;
+  __manymiSchemaInit?: Promise<void>;
 };
 
 function getDatabaseUrl(): string {
@@ -23,10 +23,10 @@ function getDatabaseUrl(): string {
 }
 
 function getSqlClient(): Sql {
-  if (!globalForDb.__manymySql) {
+  if (!globalForDb.__manymiSql) {
     const url = getDatabaseUrl();
     const isLocal = url.includes("localhost") || url.includes("127.0.0.1");
-    globalForDb.__manymySql = postgres(url, {
+    globalForDb.__manymiSql = postgres(url, {
       prepare: false,
       ssl: isLocal ? false : "require",
       onnotice: () => {},
@@ -36,7 +36,7 @@ function getSqlClient(): Sql {
       connect_timeout: 15,
     });
   }
-  return globalForDb.__manymySql;
+  return globalForDb.__manymiSql;
 }
 
 export function getDb() {
@@ -496,13 +496,13 @@ const BOOTSTRAP_STATEMENTS = [
 const SCHEMA_VERSION = 4;
 
 export function ensureDatabaseReady(): Promise<void> {
-  if (!globalForDb.__manymySchemaInit) {
-    globalForDb.__manymySchemaInit = (async () => {
+  if (!globalForDb.__manymiSchemaInit) {
+    globalForDb.__manymiSchemaInit = (async () => {
       const sql = getSqlClient();
       // Fast path: check if schema is already at SCHEMA_VERSION without acquiring DDL locks
       try {
         const rows = await sql.unsafe(
-          `SELECT version FROM manymy_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
+          `SELECT version FROM manymi_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
         );
         if (rows.length > 0) return;
       } catch {
@@ -512,13 +512,13 @@ export function ensureDatabaseReady(): Promise<void> {
       await sql.begin(async (tx) => {
         await tx.unsafe("SELECT pg_advisory_xact_lock(88421019)");
         await tx.unsafe(
-          `CREATE TABLE IF NOT EXISTS manymy_schema_meta (
+          `CREATE TABLE IF NOT EXISTS manymi_schema_meta (
             version INTEGER PRIMARY KEY NOT NULL,
             applied_at TEXT NOT NULL
           )`,
         );
         const existing = await tx.unsafe(
-          `SELECT version FROM manymy_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
+          `SELECT version FROM manymi_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
         );
         if (existing.length > 0) return;
 
@@ -526,14 +526,14 @@ export function ensureDatabaseReady(): Promise<void> {
           await tx.unsafe(stmt);
         }
         await tx.unsafe(
-          `INSERT INTO manymy_schema_meta (version, applied_at) VALUES (${SCHEMA_VERSION}, $1) ON CONFLICT (version) DO NOTHING`,
+          `INSERT INTO manymi_schema_meta (version, applied_at) VALUES (${SCHEMA_VERSION}, $1) ON CONFLICT (version) DO NOTHING`,
           [new Date().toISOString()],
         );
       });
     })().catch((err) => {
-      globalForDb.__manymySchemaInit = undefined;
+      globalForDb.__manymiSchemaInit = undefined;
       throw err;
     });
   }
-  return globalForDb.__manymySchemaInit;
+  return globalForDb.__manymiSchemaInit;
 }
