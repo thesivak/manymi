@@ -849,7 +849,8 @@ async function executeMcpTool(
           );
         }
 
-        const remainingMinor = Math.max(0, inv.totalMinor - inv.paidMinor);
+        // Zůstatek ze sdílené kontroly (správně i pro dobropisy se zápornými částkami).
+        const remainingMinor = eligibility.ok ? eligibility.remainingMinor : 0;
         if (remainingMinor <= 0) {
           throw new Error(`Faktura ${inv.number} je již plně uhrazena.`);
         }

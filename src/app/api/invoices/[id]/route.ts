@@ -248,7 +248,9 @@ export async function PATCH(
   await db.transaction(async (tx) => {
     // Kontroly nad uzamčeným řádkem (souběžná úhrada nebo storno mezi načtením a uložením).
     const locked = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
-    if (!locked || locked.status !== existing.status) {
+    // Optimistické zamykání: položky i součty se počítaly z načteného stavu; pokud se doklad
+    // mezitím změnil (jiná úprava, úhrada, storno), neukládáme výsledek ze zastaralých dat.
+    if (!locked || locked.status !== existing.status || locked.updatedAt !== existing.updatedAt) {
       throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
     }
     // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).

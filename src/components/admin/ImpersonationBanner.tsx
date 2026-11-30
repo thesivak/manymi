@@ -8,7 +8,12 @@ export function ImpersonationBanner({ email }: { email: string | null }) {
 
   async function stop() {
     setPending(true);
-    await fetch("/api/admin/impersonate/stop", { method: "POST" });
+    const res = await fetch("/api/admin/impersonate/stop", { method: "POST" }).catch(() => null);
+    if (!res?.ok) {
+      window.alert("Impersonaci se nepodařilo ukončit. Odhlaste se a přihlaste znovu.");
+      setPending(false);
+      return;
+    }
     window.location.href = "/admin";
   }
 

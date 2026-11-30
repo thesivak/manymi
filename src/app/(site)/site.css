@@ -10,6 +10,23 @@ html:has(.lp),
 body:has(.lp) {
   background: var(--surface);
 }
+/* Plynulé posouvání na kotvy z menu; kotva končí pod lepicí hlavičkou, ne pod ní. */
+html:has(.lp) {
+  scroll-behavior: smooth;
+}
+.lp [id] {
+  scroll-margin-top: 96px;
+}
+@media (max-width: 760px) {
+  .lp [id] {
+    scroll-margin-top: 124px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:has(.lp) {
+    scroll-behavior: auto;
+  }
+}
 
 /* Top bar */
 .lp-top {
@@ -103,8 +120,14 @@ body:has(.lp) {
   padding-top: 88px;
   padding-bottom: 96px;
 }
+.lp-hero h1 {
+  text-wrap: balance;
+}
+/* Druhá věta vždy na vlastním řádku (žádné osamocené „Od“ za první větou). */
 .lp-hero__second {
+  display: block;
   color: var(--muted);
+  text-wrap: balance;
 }
 .lp-hero__lead {
   margin-top: 28px;

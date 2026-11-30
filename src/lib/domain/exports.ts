@@ -5,7 +5,7 @@
  * - CSV export (Excel-friendly UTF-8 s BOM)
  */
 
-import { calculateInvoiceTotals, type VatMode } from "./money";
+import { calculateInvoiceTotals, toCzkMinor, type VatMode } from "./money";
 
 function escXml(val: string | number | null | undefined): string {
   return String(val ?? "")
@@ -90,6 +90,20 @@ export interface ExportableInvoice {
  * sazbách, u cen s DPH shora), aby rozpis v exportu seděl se součty na faktuře.
  */
 function storedVatBreakdown(inv: ExportableInvoice) {
+  // Bez slevy na hlavičce jsou uložené řádky přesně to, co doklad (i importovaný) uvádí.
+  if (!inv.discountPercent) {
+    const byRate = new Map<number, { rate: number; baseMinor: number; vatMinor: number; totalMinor: number }>();
+    for (const it of inv.items) {
+      const rate = inv.vatMode === "standard" ? it.vatRate : 0;
+      const row = byRate.get(rate) ?? { rate, baseMinor: 0, vatMinor: 0, totalMinor: 0 };
+      row.baseMinor += it.subtotalMinor;
+      row.vatMinor += it.vatMinor;
+      row.totalMinor += it.totalMinor;
+      byRate.set(rate, row);
+    }
+    return [...byRate.values()].sort((a, b) => b.rate - a.rate);
+  }
+  // Se slevou na hlavičce rozpis přepočítáme stejně jako hlavička (sleva se do řádků neukládá).
   return calculateInvoiceTotals({
     items: inv.items.map((it) => ({
       quantityMilli: it.quantityMilli,
@@ -258,7 +272,7 @@ function pohodaCurrencyTag(inv: ExportableInvoice): "homeCurrency" | "foreignCur
 function pohodaSummaryXml(inv: ExportableInvoice): string {
   const breakdown = storedVatBreakdown(inv);
   const rate = isForeignCurrency(inv) && inv.exchangeRateMilli && inv.exchangeRateMilli > 0 ? inv.exchangeRateMilli / 1000 : 1;
-  const czk = (minor: number) => ((Math.round(minor * rate) / 100)).toFixed(2);
+  const czk = (minor: number) => (toCzkMinor(minor, inv.currency, inv.exchangeRateMilli) / 100).toFixed(2);
   const sumFor = (r: number) => breakdown.find((b) => b.rate === r) ?? { baseMinor: 0, vatMinor: 0, totalMinor: 0 };
   const high = sumFor(21);
   const low = sumFor(12);

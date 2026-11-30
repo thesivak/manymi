@@ -94,7 +94,9 @@ export default async function OAuthConsentPage({
 function redirectLabel(uri: string): string | null {
   try {
     const url = new URL(uri);
-    const full = `${url.protocol}//${url.host}${url.pathname}`.slice(0, 200);
+    // Celý cíl včetně dotazu (zkrácený jen kvůli délce), aby nic nezůstalo skryté.
+    const raw = `${url.protocol}//${url.host}${url.pathname}${url.search}${url.hash}`;
+    const full = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]") {
       return `aplikace na tomto počítači (${full})`;
     }

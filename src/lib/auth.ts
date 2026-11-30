@@ -25,6 +25,8 @@ export interface AuthContext {
   activeCompany: Company;
   companies: Company[];
   role: string;
+  /** Impersonace superadmina: nic se nezapisuje (pozvánky, výchozí firma, preference, export). */
+  impersonating: boolean;
 }
 
 const INVITE_CHECK_TTL_MS = 60 * 1000; // 1 min throttle for pending-invite scan
@@ -45,6 +47,8 @@ export interface SessionUser {
   email: string;
   name: string;
   image: string | null;
+  /** Session vznikla impersonací superadmina (jen pro čtení, bez vedlejších zápisů). */
+  impersonating: boolean;
 }
 
 /** Ověřená session z EU databáze (Better Auth), deduplikovaná v rámci požadavku. */
@@ -56,7 +60,8 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;
   const email = session.user.email ?? "";
   const name = session.user.name?.trim() || email.split("@")[0] || "Uživatel";
-  return { id: session.user.id, email, name, image: session.user.image ?? null };
+  const impersonating = Boolean((session.session as { impersonatedBy?: string | null }).impersonatedBy);
+  return { id: session.user.id, email, name, image: session.user.image ?? null, impersonating };
 });
 
 export async function hasAcceptedCurrentLegalDocuments(userId: string): Promise<boolean> {
@@ -155,7 +160,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   const sessionUser = await getSessionUser();
   if (!sessionUser) return null;
 
-  const { id: userId, email: userEmail, name: userName } = sessionUser;
+  const { id: userId, email: userEmail, name: userName, impersonating } = sessionUser;
   if (!(await hasAccess(userEmail))) {
     return null;
   }
@@ -167,7 +172,9 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   // Throttle pending-invitation scan to at most once per 60s per warm user
   const inviteCache = getInviteCheckCache();
   const lastInviteCheck = inviteCache.get(userId) ?? 0;
-  const shouldCheckInvites = Boolean(userEmail) && Date.now() - lastInviteCheck > INVITE_CHECK_TTL_MS;
+  // Během impersonace se pozvánky za uživatele nepřijímají.
+  const shouldCheckInvites =
+    !impersonating && Boolean(userEmail) && Date.now() - lastInviteCheck > INVITE_CHECK_TTL_MS;
 
   if (shouldCheckInvites) {
     inviteCache.set(userId, Date.now());
@@ -243,6 +250,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   let roleByCompany = new Map(memberships.map((m) => [m.company.id, m.role]));
 
   if (userCompanies.length === 0) {
+    if (impersonating) return null;
     const created = await provisionDefaultCompanyForUser(userId, userName, userEmail);
     userCompanies = [created];
     roleByCompany = new Map([[created.id, "owner"]]);
@@ -252,7 +260,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   const activeCompany =
     userCompanies.find((c) => c.id === pref?.activeCompanyId) ?? userCompanies[0];
 
-  if (!pref || pref.activeCompanyId !== activeCompany.id) {
+  if (!impersonating && (!pref || pref.activeCompanyId !== activeCompany.id)) {
     const now = new Date().toISOString();
     await db
       .insert(userPreferences)
@@ -274,6 +282,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
     activeCompany,
     companies: userCompanies,
     role: roleByCompany.get(activeCompany.id) ?? "accountant",
+    impersonating,
   };
 }
 

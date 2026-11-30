@@ -119,20 +119,23 @@ function colLettersToIndex(col: string): number {
 }
 
 /** Limity rozbalování (ochrana proti ZIP bombě): celková velikost a počet souborů. */
-const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
+const MAX_UNZIPPED_BYTES = 100 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
 
-const MAX_XLSX_COLUMNS = 16384;
-const MAX_XLSX_ROWS = 200000;
+// Exporty iDokladu mají desítky sloupců; nižší stropy brání nafouknutí řídkých řádků v paměti.
+const MAX_XLSX_COLUMNS = 512;
+const MAX_XLSX_ROWS = 100000;
+const MAX_XLSX_CELLS = 2_000_000;
 
 /** Rozpočet rozbalení sdílený celým importem (i vnořenými ZIPy a XLSX). */
 export interface UnzipBudget {
   bytes: number;
   entries: number;
+  cells: number;
 }
 
 export function newUnzipBudget(): UnzipBudget {
-  return { bytes: 0, entries: 0 };
+  return { bytes: 0, entries: 0, cells: 0 };
 }
 
 export function safeUnzip(bytes: Uint8Array, budget: UnzipBudget = newUnzipBudget()): Record<string, Uint8Array> {
@@ -232,6 +235,8 @@ export function parseXlsxSheets(
           value = str(c.v);
         }
 
+        budget.cells += colIdx + 1 - Math.min(outRow.length, colIdx + 1);
+        if (budget.cells > MAX_XLSX_CELLS) throw new Error("Tabulka je pro import příliš velká.");
         while (outRow.length < colIdx) outRow.push("");
         outRow[colIdx] = value;
       }
