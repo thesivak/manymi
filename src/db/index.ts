@@ -15,14 +15,10 @@ function getDatabaseUrl(): string {
       "DATABASE_URL není nastaveno na PostgreSQL (Supabase). Nastavte DATABASE_URL v .env.local.",
     );
   }
-  // Session Pooler (5432), ne Transaction Pooler (6543): Supavisor v transakčním režimu
-  // nechává souběžné dotazy postgres.js viset uprostřed protokolu (backend „active /
-  // ClientRead“ navždy) a s poolem max 2 tak zablokuje celou instanci (30. 11. 2026:
-  // /admin a další stránky padaly na 300s timeout). Session pooler zvládá stejnou zátěž bez
-  // problému; limit klientů v session režimu je při max 2 na instanci a idle_timeout 10 s
-  // pro betu dostatečný a při přetížení vrací rychlou chybu místo zaseknutí.
-  if (url.includes("pooler.supabase.com:6543/")) {
-    return url.replace("pooler.supabase.com:6543/", "pooler.supabase.com:5432/");
+  // Transaction Pooler (6543): session pooler má na serverless strop 15 klientů
+  // (EMAXCONNSESSION) a zmražené instance drží spojení otevřená.
+  if (url.includes("pooler.supabase.com:5432/")) {
+    return url.replace("pooler.supabase.com:5432/", "pooler.supabase.com:6543/");
   }
   return url;
 }
@@ -36,6 +32,13 @@ function getSqlClient(): Sql {
       ssl: isLocal ? false : "require",
       onnotice: () => {},
       max: process.env.VERCEL ? 2 : 5,
+      // Bez pipeliningu: Supavisor v transakčním režimu nezvládá víc dotazů rozeslaných
+      // naráz po jednom spojení — backend zůstane „active / ClientRead“ navždy a s poolem
+      // max 2 zablokuje celou instanci (30. 11. 2026). 0 = vždy jen jeden dotaz na spojení
+      // (1 by v postgres.js pořád dovolila aktivní + jeden ve frontě). Ověřeno proti
+      // produkci: 10 × 40 souběžných dotazů OK, s pipeliningem zaseknutí v 1. kole.
+      // (`max_pipeline` postgres.js podporuje, jen chybí v jeho typech.)
+      ...({ max_pipeline: 0 } as unknown as Record<string, never>),
       idle_timeout: 10,
       max_lifetime: 300,
       connect_timeout: 15,

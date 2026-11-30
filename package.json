@@ -58,6 +58,9 @@
   "pnpm": {
     "overrides": {
       "postcss": "^8.5.33"
+    },
+    "patchedDependencies": {
+      "postgres@3.4.9": "patches/postgres@3.4.9.patch"
     }
   }
 }
