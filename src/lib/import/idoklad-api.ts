@@ -100,18 +100,35 @@ function tokenizeBracedIdokladMask(fmt: string): IdokladMaskToken[] {
 }
 
 /**
- * Finds the counter of a legacy mask: the trailing C/N run, or, when the mask ends with a suffix
- * ("RRRR-CCC-A"), the first C/N run after the last year (R) run.
+ * Finds the counter of a legacy mask. Candidates are the C/N runs after the last year (R) run.
+ * A run is "standalone" when it is delimited by non-letters, the mask boundaries, or directly
+ * follows the year (optionally via an "MM" month), so letters inside words such as "CN" or "FN"
+ * are not mistaken for the counter ("RRRR-CCC-CN" → counter "CCC", suffix "-CN"). The longest
+ * standalone run wins; without one, the longest run after the year is used.
  */
 function findLegacyCounter(fmt: string): { index: number; length: number } | null {
-  const trailing = fmt.match(/(C+|N+)$/i);
-  if (trailing) return { index: fmt.length - trailing[0].length, length: trailing[0].length };
   const yearRuns = [...fmt.matchAll(/R{2,}/gi)];
   const lastYear = yearRuns[yearRuns.length - 1];
-  if (!lastYear || lastYear.index == null) return null;
-  const from = lastYear.index + lastYear[0].length;
-  const run = fmt.slice(from).match(/C+|N+/i);
-  return run && run.index != null ? { index: from + run.index, length: run[0].length } : null;
+  const yearEnd = lastYear?.index != null ? lastYear.index + lastYear[0].length : 0;
+
+  const candidatesFrom = (from: number) =>
+    [...fmt.slice(from).matchAll(/C+|N+/gi)].map((m) => ({
+      index: from + (m.index ?? 0),
+      length: m[0].length,
+    }));
+  let candidates = candidatesFrom(yearEnd);
+  if (!candidates.length && yearEnd > 0) candidates = candidatesFrom(0);
+  if (!candidates.length) return null;
+
+  const isLetter = (ch: string | undefined) => ch != null && /\p{L}/u.test(ch);
+  const standalone = candidates.filter(({ index, length }) => {
+    const leftOk =
+      !isLetter(fmt[index - 1]) ||
+      (yearEnd > 0 && /^[^\p{L}]*(?:M{2}[^\p{L}]*)?$/iu.test(fmt.slice(yearEnd, index)));
+    return leftOk && !isLetter(fmt[index + length]);
+  });
+  const pool = standalone.length ? standalone : candidates;
+  return pool.reduce((best, c) => (c.length > best.length ? c : best));
 }
 
 /**

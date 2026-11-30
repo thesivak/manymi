@@ -118,6 +118,7 @@ describe("iDoklad import — API v3 mapper", () => {
       ["CNRRRRCCCC", "quote", 1, "CN20260001", "CN", "", 4],
       ["RNRRRRCCCC", "invoice", 1, "RN20260001", "RN", "", 4],
       ["MRRRRRCCCC", "invoice", 1, "MR20260001", "MR", "", 4],
+      ["RRRR-CN-CCCC", "invoice", 29, "2026-CN-0029", "", "-CN-", 4],
     ];
     it.each(exact)("%s → %s", (mask, docType, n, number, prefix, separator, padding) => {
       const parsed = parseIdokladNumberFormat(mask, docType);
@@ -142,12 +143,18 @@ describe("iDoklad import — API v3 mapper", () => {
       ["{RRRR}-{MM}-9{CCCC}", "invoice", 29, "2026-90029", /měsíc/],
       ["{RRRR}-{MM}-{CCCC}", "invoice", 7, "2026-0007", /měsíc/],
       ["FV-RRRR-MM-CCCC", "invoice", 7, "FV-2026-0007", /měsíc/],
+      ["RRRRMMCCCC", "invoice", 7, "20260007", /měsíc/],
       ["{CCCC}/{RRRR}", "invoice", 1, "20260001", /před rokem/],
       ["{RRRR}{CCCC}/FV", "invoice", 1, "20260001", /za pořadovým číslem/],
       ["{FV}{RRRR}{CCCC}", "invoice", 1, "FV20260001", /neznámý token/],
       // Legacy mask with a suffix after the counter keeps the counter width and separator.
       ["RRRR-CCC-A", "invoice", 29, "2026-029", /za pořadovým číslem/],
       ["FV-RRRR-CCCC/X", "invoice", 29, "FV-2026-0029", /za pořadovým číslem/],
+      // A suffix whose letters look like tokens (CN, FN) does not override the real counter.
+      ["RRRR-CCC-CN", "invoice", 29, "2026-029", /za pořadovým číslem/],
+      ["RRRR-NNNN-FN", "invoice", 29, "2026-0029", /za pořadovým číslem/],
+      ["RRRR-CCCC-NC", "invoice", 29, "2026-0029", /za pořadovým číslem/],
+      ["FV-RRRR-CCCC-CN", "invoice", 29, "FV-2026-0029", /za pořadovým číslem/],
     ];
     it.each(inexact)("%s → %s s varováním", (mask, docType, n, number, reason) => {
       const parsed = parseIdokladNumberFormat(mask, docType);
