@@ -5,13 +5,13 @@ import "./globals.css";
 import { SITE_URL } from "@/lib/site-urls";
 
 const description =
-  "Minimalistická česká online fakturace. Vydané faktury, ARES, SPAYD QR platby a čistý A4 PDF export.";
+  "Česká online fakturace od základu stavěná pro AI. Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném.";
 
 // Icons (favicon.ico, icon.svg, apple-icon.png, opengraph-image.png) and manifest.ts
 // live next to this file and are picked up by Next.js file conventions.
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: "Manymi — fakturace",
+  title: "Manymi",
   description,
   applicationName: "Manymi",
   appleWebApp: { title: "Manymi", capable: true, statusBarStyle: "default" },
@@ -19,10 +19,10 @@ export const metadata: Metadata = {
     type: "website",
     siteName: "Manymi",
     locale: "cs_CZ",
-    title: "Manymi — fakturace",
+    title: "Manymi",
     description,
   },
-  twitter: { card: "summary_large_image", title: "Manymi — fakturace", description },
+  twitter: { card: "summary_large_image", title: "Manymi", description },
 };
 
 export const viewport: Viewport = {
