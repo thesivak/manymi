@@ -367,7 +367,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
             <h1 className="display h-page num">
               {DOC_TYPE_LABELS[invoice.docType].short} {invoice.number}
             </h1>
-            <StatusBadge status={invoice.derived.derived} />
+            <StatusBadge status={invoice.derived.derived} label={invoice.derived.label} />
           </div>
         </div>
 
@@ -413,7 +413,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           <Mail className="size-3.5" />
           Odeslat e-mailem
         </Button>
-        {invoice.derived.remainingMinor > 0 && invoice.docType !== "quote" && (
+        {invoice.derived.remainingMinor > 0 && invoice.docType !== "quote" && invoice.totalMinor > 0 && (
           <Button
             type="button"
             variant="outline"
@@ -551,7 +551,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
 
               <div className="mb-5">
                 <div className="mb-2 flex justify-between">
-                  <span className="text-xs text-muted-foreground">Uhrazeno / Celkem</span>
+                  <span className="text-xs text-muted-foreground">{invoice.totalMinor < 0 ? "Vráceno / Celkem" : "Uhrazeno / Celkem"}</span>
                   <span className="num font-bold text-sm">
                     {formatCzk(invoice.paidMinor, { currency: invoice.currency })} /{" "}
                     {formatCzk(invoice.totalMinor, { currency: invoice.currency })}
@@ -567,7 +567,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                 >
                   Splatnost {formatDateCz(invoice.dueDate)} · {invoice.derived.dueSubtext}
                   {invoice.derived.remainingMinor > 0
-                    ? ` · zbývá uhradit ${formatCzk(invoice.derived.remainingMinor, { currency: invoice.currency })}`
+                    ? ` · ${invoice.totalMinor < 0 ? "zbývá vrátit" : "zbývá uhradit"} ${formatCzk(invoice.derived.remainingMinor, { currency: invoice.currency })}`
                     : ""}
                 </p>
               </div>
@@ -575,7 +575,9 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               {invoice.status === "issued" && invoice.derived.remainingMinor > 0 && (
                 <Card className="mb-6 border-foreground">
                   <CardHeader className="pb-3">
-                    <CardTitle className="text-sm">Zapsat úhradu (plnou či částečnou)</CardTitle>
+                    <CardTitle className="text-sm">
+                      {invoice.totalMinor < 0 ? "Zapsat vrácení peněz (plné či částečné)" : "Zapsat úhradu (plnou či částečnou)"}
+                    </CardTitle>
                   </CardHeader>
                   <CardContent>
                     <form onSubmit={recordPayment} className="space-y-3">

@@ -28,9 +28,30 @@ export interface InvoiceStatusInfo {
   isDangerSubtext: boolean;
 }
 
+/**
+ * Záporný doklad (dobropis) se nevybírá, ale vrací: stejné stavy, jen se slovy
+ * „vrácení“ místo „úhrady“, aby to nevypadalo jako pohledávka.
+ */
 export function deriveInvoiceStatus(
   inv: InvoiceStatusInput,
   referenceDateIso = todayIso(),
+): InvoiceStatusInfo {
+  const info = deriveInvoiceStatusBase(inv, referenceDateIso);
+  if (inv.totalMinor >= 0 || inv.status !== "issued") return info;
+  const label =
+    info.derived === "sent"
+      ? "Čeká na vrácení"
+      : info.derived === "partial"
+        ? "Částečně vráceno"
+        : info.derived === "paid"
+          ? "Vráceno"
+          : info.label;
+  return { ...info, label, dueSubtext: info.dueSubtext.replace(/^uhrazeno/, "vráceno") };
+}
+
+function deriveInvoiceStatusBase(
+  inv: InvoiceStatusInput,
+  referenceDateIso: string,
 ): InvoiceStatusInfo {
   const absTotal = Math.abs(inv.totalMinor);
   const absPaid = Math.abs(inv.paidMinor);

@@ -420,7 +420,7 @@ export default async function DashboardPage() {
                     {formatCzk(inv.totalMinor, { currency: inv.currency })}
                   </TableCell>
                   <TableCell>
-                    <StatusBadge status={inv.derived.derived} />
+                    <StatusBadge status={inv.derived.derived} label={inv.derived.label} />
                   </TableCell>
                 </TableRow>
               ))}

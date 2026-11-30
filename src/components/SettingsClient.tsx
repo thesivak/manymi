@@ -1010,7 +1010,9 @@ export function SettingsClient({
                                   showToast(json.error ?? "Firmu se nepodařilo smazat.");
                                 } else {
                                   showToast(`Firma „${c.name}“ byla smazána.`);
-                                  router.refresh();
+                                  // Plné načtení: seznam firem i přepínač v hlavičce se musí obnovit hned
+                                  // (router.refresh() je na produkci nechával zastaralé).
+                                  window.location.assign("/nastaveni?tab=companies");
                                 }
                               } finally {
                                 setSaving(false);

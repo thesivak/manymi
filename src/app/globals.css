@@ -420,15 +420,35 @@
   .brand {
     flex: 1;
   }
+  /* Hlavička aplikace: logo a akce nahoře, hlavní navigace jako druhý řádek. */
+  .appbar__in {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-top: 12px;
+  }
   .mainnav {
     order: 3;
     flex-basis: 100%;
     overflow-x: auto;
+    scrollbar-width: none;
     gap: 22px;
     margin-top: 8px;
   }
+  .mainnav::-webkit-scrollbar {
+    display: none;
+  }
   .mainnav a {
     padding: 12px 0 14px;
+  }
+}
+@media (max-width: 420px) {
+  /* Všech šest sekcí se vejde i na úzký telefon. */
+  .mainnav {
+    gap: 10px;
+    justify-content: space-between;
+  }
+  .mainnav a {
+    font-size: 14px;
   }
 }
 
@@ -1034,7 +1054,8 @@
 }
 @media (max-width: 1100px) {
   .editor-layout {
-    grid-template-columns: 1fr;
+    /* minmax(0, …): široký obsah (tabulky, náhled A4) nesmí roztáhnout stránku na mobilu. */
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .editor-section {

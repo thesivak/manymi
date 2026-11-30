@@ -93,7 +93,7 @@ export function AppShell({
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-border bg-card/95 backdrop-blur-xs no-print">
-        <div className="container flex min-h-16 items-center justify-between gap-6">
+        <div className="container appbar__in flex min-h-16 items-center justify-between gap-6">
           <Link
             href="/"
             className="inline-flex items-center gap-2.5 text-foreground no-underline shrink-0"
@@ -137,9 +137,9 @@ export function AppShell({
                 size="sm"
                 className="h-9 px-3.5"
               >
-                <Link href="/faktury/nova" prefetch={true}>
+                <Link href="/faktury/nova" prefetch={true} aria-label="Nová faktura">
                   <Plus className="size-3.5" />
-                  Nová faktura
+                  <span className="hidden sm:inline">Nová faktura</span>
                 </Link>
               </Button>
             )}
@@ -192,7 +192,7 @@ export function AppShell({
               Přidat firmu
             </Link>
           </div>
-          <span className="text-muted-foreground">{todayLabel}</span>
+          <span className="hidden text-muted-foreground sm:inline">{todayLabel}</span>
         </div>
       </div>
 

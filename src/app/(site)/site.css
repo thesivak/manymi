@@ -52,6 +52,29 @@ html:has(.lp) {
 .lp-top__nav a {
   color: var(--text-2);
   text-decoration: none;
+  white-space: nowrap;
+}
+/* Tablet / iPad (na šířku i na výšku): stejné uspořádání, menší mezery, nic se nezalamuje. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .lp-top__in {
+    gap: 24px;
+  }
+  .lp-top__nav {
+    gap: 20px;
+  }
+  .lp-top__actions {
+    gap: 16px;
+  }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  .lp-top__actions .link {
+    display: none;
+  }
+  .lp-top__nav .lp-top__nav-signin {
+    display: inline;
+    color: var(--ink);
+    font-weight: 600;
+  }
 }
 .lp-top__nav a:hover {
   color: var(--ink);

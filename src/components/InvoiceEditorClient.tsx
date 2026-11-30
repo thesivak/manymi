@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, Plus, Printer, Search, Trash2 } from "lucide-react";
@@ -182,6 +182,18 @@ export function InvoiceEditorClient({
   const [aresFlash, setAresFlash] = useState(false);
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState<"draft" | "issue" | null>(null);
+
+  // Rozepsaný doklad: před zavřením nebo obnovením stránky se zeptáme, ať se změny neztratí.
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const effectiveRound = paymentMethod === "cash" ? true : roundToWhole;
 
@@ -445,6 +457,7 @@ export function InvoiceEditorClient({
       }
 
       const targetId = mode === "create" ? json.id : invoiceId;
+      dirtyRef.current = false;
       router.push(`/faktury/${targetId}`);
       router.refresh();
     } catch {
@@ -461,7 +474,15 @@ export function InvoiceEditorClient({
   };
 
   return (
-    <div className="container">
+    <div
+      className="container"
+      onInput={() => {
+        dirtyRef.current = true;
+      }}
+      onChange={() => {
+        dirtyRef.current = true;
+      }}
+    >
       <div className="page-head no-print">
         <div>
           <p className="eyebrow">
@@ -543,7 +564,7 @@ export function InvoiceEditorClient({
                 <div className="flex gap-2.5">
                   <Input
                     id="cust-ico"
-                    className={`num ${aresStatus && !aresStatus.ok ? "border-destructive" : ""}`}
+                    className={`num min-w-0 ${aresStatus && !aresStatus.ok ? "border-destructive" : ""}`}
                     inputMode="numeric"
                     placeholder="např. 27082440"
                     value={customer.ico}
@@ -986,8 +1007,8 @@ export function InvoiceEditorClient({
                     <div
                       className={`grid gap-2 items-center ${
                         vatMode === "standard"
-                          ? "grid-cols-[72px_72px_1fr_82px_auto]"
-                          : "grid-cols-[80px_80px_1fr_auto]"
+                          ? "grid-cols-[60px_56px_minmax(0,1fr)_72px] sm:grid-cols-[72px_72px_1fr_82px_auto]"
+                          : "grid-cols-[64px_60px_minmax(0,1fr)] sm:grid-cols-[80px_80px_1fr_auto]"
                       }`}
                     >
                       <Input
@@ -1025,7 +1046,7 @@ export function InvoiceEditorClient({
                           <option value={0}>0 %</option>
                         </Select>
                       )}
-                      <span className="num whitespace-nowrap text-right font-bold text-sm min-w-[88px]">
+                      <span className="num col-span-full whitespace-nowrap text-right font-bold text-sm sm:col-span-1 sm:min-w-[88px]">
                         {formatCzk(calc.subtotalMinor, { currency })}
                       </span>
                     </div>
