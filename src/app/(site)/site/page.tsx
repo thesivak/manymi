@@ -4,21 +4,13 @@ import QRCode from "qrcode";
 import { APP_URL, WAITLIST_PATH } from "@/lib/site-urls";
 
 // Served at manymi.cz/ (the middleware rewrites "/" on the marketing domain to /site).
+// No openGraph/twitter here: a segment-level object would replace the root one and drop
+// the file-based opengraph-image from the link preview.
 export const metadata: Metadata = {
   title: "Manymi — všechno pro fakturaci v jednom předplatném",
   description:
     "Kompletní česká online fakturace: prodej, nákup, banka, pokladna, sklad, export pro účetní a AI asistent přes MCP. Všechny funkce v jednom předplatném.",
   alternates: { canonical: "/" },
-  openGraph: {
-    title: "Manymi",
-    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
-    url: "/",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Manymi",
-    description: "Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.",
-  },
 };
 
 const NBSP = " ";
