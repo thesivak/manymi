@@ -53,7 +53,10 @@ export async function PATCH(
     .set({ ...parsed.data, updatedAt: new Date().toISOString() })
     .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
 
-  const [updated] = await db.select().from(contacts).where(eq(contacts.id, id));
+  const [updated] = await db
+    .select()
+    .from(contacts)
+    .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
   return NextResponse.json({ data: updated });
 }
 

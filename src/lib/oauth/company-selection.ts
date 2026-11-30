@@ -38,6 +38,7 @@ export async function setOAuthCompanySelection(params: {
  */
 export async function getOAuthCompanySelection(sessionId: string, userId: string): Promise<string | undefined> {
   await ensureDatabaseReady();
+  // tenant-scope: výběr firmy pro OAuth session přihlášeného uživatele
   const [row] = await db
     .select()
     .from(oauthCompanySelections)

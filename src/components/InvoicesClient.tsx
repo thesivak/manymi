@@ -35,6 +35,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusBadge } from "./StatusBadge";
 import { RecurringInvoicesPanel } from "./RecurringInvoicesPanel";
 
+/** Kolik řádků tabulky vykreslit najednou (další po kliknutí na „Zobrazit další“). */
+const ROWS_PAGE_SIZE = 100;
+
 export interface InvoiceListRow {
   id: string;
   docType: SalesDocType;
@@ -224,6 +227,14 @@ export function InvoicesClient({
       return a[sortBy].localeCompare(b[sortBy]) * mul;
     });
   }, [docsInSection, filter, query, sortBy, sortDir]);
+
+  // Vykreslujeme po stránkách: u tisíců dokladů by tabulka se všemi řádky měla megabajty HTML
+  // a zpomalila načtení i psaní do hledání. Filtry, hledání, součty i „Vybrat vše“ dál
+  // pracují nad všemi doklady. Při změně filtru nebo řazení se začíná znovu od první stránky.
+  const pagingKey = `${section}|${filter}|${query}|${sortBy}|${sortDir}`;
+  const [paging, setPaging] = useState({ key: pagingKey, count: ROWS_PAGE_SIZE });
+  const visibleCount = paging.key === pagingKey ? paging.count : ROWS_PAGE_SIZE;
+  const visibleRows = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 
   const summary = useMemo(() => {
     let total = 0;
@@ -639,7 +650,7 @@ export function InvoicesClient({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((row) => (
+                {visibleRows.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="pr-0">
                       <input
@@ -755,6 +766,23 @@ export function InvoicesClient({
                 ))}
               </TableBody>
             </Table>
+          )}
+          {filtered.length > visibleRows.length && (
+            <div className="mt-4 flex items-center justify-center gap-3 text-sm text-muted-foreground">
+              <span className="num">
+                Zobrazeno {visibleRows.length} z {filtered.length}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setPaging({ key: pagingKey, count: visibleCount + ROWS_PAGE_SIZE })
+                }
+              >
+                Zobrazit dalších {Math.min(ROWS_PAGE_SIZE, filtered.length - visibleRows.length)}
+              </Button>
+            </div>
           )}
         </>
       )}

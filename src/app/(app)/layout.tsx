@@ -27,7 +27,13 @@ export default async function AuthenticatedLayout({
     redirect("/sign-in");
   }
 
-  if (!(await hasAccess(sessionUser.email))) {
+  // Přístup a souhlas s podmínkami jsou nezávislá čtení: jeden okruh do DB místo dvou.
+  const [allowed, acceptedLegal] = await Promise.all([
+    hasAccess(sessionUser.email),
+    hasAcceptedCurrentLegalDocuments(sessionUser.id),
+  ]);
+
+  if (!allowed) {
     const blockedImpersonation = await getImpersonation();
     return (
       <>
@@ -46,7 +52,7 @@ export default async function AuthenticatedLayout({
   }
 
   // Souhlas s aktuální verzí podmínek + DPA je podmínkou užívání (i po jejich změně).
-  if (!(await hasAcceptedCurrentLegalDocuments(sessionUser.id))) {
+  if (!acceptedLegal) {
     redirect("/souhlas");
   }
 

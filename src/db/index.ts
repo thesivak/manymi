@@ -31,7 +31,10 @@ function getSqlClient(): Sql {
       prepare: false,
       ssl: isLocal ? false : "require",
       onnotice: () => {},
-      max: process.env.VERCEL ? 2 : 5,
+      // 5 spojení na instanci: stránky pouští 3–7 nezávislých dotazů najednou a bez pipeliningu
+      // běží na jednom spojení jen jeden dotaz. Transakční pooler (6543) nemá strop 15 klientů
+      // jako session pooler; hlídat jen součet instancí × 5 proti limitu klientů Supavisoru.
+      max: 5,
       // Bez pipeliningu: Supavisor v transakčním režimu nezvládá víc dotazů rozeslaných
       // naráz po jednom spojení — backend zůstane „active / ClientRead“ navždy a s poolem
       // max 2 zablokuje celou instanci (30. 11. 2026). 0 = vždy jen jeden dotaz na spojení

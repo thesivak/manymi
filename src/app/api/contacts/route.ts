@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { eq, asc } from "drizzle-orm";
+import { and, eq, asc } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { contacts, invoices } from "@/db/schema";
@@ -115,6 +115,9 @@ export async function POST(req: Request) {
     updatedAt: now,
   });
 
-  const [created] = await db.select().from(contacts).where(eq(contacts.id, id));
+  const [created] = await db
+    .select()
+    .from(contacts)
+    .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
   return NextResponse.json({ data: created }, { status: 201 });
 }

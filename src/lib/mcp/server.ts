@@ -58,6 +58,7 @@ export async function authenticateMcpBearer(
 
   await ensureDatabaseReady();
   const hash = hashApiKey(rawKey);
+  // tenant-scope: vyhledání API klíče podle hashe; firmu určuje až nalezený klíč
   const rows = await db
     .select({
       keyId: apiKeys.id,
@@ -70,6 +71,7 @@ export async function authenticateMcpBearer(
   const match = rows[0];
   if (!match) return null;
 
+  // tenant-scope: nalezený klíč podle id
   await db
     .update(apiKeys)
     .set({ lastUsedAt: new Date().toISOString() })

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { invoices, purchases } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -9,8 +9,6 @@ import {
   formatCzk,
   formatDateCz,
   formatShortDateCz,
-  isReceivableDocType,
-  isRevenueDocType,
   pluralCz,
   toCzkMinor,
 } from "@/lib/domain/money";
@@ -33,6 +31,9 @@ import {
 
 export const dynamic = "force-dynamic";
 
+/** Doklady, které přehled počítá do příjmů (stejně jako isRevenueDocType). */
+const REVENUE_DOC_TYPES = ["invoice", "credit_note", "sales_receipt"];
+
 export default async function DashboardPage() {
   const ctx = await getAuthContext();
   if (!ctx) return null;
@@ -48,62 +49,82 @@ export default async function DashboardPage() {
     prevMonthDate.getUTCMonth() + 1,
   ).padStart(2, "0")}`;
 
-  const [allInvoices, allPurchases] = await Promise.all([
+  // Jen řádky, které přehled opravdu potřebuje (místo všech dokladů firmy od založení):
+  // doklady od začátku roku / minulého měsíce, neuhrazené faktury a posledních 6 dokladů.
+  const periodStart = `${prevMonthPrefix < `${currentYear}-01` ? prevMonthPrefix : `${currentYear}-01`}-01`;
+  const invoiceColumns = {
+    id: invoices.id,
+    docType: invoices.docType,
+    number: invoices.number,
+    status: invoices.status,
+    issueDate: invoices.issueDate,
+    dueDate: invoices.dueDate,
+    currency: invoices.currency,
+    exchangeRateMilli: invoices.exchangeRateMilli,
+    totalMinor: invoices.totalMinor,
+    vatTotalMinor: invoices.vatTotalMinor,
+    paidMinor: invoices.paidMinor,
+    paidAt: invoices.paidAt,
+    customerSnapshotJson: invoices.customerSnapshotJson,
+  };
+  const [periodInvoices, openReceivables, recentRows, anyInvoice, purchaseStats] = await Promise.all([
     db
-      .select({
-        id: invoices.id,
-        docType: invoices.docType,
-        number: invoices.number,
-        status: invoices.status,
-        issueDate: invoices.issueDate,
-        dueDate: invoices.dueDate,
-        currency: invoices.currency,
-        exchangeRateMilli: invoices.exchangeRateMilli,
-        totalMinor: invoices.totalMinor,
-        vatTotalMinor: invoices.vatTotalMinor,
-        paidMinor: invoices.paidMinor,
-        paidAt: invoices.paidAt,
-        customerSnapshotJson: invoices.customerSnapshotJson,
-      })
+      .select(invoiceColumns)
       .from(invoices)
-      .where(eq(invoices.companyId, company.id))
-      .orderBy(desc(invoices.issueDate), desc(invoices.createdAt)),
+      .where(
+        and(
+          eq(invoices.companyId, company.id),
+          eq(invoices.status, "issued"),
+          gte(invoices.issueDate, periodStart),
+          inArray(invoices.docType, REVENUE_DOC_TYPES),
+        ),
+      ),
+    db
+      .select(invoiceColumns)
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, company.id),
+          eq(invoices.status, "issued"),
+          eq(invoices.docType, "invoice"),
+          ne(invoices.totalMinor, invoices.paidMinor),
+        ),
+      ),
+    db
+      .select(invoiceColumns)
+      .from(invoices)
+      .where(and(eq(invoices.companyId, company.id), inArray(invoices.docType, REVENUE_DOC_TYPES)))
+      .orderBy(desc(invoices.issueDate), desc(invoices.createdAt))
+      .limit(6),
+    db.select({ id: invoices.id }).from(invoices).where(eq(invoices.companyId, company.id)).limit(1),
+    // Součty nákladů spočítá databáze (náklady za měsíc a neuhrazené závazky).
     db
       .select({
-        issueDate: purchases.issueDate,
-        totalMinor: purchases.totalMinor,
-        paidMinor: purchases.paidMinor,
+        monthExpensesMinor: sql<string>`coalesce(sum(${purchases.totalMinor}) filter (where ${purchases.issueDate} like ${`${monthPrefix}%`}), 0)`,
+        unpaidPayablesMinor: sql<string>`coalesce(sum(greatest(0, ${purchases.totalMinor} - ${purchases.paidMinor})), 0)`,
       })
       .from(purchases)
       .where(eq(purchases.companyId, company.id)),
   ]);
+  const hasAnyInvoice = anyInvoice.length > 0;
 
-  if (!company.ico.trim() && allInvoices.length === 0) {
+  if (!company.ico.trim() && !hasAnyInvoice) {
     return <CompanyOnboardingGuide company={company} />;
   }
 
-  const monthExpensesMinor = allPurchases
-    .filter((p) => p.issueDate.startsWith(monthPrefix))
-    .reduce((a, p) => a + p.totalMinor, 0);
-  const unpaidPayablesMinor = allPurchases.reduce(
-    (a, p) => a + Math.max(0, p.totalMinor - p.paidMinor),
-    0,
-  );
+  const monthExpensesMinor = Number(purchaseStats[0]?.monthExpensesMinor ?? 0);
+  const unpaidPayablesMinor = Number(purchaseStats[0]?.unpaidPayablesMinor ?? 0);
 
-  const enriched = allInvoices.map((inv) => ({
+  const enrich = (inv: (typeof periodInvoices)[number]) => ({
     ...inv,
     customer: JSON.parse(inv.customerSnapshotJson) as { name: string; ico?: string },
     derived: deriveInvoiceStatus(inv, today),
     totalCzkMinor: toCzkMinor(inv.totalMinor, inv.currency, inv.exchangeRateMilli),
     vatTotalCzkMinor: toCzkMinor(inv.vatTotalMinor, inv.currency, inv.exchangeRateMilli),
-  }));
+  });
 
-  const activeIssued = enriched.filter(
-    (i) => i.status === "issued" && isRevenueDocType(i.docType),
-  );
-  const receivableIssued = enriched.filter(
-    (i) => i.status === "issued" && isReceivableDocType(i.docType),
-  );
+  const activeIssued = periodInvoices.map(enrich);
+  const receivableIssued = openReceivables.map(enrich);
 
   const thisMonthIssued = activeIssued.filter((i) => i.issueDate.startsWith(monthPrefix));
   const prevMonthIssued = activeIssued.filter((i) => i.issueDate.startsWith(prevMonthPrefix));
@@ -182,7 +203,7 @@ export default async function DashboardPage() {
         )
       : 0;
 
-  const recentInvoices = enriched.filter((i) => isRevenueDocType(i.docType)).slice(0, 6);
+  const recentInvoices = recentRows.map(enrich);
   const monthName = czechMonthName(currentMonth - 1);
 
   return (
@@ -192,7 +213,7 @@ export default async function DashboardPage() {
           Přehled · {monthName.toLowerCase()} {currentYear} · stav k {formatShortDateCz(today)}
         </p>
 
-        {allInvoices.length === 0 ? (
+        {!hasAnyInvoice ? (
           <>
             <h1 className="display h-hero hero__title">
               Připraveno k fakturaci.

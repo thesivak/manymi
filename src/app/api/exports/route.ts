@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { contacts, invoiceItems, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -66,7 +66,7 @@ export async function GET(req: Request) {
     await db
       .update(invoices)
       .set({ exportedAt: new Date().toISOString() })
-      .where(inArray(invoices.id, ids));
+      .where(and(inArray(invoices.id, ids), eq(invoices.companyId, ctx.activeCompany.id)));
   };
 
   if (format === "pohoda") {

@@ -68,7 +68,9 @@ export async function getAdminOverview() {
     activeUsers(7),
     activeUsers(30),
     db.select({ n: count() }).from(companies),
+    // tenant-scope: globální počty pro superadmina, bez dat jednotlivých firem
     db.select({ n: count() }).from(invoices),
+    // tenant-scope: globální součet pro superadmina, bez dat jednotlivých firem
     db
       .select({
         n: count(),
@@ -78,6 +80,7 @@ export async function getAdminOverview() {
       .where(and(eq(invoices.status, "issued"), eq(invoices.docType, "invoice"), gte(invoices.issueDate, monthStart))),
     db.select({ n: count() }).from(oauthConsents),
     db.select({ n: count() }).from(oauthClients),
+    // tenant-scope: globální počty pro superadmina, bez dat jednotlivých firem
     db.select({ n: count() }).from(apiKeys).where(isNull(apiKeys.revokedAt)),
     db.select({ n: count() }).from(waitlistEntries),
     db.select({ n: count() }).from(waitlistEntries).where(isNull(waitlistEntries.invitedAt)),

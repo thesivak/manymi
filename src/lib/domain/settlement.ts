@@ -332,7 +332,7 @@ export async function reverseInvoicePayment(
       ? await tx
           .select()
           .from(invoices)
-          .where(inArray(invoices.id, invoiceIds))
+          .where(and(inArray(invoices.id, invoiceIds), eq(invoices.companyId, companyId)))
           .orderBy(asc(invoices.id))
           .for("update")
       : [];
@@ -353,7 +353,7 @@ export async function reverseInvoicePayment(
     );
 
   // Alokace se smažou kaskádou (payment_allocations.payment_id ON DELETE CASCADE).
-  await tx.delete(payments).where(eq(payments.id, paymentId));
+  await tx.delete(payments).where(and(eq(payments.id, paymentId), eq(payments.companyId, companyId)));
 
   const summaries = new Map<string, { paidMinor: number; paidAt: string | null }>();
   for (const inv of locked) {
