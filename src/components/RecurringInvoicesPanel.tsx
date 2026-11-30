@@ -221,6 +221,8 @@ export function RecurringInvoicesPanel({
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [previewDatesId, setPreviewDatesId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** Problémy z posledního ručního vystavení (nevystavené vzory, neodeslané e-maily). */
+  const [runIssues, setRunIssues] = useState<{ title: string; lines: string[] } | null>(null);
   const [form, setForm] = useState<RecurringFormState>(() =>
     buildInitialForm(contacts, sequences, bankAccounts, company),
   );
@@ -501,11 +503,19 @@ export function RecurringInvoicesPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "run_now", id }),
         });
-        const json = await res.json();
-        if (res.ok) {
-          onToast(`Vystaven doklad ${json.number} z pravidelného vzoru.`);
-          router.refresh();
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          onToast(json.error ?? "Doklad z pravidelného vzoru se nepodařilo vystavit.");
+          return;
         }
+        if (json.emailError) {
+          onToast(json.emailError);
+          setRunIssues({ title: "E-mail nebyl odeslán", lines: [json.emailError] });
+        } else {
+          onToast(`Vystaven doklad ${json.number} z pravidelného vzoru.`);
+          setRunIssues(null);
+        }
+        router.refresh();
       } else if (action === "duplicate") {
         const res = await fetch("/api/recurring", {
           method: "POST",
@@ -522,11 +532,34 @@ export function RecurringInvoicesPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "run_due" }),
         });
-        const json = await res.json();
-        if (res.ok) {
-          onToast(`Vystaveno ${json.count} splatných pravidelných dokladů.`);
-          router.refresh();
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          onToast(json.error ?? "Splatné pravidelné doklady se nepodařilo vystavit.");
+          return;
         }
+        const failed: Array<{ recurringId: string; name: string; error: string }> =
+          Array.isArray(json.failed) ? json.failed : [];
+        const emailErrors: string[] = Array.isArray(json.generated)
+          ? (json.generated as Array<{ emailError?: string }>)
+              .map((g) => g.emailError ?? "")
+              .filter(Boolean)
+          : [];
+        const parts = [`Vystaveno ${json.count ?? 0} splatných pravidelných dokladů.`];
+        if (failed.length > 0) parts.push(`Nevystaveno: ${failed.length}.`);
+        if (emailErrors.length > 0) parts.push(`Neodeslané e-maily: ${emailErrors.length}.`);
+        onToast(parts.join(" "));
+        setRunIssues(
+          failed.length > 0 || emailErrors.length > 0
+            ? {
+                title:
+                  failed.length > 0
+                    ? `Vystaveno ${json.count ?? 0}, ${failed.length} vzorů se nepodařilo vystavit`
+                    : `Vystaveno ${json.count ?? 0}, některé e-maily nebyly odeslány`,
+                lines: [...failed.map((f) => `${f.name}: ${f.error}`), ...emailErrors],
+              }
+            : null,
+        );
+        router.refresh();
       } else if (action === "toggle") {
         await fetch("/api/recurring", {
           method: "PATCH",
@@ -625,6 +658,32 @@ export function RecurringInvoicesPanel({
           </Button>
         </div>
       </div>
+
+      {runIssues && (
+        <Alert variant="destructive">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <AlertTitle>{runIssues.title}</AlertTitle>
+              <AlertDescription className="mt-2">
+                <ul className="list-disc space-y-1 pl-5">
+                  {runIssues.lines.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Zavřít"
+              onClick={() => setRunIssues(null)}
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
+        </Alert>
+      )}
 
       {/* Create / Edit form — full iDoklad parity */}
       {showForm && (

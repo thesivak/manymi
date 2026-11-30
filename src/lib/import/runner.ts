@@ -25,6 +25,15 @@ import {
   type ImportCompany,
   type ManymiImportBundle,
 } from "./bundle";
+import { isOwnerRole } from "@/lib/permissions";
+
+/** Volající nemá oprávnění zapisovat do cílové firmy (mapuje se na HTTP 403). */
+export class ImportForbiddenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ImportForbiddenError";
+  }
+}
 
 export interface ImportExecutionOptions {
   targetMode: "new_company" | "existing_company";
@@ -73,11 +82,11 @@ export interface ImportExecutionReport {
 
 export async function executeImportBundle(params: {
   bundle: ManymiImportBundle;
-  clerkUserId: string;
+  userId: string;
   userEmail: string;
   options: ImportExecutionOptions;
 }): Promise<ImportExecutionReport> {
-  const { bundle, clerkUserId, userEmail, options } = params;
+  const { bundle, userId, userEmail, options } = params;
   await ensureDatabaseReady();
 
   const now = new Date().toISOString();
@@ -100,11 +109,14 @@ export async function executeImportBundle(params: {
       .where(
         and(
           eq(companyMemberships.companyId, options.existingCompanyId),
-          eq(companyMemberships.clerkUserId, clerkUserId),
+          eq(companyMemberships.userId, userId),
         ),
       );
     if (!membership) {
-      throw new Error("Nemáte oprávnění importovat do vybrané firmy.");
+      throw new ImportForbiddenError("Nemáte oprávnění importovat do vybrané firmy.");
+    }
+    if (!isOwnerRole(membership.role)) {
+      throw new ImportForbiddenError("Importovat do existující firmy může pouze její vlastník.");
     }
     const [existingComp] = await db
       .select()
@@ -192,7 +204,7 @@ export async function executeImportBundle(params: {
     await db.insert(companyMemberships).values({
       id: crypto.randomUUID(),
       companyId,
-      clerkUserId,
+      userId,
       role: "owner",
       createdAt: now,
     });
@@ -817,12 +829,12 @@ export async function executeImportBundle(params: {
   await db
     .insert(userPreferences)
     .values({
-      clerkUserId,
+      userId,
       activeCompanyId: companyId,
       updatedAt: now,
     })
     .onConflictDoUpdate({
-      target: userPreferences.clerkUserId,
+      target: userPreferences.userId,
       set: { activeCompanyId: companyId, updatedAt: now },
     });
 

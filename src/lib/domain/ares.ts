@@ -89,7 +89,8 @@ export async function lookupAresByIco(rawIco: string): Promise<AresSubjectResult
     const dic = typeof body.dic === "string" ? body.dic.trim() : "";
     const registrace = (body.seznamRegistraci ?? {}) as Record<string, unknown>;
     const dphReg = typeof registrace.stavZdrojeDph === "string" ? registrace.stavZdrojeDph : "";
-    const vatPayer = dphReg === "AKTIVNI" || Boolean(dic);
+    // DIČ samo o sobě nedokazuje registraci k DPH (má ho i identifikovaná osoba) — audit N14.
+    const vatPayer = dphReg === "AKTIVNI";
 
     const result: AresSubjectResult = {
       ico,

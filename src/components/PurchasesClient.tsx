@@ -519,11 +519,17 @@ export function PurchasesClient({
                           type="button"
                           className="font-semibold underline underline-offset-4 cursor-pointer"
                           onClick={async () => {
-                            await fetch("/api/purchases", {
+                            const res = await fetch("/api/purchases", {
                               method: "PATCH",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({ id: p.id, action: "mark_paid" }),
                             });
+                            if (!res.ok) {
+                              const json = await res.json().catch(() => ({}));
+                              showToast(json.error ?? "Doklad se nepodařilo označit jako uhrazený.");
+                              router.refresh();
+                              return;
+                            }
                             showToast(`Doklad ${p.number} označen jako uhrazený.`);
                             router.refresh();
                           }}

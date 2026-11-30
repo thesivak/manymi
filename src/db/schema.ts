@@ -6,10 +6,113 @@ import {
   boolean,
   uniqueIndex,
   index,
+  timestamp,
 } from "drizzle-orm/pg-core";
 
+// ---------------------------------------------------------------------------
+// Autentizace (Better Auth) — tabulky žijí ve stejné EU databázi jako data firem.
+// Klíče objektu `authSchema` odpovídají názvům modelů Better Auth.
+// ---------------------------------------------------------------------------
+
+export const authUsers = pgTable("auth_users", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authSessions = pgTable(
+  "auth_sessions",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("auth_sessions_user_idx").on(table.userId)],
+);
+
+export const authAccounts = pgTable(
+  "auth_accounts",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUsers.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("auth_accounts_user_idx").on(table.userId)],
+);
+
+export const authVerifications = pgTable(
+  "auth_verifications",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("auth_verifications_identifier_idx").on(table.identifier)],
+);
+
+export const authRateLimits = pgTable("auth_rate_limits", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
+export const authSchema = {
+  user: authUsers,
+  session: authSessions,
+  account: authAccounts,
+  verification: authVerifications,
+  rateLimit: authRateLimits,
+};
+
+/**
+ * Doklad o přijetí právních dokumentů (obchodní podmínky + DPA + zásady).
+ * Záměrně bez cizího klíče na uživatele: záznam slouží jako důkaz
+ * i po zrušení účtu (viz Zásady zpracování osobních údajů).
+ */
+export const legalAcceptances = pgTable(
+  "legal_acceptances",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    email: text("email").notNull(),
+    documentsVersion: text("documents_version").notNull(),
+    method: text("method").notNull(), // signup | prompt
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    acceptedAt: text("accepted_at").notNull(),
+  },
+  (table) => [index("legal_acceptances_user_idx").on(table.userId, table.documentsVersion)],
+);
+
 export const userPreferences = pgTable("user_preferences", {
-  clerkUserId: text("clerk_user_id").primaryKey(),
+  userId: text("clerk_user_id").primaryKey(),
   activeCompanyId: text("active_company_id"),
   updatedAt: text("updated_at").notNull(),
 });
@@ -56,16 +159,16 @@ export const companyMemberships = pgTable(
     companyId: text("company_id")
       .notNull()
       .references(() => companies.id, { onDelete: "cascade" }),
-    clerkUserId: text("clerk_user_id").notNull(),
+    userId: text("clerk_user_id").notNull(),
     role: text("role").notNull().default("owner"), // owner | accountant
     createdAt: text("created_at").notNull(),
   },
   (table) => [
     uniqueIndex("company_memberships_company_user_idx").on(
       table.companyId,
-      table.clerkUserId,
+      table.userId,
     ),
-    index("company_memberships_user_idx").on(table.clerkUserId),
+    index("company_memberships_user_idx").on(table.userId),
   ],
 );
 

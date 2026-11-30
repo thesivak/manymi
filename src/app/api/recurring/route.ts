@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
   bankAccounts,
@@ -18,7 +18,6 @@ import {
   buildSpayd,
   czechAccountToIban,
   extractVariableSymbol,
-  formatInvoiceNumber,
   todayIso,
 } from "@/lib/domain/czech";
 import {
@@ -34,7 +33,14 @@ import {
   isScheduleFinished,
   normalizeStartDate,
 } from "@/lib/domain/recurring";
-import { sendTransactionalEmail } from "@/lib/mailer";
+import {
+  allocateDocumentNumber,
+  checkRequestedSequence,
+  isUniqueViolation,
+  NumberingError,
+} from "@/lib/domain/numbering";
+import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
+import { assertCompanyRefs, dbCompanyRefLookup, normalizeRefId } from "@/lib/permissions";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 
 interface RecurringItemInput {
@@ -47,194 +53,290 @@ interface RecurringItemInput {
   catalogItemId?: string | null;
 }
 
+/** Chyba generování z pravidelného vzoru s HTTP stavem pro API. */
+class RecurringRunError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function errorResponseFor(err: unknown): NextResponse | null {
+  if (err instanceof NumberingError || err instanceof RecurringRunError) {
+    return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  if (isUniqueViolation(err)) {
+    return NextResponse.json(
+      { error: "Doklad s tímto číslem už existuje. Zkontrolujte číselnou řadu v nastavení." },
+      { status: 409 },
+    );
+  }
+  return null;
+}
+
+/**
+ * Vystaví doklad z pravidelného vzoru. Číslo, hlavička, položky i posun plánu se zapisují
+ * v jedné transakci nad zamčeným řádkem vzoru (souběžné spuštění nevystaví doklad dvakrát).
+ * S `onlyIfDue` vrací null, pokud vzor mezitím přestal být splatný. E-maily až po commitu.
+ */
 async function generateInvoiceFromRecurring(
-  rec: RecurringInvoice,
+  recInput: RecurringInvoice,
   company: Company,
   issueDate: string,
-): Promise<{ invoiceId: string; number: string }> {
+  opts: { onlyIfDue?: boolean } = {},
+): Promise<{ invoiceId: string; number: string; emailError?: string } | null> {
   const now = new Date().toISOString();
   const year = Number(issueDate.slice(0, 4));
-  const docType = rec.docType === "proforma" ? "proforma" : "invoice";
+  const docType = recInput.docType === "proforma" ? "proforma" : "invoice";
 
-  const sequences = await db
-    .select()
-    .from(numberSequences)
-    .where(eq(numberSequences.companyId, company.id));
-
-  const seq =
-    (rec.sequenceId ? sequences.find((s) => s.id === rec.sequenceId) : null) ??
-    sequences.find((s) => s.docType === docType) ??
-    sequences.find((s) => s.docType === "invoice") ??
-    null;
-
-  let number = docType === "proforma" ? `Z-${year}-0001` : `${year}-0001`;
-  if (seq) {
-    number = formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding, seq.separator);
-    await db
-      .update(numberSequences)
-      .set({ nextNumber: seq.nextNumber + 1 })
-      .where(eq(numberSequences.id, seq.id));
-  }
-
+  // Účet ze vzoru (jen v rámci firmy), jinak výchozí účet v deterministickém pořadí.
   const accounts = await db
     .select()
     .from(bankAccounts)
-    .where(eq(bankAccounts.companyId, company.id));
+    .where(eq(bankAccounts.companyId, company.id))
+    .orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.createdAt), asc(bankAccounts.id));
   const bank =
-    (rec.bankAccountId ? accounts.find((b) => b.id === rec.bankAccountId) : null) ??
-    accounts.find((b) => b.isDefault) ??
+    (recInput.bankAccountId ? accounts.find((b) => b.id === recInput.bankAccountId) : undefined) ??
     accounts[0];
   const iban = bank ? bank.iban || czechAccountToIban(bank.accountNumber, bank.bankCode) : "";
 
-  const rawItems = JSON.parse(rec.itemsJson || "[]") as RecurringItemInput[];
-  const expandedItems = rawItems.map((it) => ({
-    ...it,
-    description: expandRecurringPlaceholders(it.description, issueDate, number),
-    priceType: (it.priceType ?? rec.priceType ?? "without_vat") as PriceType,
-  }));
-
-  const dueDate = addDaysIso(issueDate, rec.dueDays);
-  const duzp =
-    docType === "proforma"
-      ? issueDate
-      : computeRecurringDuzp(issueDate, rec.duzpMode || "issue_date");
-
-  const totals = calculateInvoiceTotals({
-    items: expandedItems,
-    vatMode: rec.vatMode as VatMode,
-    roundToWhole: company.defaultRounding,
-    discountPercent: rec.discountPercent,
-    priceType: (rec.priceType as PriceType) || "without_vat",
-  });
-
-  const vs = extractVariableSymbol(number);
-  const spayd =
-    iban && totals.totalMinor > 0
-      ? buildSpayd({
-          iban,
-          amountMinor: totals.totalMinor,
-          currency: rec.currency,
-          dueDate,
-          variableSymbol: vs,
-          message: `${docType === "proforma" ? "Zálohová faktura" : "Faktura"} ${number}`,
-        })
-      : "";
-
-  const description = expandRecurringPlaceholders(rec.description || rec.name, issueDate, number);
-  const orderNumber = expandRecurringPlaceholders(rec.orderNumber || "", issueDate, number);
-  const noteBefore = expandRecurringPlaceholders(rec.noteBefore || "", issueDate, number);
-  const noteAfter = expandRecurringPlaceholders(
-    rec.noteAfter || company.defaultNoteAfter || "Děkujeme za spolupráci.",
-    issueDate,
-    number,
-  );
+  // Starší vzory mohly uložit kontakt jiné firmy; takový odkaz se do faktury nepřenese.
+  const contactId =
+    recInput.contactId && (await dbCompanyRefLookup("contact", recInput.contactId, company.id))
+      ? recInput.contactId
+      : null;
 
   const invId = crypto.randomUUID();
-  await db.insert(invoices).values({
-    id: invId,
-    companyId: company.id,
-    sequenceId: seq?.id ?? null,
-    contactId: rec.contactId,
-    docType,
-    number,
-    status: "issued",
-    description,
-    issueDate,
-    duzp,
-    dueDate,
-    paymentMethod: rec.paymentMethod || "bank_transfer",
-    variableSymbol: vs,
-    constantSymbol: rec.constantSymbol || "0308",
-    orderNumber,
-    discountPercent: rec.discountPercent,
-    currency: rec.currency,
-    printLanguage: rec.printLanguage || "cs",
-    priceType: rec.priceType || "without_vat",
-    vatMode: rec.vatMode,
-    roundToWhole: company.defaultRounding,
-    showQr: Boolean(iban),
-    noteBefore,
-    noteAfter,
-    tagsJson: rec.tagsJson || "[]",
-    recurringId: rec.id,
-    supplierSnapshotJson: JSON.stringify({
-      name: company.name,
-      ico: company.ico,
-      dic: company.dic,
-      vatPayer: company.vatPayer,
-      street: company.street,
-      city: company.city,
-      zip: company.zip,
-      country: company.country,
-      email: company.email,
-      phone: company.phone,
-      registryNote: company.registryNote,
-    }),
-    customerSnapshotJson: rec.customerSnapshotJson,
-    bankSnapshotJson: JSON.stringify(
-      bank
-        ? { label: bank.label, accountNumber: bank.accountNumber, iban, swift: bank.swift }
-        : { label: "", accountNumber: "", iban: "", swift: "" },
-    ),
-    subtotalMinor: totals.subtotalMinor,
-    vatTotalMinor: totals.vatTotalMinor,
-    roundingMinor: totals.roundingMinor,
-    totalMinor: totals.totalMinor,
-    paidMinor: 0,
-    spaydString: spayd,
-    issuedAt: now,
-    createdAt: now,
-    updatedAt: now,
-  });
 
-  if (expandedItems.length > 0) {
-    await db.insert(invoiceItems).values(
-      expandedItems.map((it, i) => {
-        const calc = totals.items[i];
-        return {
-          id: crypto.randomUUID(),
-          invoiceId: invId,
-          position: i,
-          description: it.description,
-          quantityMilli: it.quantityMilli,
-          unit: it.unit,
-          unitPriceMinor: it.unitPriceMinor,
-          priceType: it.priceType,
-          catalogItemId: it.catalogItemId ?? null,
-          vatRate: calc.effectiveVatRate,
-          subtotalMinor: calc.subtotalMinor,
-          vatMinor: calc.vatMinor,
-          totalMinor: calc.totalMinor,
-        };
-      }),
+  const res = await db.transaction(async (tx) => {
+    const [rec] = await tx
+      .select()
+      .from(recurringInvoices)
+      .where(
+        and(eq(recurringInvoices.id, recInput.id), eq(recurringInvoices.companyId, company.id)),
+      )
+      .for("update");
+    if (!rec) throw new RecurringRunError("Pravidelná faktura nenalezena.", 404);
+    if (
+      opts.onlyIfDue &&
+      (!rec.active || rec.nextRunDate > issueDate || isScheduleFinished(rec))
+    ) {
+      return null;
+    }
+
+    // Uložená řada se použije jen pro stejný typ a rok; jinak výchozí řada pro rok vystavení
+    // (vzor žije přes více let — řada z loňska by jinak blokovala lednové vystavení).
+    let sequenceId: string | null = null;
+    if (rec.sequenceId) {
+      const [stored] = await tx
+        .select()
+        .from(numberSequences)
+        .where(
+          and(eq(numberSequences.id, rec.sequenceId), eq(numberSequences.companyId, company.id)),
+        );
+      if (!checkRequestedSequence(stored, { companyId: company.id, docType, year })) {
+        sequenceId = stored.id;
+      }
+    }
+    const allocated = await allocateDocumentNumber(tx, {
+      companyId: company.id,
+      docType,
+      issueDate,
+      sequenceId,
+    });
+    const number = allocated.number;
+    const [dup] = await tx
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.companyId, company.id), eq(invoices.number, number)));
+    if (dup) {
+      throw new NumberingError(
+        `Doklad s číslem ${number} už existuje. Zkontrolujte číselnou řadu v nastavení.`,
+        409,
+      );
+    }
+
+    const rawItems = JSON.parse(rec.itemsJson || "[]") as RecurringItemInput[];
+    const expandedItems = rawItems.map((it) => ({
+      ...it,
+      description: expandRecurringPlaceholders(it.description, issueDate, number),
+      priceType: (it.priceType ?? rec.priceType ?? "without_vat") as PriceType,
+    }));
+
+    const dueDate = addDaysIso(issueDate, rec.dueDays);
+    const duzp =
+      docType === "proforma"
+        ? issueDate
+        : computeRecurringDuzp(issueDate, rec.duzpMode || "issue_date");
+
+    const totals = calculateInvoiceTotals({
+      items: expandedItems,
+      vatMode: rec.vatMode as VatMode,
+      roundToWhole: company.defaultRounding,
+      discountPercent: rec.discountPercent,
+      priceType: (rec.priceType as PriceType) || "without_vat",
+    });
+
+    const vs = extractVariableSymbol(number);
+    const spayd =
+      iban && totals.totalMinor > 0
+        ? buildSpayd({
+            iban,
+            amountMinor: totals.totalMinor,
+            currency: rec.currency,
+            dueDate,
+            variableSymbol: vs,
+            message: `${docType === "proforma" ? "Zálohová faktura" : "Faktura"} ${number}`,
+          })
+        : "";
+
+    const description = expandRecurringPlaceholders(rec.description || rec.name, issueDate, number);
+    const orderNumber = expandRecurringPlaceholders(rec.orderNumber || "", issueDate, number);
+    const noteBefore = expandRecurringPlaceholders(rec.noteBefore || "", issueDate, number);
+    const noteAfter = expandRecurringPlaceholders(
+      rec.noteAfter || company.defaultNoteAfter || "Děkujeme za spolupráci.",
+      issueDate,
+      number,
     );
-  }
 
-  const newIssuedCount = (rec.issuedCount ?? 0) + 1;
-  const nextRunDate = advanceRecurringDate(
-    rec.nextRunDate || issueDate,
-    rec.frequency,
-    rec.intervalCount,
-    rec.issueLastDayOfMonth,
-  );
-  const finished = isScheduleFinished({
-    endMode: rec.endMode,
-    endDate: rec.endDate,
-    maxOccurrences: rec.maxOccurrences,
-    issuedCount: newIssuedCount,
-    nextRunDate,
-  });
+    await tx.insert(invoices).values({
+      id: invId,
+      companyId: company.id,
+      sequenceId: allocated.sequenceId,
+      contactId,
+      docType,
+      number,
+      status: "issued",
+      description,
+      issueDate,
+      duzp,
+      dueDate,
+      paymentMethod: rec.paymentMethod || "bank_transfer",
+      variableSymbol: vs,
+      constantSymbol: rec.constantSymbol || "0308",
+      orderNumber,
+      discountPercent: rec.discountPercent,
+      currency: rec.currency,
+      printLanguage: rec.printLanguage || "cs",
+      priceType: rec.priceType || "without_vat",
+      vatMode: rec.vatMode,
+      roundToWhole: company.defaultRounding,
+      showQr: Boolean(iban),
+      noteBefore,
+      noteAfter,
+      tagsJson: rec.tagsJson || "[]",
+      recurringId: rec.id,
+      supplierSnapshotJson: JSON.stringify({
+        name: company.name,
+        ico: company.ico,
+        dic: company.dic,
+        vatPayer: company.vatPayer,
+        street: company.street,
+        city: company.city,
+        zip: company.zip,
+        country: company.country,
+        email: company.email,
+        phone: company.phone,
+        registryNote: company.registryNote,
+      }),
+      customerSnapshotJson: rec.customerSnapshotJson,
+      bankSnapshotJson: JSON.stringify(
+        bank
+          ? { label: bank.label, accountNumber: bank.accountNumber, iban, swift: bank.swift }
+          : { label: "", accountNumber: "", iban: "", swift: "" },
+      ),
+      subtotalMinor: totals.subtotalMinor,
+      vatTotalMinor: totals.vatTotalMinor,
+      roundingMinor: totals.roundingMinor,
+      totalMinor: totals.totalMinor,
+      paidMinor: 0,
+      spaydString: spayd,
+      issuedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-  await db
-    .update(recurringInvoices)
-    .set({
-      lastRunAt: now,
+    if (expandedItems.length > 0) {
+      await tx.insert(invoiceItems).values(
+        expandedItems.map((it, i) => {
+          const calc = totals.items[i];
+          return {
+            id: crypto.randomUUID(),
+            invoiceId: invId,
+            position: i,
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            priceType: it.priceType,
+            catalogItemId: it.catalogItemId ?? null,
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          };
+        }),
+      );
+    }
+
+    const newIssuedCount = (rec.issuedCount ?? 0) + 1;
+    const nextRunDate = advanceRecurringDate(
+      rec.nextRunDate || issueDate,
+      rec.frequency,
+      rec.intervalCount,
+      rec.issueLastDayOfMonth,
+    );
+    const finished = isScheduleFinished({
+      endMode: rec.endMode,
+      endDate: rec.endDate,
+      maxOccurrences: rec.maxOccurrences,
       issuedCount: newIssuedCount,
       nextRunDate,
-      active: finished ? false : rec.active,
-      updatedAt: now,
-    })
-    .where(eq(recurringInvoices.id, rec.id));
+    });
+
+    await tx
+      .update(recurringInvoices)
+      .set({
+        lastRunAt: now,
+        issuedCount: newIssuedCount,
+        nextRunDate,
+        active: finished ? false : rec.active,
+        updatedAt: now,
+      })
+      .where(eq(recurringInvoices.id, rec.id));
+
+    return {
+      rec,
+      number,
+      dueDate,
+      duzp,
+      totals,
+      vs,
+      spayd,
+      description,
+      orderNumber,
+      noteBefore,
+      noteAfter,
+      expandedItems,
+    };
+  });
+  if (!res) return null;
+
+  const {
+    rec,
+    number,
+    dueDate,
+    duzp,
+    totals,
+    vs,
+    spayd,
+    description,
+    orderNumber,
+    noteBefore,
+    noteAfter,
+    expandedItems,
+  } = res;
 
   // Build recipient list matching iDoklad's 4 checkboxes
   const recipients = new Set<string>();
@@ -257,6 +359,7 @@ async function generateInvoiceFromRecurring(
   let pdfAttachment:
     | { filename: string; contentType: string; contentBase64: string }
     | undefined;
+  let pdfError = "";
   if (recipients.size > 0) {
     try {
       const pdfBuf = await generateInvoicePdfBuffer({
@@ -317,21 +420,33 @@ async function generateInvoiceFromRecurring(
         contentType: "application/pdf",
         contentBase64: pdfBuf.toString("base64"),
       };
-    } catch {
-      // Deliver email even if PDF rendering fails
+    } catch (err) {
+      console.error("[recurring] PDF generation failed", { invoiceId: invId, err });
+      pdfError = `Doklad ${number} byl vystaven, ale jeho PDF se nepodařilo vygenerovat, takže e-mail nebyl odeslán. Odešlete ho prosím ručně z detailu dokladu.`;
     }
   }
 
+  let emailFailedCount = 0;
   for (const to of recipients) {
-    const result = await sendTransactionalEmail({
-      to,
-      subject,
-      text: mailBody,
-      fromName: company.name,
-      replyTo: company.email || undefined,
-      replyToName: company.name,
-      attachments: pdfAttachment ? [pdfAttachment] : undefined,
-    });
+    // Fail closed: bez přílohy dokladu se e-mail neodesílá, jen se zaznamená jako neúspěšný.
+    let status: SendEmailResult["status"] = "failed";
+    if (!pdfError) {
+      try {
+        const result = await sendTransactionalEmail({
+          to,
+          subject,
+          text: mailBody,
+          fromName: company.name,
+          replyTo: company.email || undefined,
+          replyToName: company.name,
+          attachments: pdfAttachment ? [pdfAttachment] : undefined,
+        });
+        status = result.status;
+      } catch (err) {
+        console.error("[recurring] provider call failed", { invoiceId: invId, err });
+      }
+    }
+    if (status === "failed") emailFailedCount += 1;
     await db.insert(emailLogs).values({
       id: crypto.randomUUID(),
       companyId: company.id,
@@ -341,12 +456,18 @@ async function generateInvoiceFromRecurring(
       recipientEmail: to,
       subject,
       body: mailBody,
-      status: result.status,
+      status,
       sentAt: now,
     });
   }
 
-  return { invoiceId: invId, number };
+  const emailError =
+    pdfError ||
+    (emailFailedCount > 0
+      ? `Doklad ${number} byl vystaven, ale e-mail se nepodařilo odeslat (${emailFailedCount}× selhalo).`
+      : "");
+
+  return { invoiceId: invId, number, ...(emailError ? { emailError } : {}) };
 }
 
 function parseSchedulePayload(body: Record<string, unknown>, company: Company, today: string) {
@@ -382,8 +503,8 @@ function parseSchedulePayload(body: Record<string, unknown>, company: Company, t
   return {
     name: typeof body.name === "string" ? body.name.trim() : "",
     docType,
-    sequenceId: typeof body.sequenceId === "string" && body.sequenceId ? body.sequenceId : null,
-    contactId: typeof body.contactId === "string" && body.contactId ? body.contactId : null,
+    sequenceId: normalizeRefId(body.sequenceId),
+    contactId: normalizeRefId(body.contactId),
     customerSnapshotJson: JSON.stringify(body.customer ?? {}),
     orderNumber: typeof body.orderNumber === "string" ? body.orderNumber.trim() : "",
     description: typeof body.description === "string" ? body.description.trim() : "",
@@ -405,8 +526,7 @@ function parseSchedulePayload(body: Record<string, unknown>, company: Company, t
       typeof body.paymentMethod === "string" && body.paymentMethod
         ? body.paymentMethod
         : "bank_transfer",
-    bankAccountId:
-      typeof body.bankAccountId === "string" && body.bankAccountId ? body.bankAccountId : null,
+    bankAccountId: normalizeRefId(body.bankAccountId),
     constantSymbol:
       typeof body.constantSymbol === "string" ? body.constantSymbol.trim() : "0308",
     currency: typeof body.currency === "string" && body.currency ? body.currency : "CZK",
@@ -464,8 +584,14 @@ export async function POST(req: Request) {
     if (!rec) {
       return NextResponse.json({ error: "Pravidelná faktura nenalezena." }, { status: 404 });
     }
-    const created = await generateInvoiceFromRecurring(rec, ctx.activeCompany, today);
-    return NextResponse.json({ ok: true, ...created }, { status: 201 });
+    try {
+      const created = await generateInvoiceFromRecurring(rec, ctx.activeCompany, today);
+      return NextResponse.json({ ok: true, ...created }, { status: 201 });
+    } catch (err) {
+      const res = errorResponseFor(err);
+      if (res) return res;
+      throw err;
+    }
   }
 
   // 2. Duplicate recurring template (iDoklad "Kopírovat vzor")
@@ -508,11 +634,29 @@ export async function POST(req: Request) {
         ),
       );
     const due = all.filter((r) => r.nextRunDate <= today && !isScheduleFinished(r));
-    const generated: Array<{ invoiceId: string; number: string }> = [];
+    const generated: Array<{ invoiceId: string; number: string; emailError?: string }> = [];
+    const failed: Array<{ recurringId: string; name: string; error: string }> = [];
     for (const rec of due) {
-      generated.push(await generateInvoiceFromRecurring(rec, ctx.activeCompany, today));
+      try {
+        const created = await generateInvoiceFromRecurring(rec, ctx.activeCompany, today, {
+          onlyIfDue: true,
+        });
+        if (created) generated.push(created);
+      } catch (err) {
+        if (!errorResponseFor(err)) throw err;
+        failed.push({
+          recurringId: rec.id,
+          name: rec.name,
+          error: isUniqueViolation(err)
+            ? "Doklad s tímto číslem už existuje."
+            : (err as Error).message,
+        });
+      }
     }
-    return NextResponse.json({ ok: true, count: generated.length, generated }, { status: 201 });
+    return NextResponse.json(
+      { ok: failed.length === 0, count: generated.length, generated, failed },
+      { status: 201 },
+    );
   }
 
   // 4. Create new recurring invoice schedule
@@ -520,6 +664,12 @@ export async function POST(req: Request) {
   if (!payload.name) {
     return NextResponse.json({ error: "Zadejte název vzoru pravidelné faktury." }, { status: 400 });
   }
+  const invalidRef = await assertCompanyRefs(ctx.activeCompany.id, {
+    contact: payload.contactId,
+    bankAccount: payload.bankAccountId,
+    sequence: payload.sequenceId,
+  });
+  if (invalidRef) return invalidRef;
 
   const id = crypto.randomUUID();
   await db.insert(recurringInvoices).values({
@@ -566,6 +716,12 @@ export async function PATCH(req: Request) {
   if (!payload.name) {
     return NextResponse.json({ error: "Zadejte název vzoru pravidelné faktury." }, { status: 400 });
   }
+  const invalidRef = await assertCompanyRefs(ctx.activeCompany.id, {
+    contact: payload.contactId,
+    bankAccount: payload.bankAccountId,
+    sequence: payload.sequenceId,
+  });
+  if (invalidRef) return invalidRef;
 
   await db
     .update(recurringInvoices)

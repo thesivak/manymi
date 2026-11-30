@@ -102,7 +102,7 @@ export async function POST(req: Request) {
   await db.insert(companyMemberships).values({
     id: crypto.randomUUID(),
     companyId,
-    clerkUserId: ctx.clerkUserId,
+    userId: ctx.userId,
     role: "owner",
     createdAt: now,
   });
@@ -141,12 +141,12 @@ export async function POST(req: Request) {
   await db
     .insert(userPreferences)
     .values({
-      clerkUserId: ctx.clerkUserId,
+      userId: ctx.userId,
       activeCompanyId: companyId,
       updatedAt: now,
     })
     .onConflictDoUpdate({
-      target: userPreferences.clerkUserId,
+      target: userPreferences.userId,
       set: { activeCompanyId: companyId, updatedAt: now },
     });
 
@@ -179,7 +179,7 @@ export async function DELETE(req: Request) {
     .where(
       and(
         eq(companyMemberships.companyId, companyId),
-        eq(companyMemberships.clerkUserId, ctx.clerkUserId),
+        eq(companyMemberships.userId, ctx.userId),
       ),
     );
   if (!membership || membership.role !== "owner") {
@@ -200,12 +200,12 @@ export async function DELETE(req: Request) {
     await db
       .insert(userPreferences)
       .values({
-        clerkUserId: ctx.clerkUserId,
+        userId: ctx.userId,
         activeCompanyId: nextActiveId,
         updatedAt: now,
       })
       .onConflictDoUpdate({
-        target: userPreferences.clerkUserId,
+        target: userPreferences.userId,
         set: { activeCompanyId: nextActiveId, updatedAt: now },
       });
   }

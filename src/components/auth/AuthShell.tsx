@@ -1,0 +1,40 @@
+import Link from "next/link";
+import { BrandMark, BrandWord } from "@/components/Brand";
+import { LegalFooter } from "@/components/LegalFooter";
+
+export function AuthShell({
+  eyebrow,
+  title,
+  children,
+}: {
+  eyebrow: string;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      <main className="auth-wrap">
+        <div style={{ marginBottom: 32 }}>
+          <Link href="/" className="brand" style={{ marginBottom: 24 }} aria-label="Manymi">
+            <BrandMark />
+            <BrandWord />
+          </Link>
+          <p className="eyebrow" style={{ marginTop: 20 }}>
+            {eyebrow}
+          </p>
+          <h1 className="display h2">{title}</h1>
+        </div>
+        {children}
+      </main>
+      <LegalFooter />
+    </>
+  );
+}
+
+/** Povolí jen relativní cesty v rámci aplikace (ochrana proti open redirectu). */
+export function safeNextPath(next: string | undefined): string {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+    return "/";
+  }
+  return next;
+}

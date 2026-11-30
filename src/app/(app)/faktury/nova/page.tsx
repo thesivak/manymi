@@ -16,6 +16,7 @@ import {
   todayIso,
 } from "@/lib/domain/czech";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
+import { compareSequencesForDefault, previewNextNumber } from "@/lib/domain/numbering";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 
 export const dynamic = "force-dynamic";
@@ -49,8 +50,7 @@ export default async function NewInvoicePage({
     db
       .select()
       .from(numberSequences)
-      .where(eq(numberSequences.companyId, company.id))
-      .orderBy(asc(numberSequences.year)),
+      .where(eq(numberSequences.companyId, company.id)),
     db
       .select()
       .from(catalogItems)
@@ -73,20 +73,18 @@ export default async function NewInvoicePage({
   const docType: SalesDocType = tpl ? ((tpl.docType as SalesDocType) || "invoice") : requestedDocType;
 
   const defaultBank = bankRows.find((b) => b.isDefault) ?? bankRows[0];
-  const matchingSeq =
-    seqRows.find((s) => s.docType === docType && s.isDefault) ??
-    seqRows.find((s) => s.docType === docType);
   const today = todayIso();
   const year = Number(today.slice(0, 4));
-  const nextNumber = matchingSeq
-    ? formatInvoiceNumber(
-        matchingSeq.prefix,
-        matchingSeq.year,
-        matchingSeq.nextNumber,
-        matchingSeq.padding,
-        matchingSeq.separator,
-      )
-    : `${DOC_TYPE_LABELS[docType].prefix}${year}-0001`;
+  // Stejný výběr jako při vystavení: řada pro firmu + typ + rok data vystavení.
+  // Když pro letošní rok řada není, server ji při uložení založí (náhled čísla odpovídá).
+  const { sequence: matchingSeq, number: nextNumber } = previewNextNumber(seqRows, {
+    companyId: company.id,
+    docType,
+    year,
+  });
+  const typeSequences = seqRows
+    .filter((s) => s.docType === docType)
+    .sort((a, b) => (a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b)));
 
   const preselectedContact = sp.contactId
     ? contactRows.find((c) => c.id === sp.contactId)
@@ -127,19 +125,17 @@ export default async function NewInvoicePage({
       contacts={contactRows}
       bankAccounts={bankRows}
       catalogItems={catalogRows}
-      sequences={seqRows
-        .filter((s) => s.docType === docType)
-        .map((s) => ({
-          id: s.id,
-          name: s.name,
-          nextFormatted: formatInvoiceNumber(
-            s.prefix,
-            s.year,
-            s.nextNumber,
-            s.padding,
-            s.separator,
-          ),
-        }))}
+      sequences={typeSequences.map((s) => ({
+        id: s.id,
+        name: s.name,
+        nextFormatted: formatInvoiceNumber(
+          s.prefix,
+          s.year,
+          s.nextNumber,
+          s.padding,
+          s.separator,
+        ),
+      }))}
       initialData={{
         docType,
         priceType: ((tpl?.priceType ?? company.defaultPriceType) as PriceType) || "without_vat",

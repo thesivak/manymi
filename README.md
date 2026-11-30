@@ -19,12 +19,12 @@ Plnohodnotná clean-room online fakturační aplikace pro české OSVČ a malé 
 ## Stack & spuštění
 
 - **Next.js 15 (App Router) + React 19 + TypeScript**
-- **Clerk (`@clerk/nextjs` v7)** pro autentizaci
+- **Better Auth** pro přihlašování (účty a sessions v EU databázi, volitelně Google)
 - **Supabase PostgreSQL + Drizzle ORM (`postgres`)**
 - **`pdfkit` + `qrcode` + Vitest**
 
 ```bash
-cp .env.example .env.local   # doplňte Clerk a Supabase klíče
+cp .env.example .env.local   # doplňte Supabase, BETTER_AUTH_* a Cloudflare klíče
 pnpm install
 pnpm dev                     # vývoj na http://localhost:3000
 pnpm test                    # unit, integrační, ARES, Supabase, PDF a MCP testy
@@ -36,3 +36,7 @@ pnpm build && pnpm start     # produkční build a spuštění
 Produkce na **manymi.cz** se nasazuje pouze po sloučení Pull Requestu do `main`. Do `main` se neposílají přímé pushe; změny procházejí PR. Feature a fix větve dostávají Vercel preview deploymenty pro kontrolu před sloučením.
 
 GitHub Actions pro PR do `main` a pushe do `main` spouští `pnpm lint`, `pnpm typecheck` a `pnpm test`. Kontroly nepotřebují GitHub secrets; tři databázové integrační testy se bez `DATABASE_URL` přeskočí. Lokálně lze stejné příkazy spustit po `pnpm install --frozen-lockfile`.
+
+## Právní dokumenty a data v EU
+
+Provozovatel: sivak.ai s.r.o. Obchodní podmínky, zásady ochrany osobních údajů, zpracovatelská smlouva (DPA) a seznam subdodavatelů jsou veřejné stránky `/podminky`, `/ochrana-osobnich-udaju`, `/zpracovatelska-smlouva`, `/subdodavatele` a `/pravni-informace`. Údaje provozovatele, verze dokumentů a seznam subdodavatelů jsou v [`src/lib/legal/config.ts`](./src/lib/legal/config.ts). Databáze (Supabase, Frankfurt) i serverové funkce (Vercel `fra1`, viz `vercel.json`) běží v EU. Kroky mimo kód (DPA s dodavateli, převod uživatelů z Clerk, zálohy) jsou v [`docs/legal/README.md`](./docs/legal/README.md).

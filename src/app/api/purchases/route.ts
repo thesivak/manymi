@@ -6,6 +6,13 @@ import { payments, purchases } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { todayIso } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type VatMode } from "@/lib/domain/money";
+import {
+  SettlementError,
+  nextPaidState,
+  purchasePaymentEligibility,
+  validatePaymentAmount,
+} from "@/lib/domain/settlement";
+import { assertCompanyRefs, normalizeRefId } from "@/lib/permissions";
 
 export async function GET(req: Request) {
   const ctx = await getAuthContext();
@@ -46,6 +53,9 @@ export async function POST(req: Request) {
   if (!supplierName) {
     return NextResponse.json({ error: "Vyplňte dodavatele." }, { status: 400 });
   }
+  const supplierId = normalizeRefId(body.supplierId);
+  const invalidRef = await assertCompanyRefs(ctx.activeCompany.id, { contact: supplierId });
+  if (invalidRef) return invalidRef;
 
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const items =
@@ -100,7 +110,7 @@ export async function POST(req: Request) {
     docType,
     number,
     externalNumber: typeof body.externalNumber === "string" ? body.externalNumber.trim() : "",
-    supplierId: typeof body.supplierId === "string" ? body.supplierId : null,
+    supplierId,
     supplierSnapshotJson: JSON.stringify({
       name: supplierName,
       ico: supplier.ico ?? "",
@@ -156,40 +166,67 @@ export async function PATCH(req: Request) {
     amountMinor?: number;
   } | null;
   if (!body?.id) return NextResponse.json({ error: "Chybí id dokladu." }, { status: 400 });
-
-  const [p] = await db
-    .select()
-    .from(purchases)
-    .where(and(eq(purchases.id, body.id), eq(purchases.companyId, ctx.activeCompany.id)));
-  if (!p) return NextResponse.json({ error: "Doklad nenalezen." }, { status: 404 });
+  const purchaseId = body.id;
+  const companyId = ctx.activeCompany.id;
 
   if (body.action === "mark_paid") {
-    const remaining = Math.max(0, p.totalMinor - p.paidMinor);
-    const amount = body.amountMinor && body.amountMinor > 0 ? body.amountMinor : remaining;
-    const today = todayIso();
-    const now = new Date().toISOString();
-    const nextPaid = p.paidMinor + amount;
-    await db
-      .update(purchases)
-      .set({ paidMinor: nextPaid, paidAt: today, updatedAt: now })
-      .where(eq(purchases.id, p.id));
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [p] = await tx
+          .select()
+          .from(purchases)
+          .where(and(eq(purchases.id, purchaseId), eq(purchases.companyId, companyId)))
+          .for("update");
+        if (!p) throw new SettlementError("Doklad nenalezen.", 404);
 
-    if (amount > 0) {
-      await db.insert(payments).values({
-        id: crypto.randomUUID(),
-        companyId: ctx.activeCompany.id,
-        direction: "out",
-        amountMinor: amount,
-        currency: p.currency,
-        paidAt: today,
-        method: p.paymentMethod,
-        variableSymbol: p.variableSymbol,
-        note: `Úhrada přijatého dokladu ${p.number}`,
-        createdAt: now,
+        const eligibility = purchasePaymentEligibility(p);
+        if (!eligibility.ok) throw new SettlementError(eligibility.error);
+        // Bez zadané částky se doplatí celý zbytek; zadaná částka nesmí zbytek překročit.
+        const amount =
+          body.amountMinor === undefined || body.amountMinor === null
+            ? eligibility.remainingMinor
+            : body.amountMinor;
+        const amountError = validatePaymentAmount(amount, eligibility.remainingMinor, p.currency);
+        if (amountError) throw new SettlementError(amountError);
+
+        const today = todayIso();
+        const now = new Date().toISOString();
+        await tx.insert(payments).values({
+          id: crypto.randomUUID(),
+          companyId,
+          direction: "out",
+          amountMinor: amount,
+          currency: p.currency,
+          paidAt: today,
+          method: p.paymentMethod,
+          variableSymbol: p.variableSymbol,
+          note: `Úhrada přijatého dokladu ${p.number}`,
+          createdAt: now,
+        });
+        const next = nextPaidState({ paidMinor: p.paidMinor, paidAt: p.paidAt }, amount, [
+          p.paidAt ?? "",
+          today,
+        ]);
+        await tx
+          .update(purchases)
+          .set({ paidMinor: next.paidMinor, paidAt: next.paidAt, updatedAt: now })
+          .where(eq(purchases.id, p.id));
+        return next;
       });
+      return NextResponse.json({ ok: true, paidMinor: result.paidMinor });
+    } catch (err) {
+      if (err instanceof SettlementError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
     }
-    return NextResponse.json({ ok: true, paidMinor: nextPaid });
   }
+
+  const [p] = await db
+    .select({ id: purchases.id })
+    .from(purchases)
+    .where(and(eq(purchases.id, purchaseId), eq(purchases.companyId, companyId)));
+  if (!p) return NextResponse.json({ error: "Doklad nenalezen." }, { status: 404 });
 
   return NextResponse.json({ error: "Neznámá akce." }, { status: 400 });
 }

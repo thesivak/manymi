@@ -4,6 +4,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { invoiceTemplates } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { assertCompanyRefs, normalizeRefId } from "@/lib/permissions";
 
 export async function GET() {
   const ctx = await getAuthContext();
@@ -24,6 +25,9 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   if (!name) return NextResponse.json({ error: "Zadejte název šablony." }, { status: 400 });
+  const contactId = normalizeRefId(body?.contactId);
+  const invalidRef = await assertCompanyRefs(ctx.activeCompany.id, { contact: contactId });
+  if (invalidRef) return invalidRef;
 
   const id = crypto.randomUUID();
   await db.insert(invoiceTemplates).values({
@@ -31,7 +35,7 @@ export async function POST(req: Request) {
     companyId: ctx.activeCompany.id,
     name,
     docType: typeof body?.docType === "string" ? body.docType : "invoice",
-    contactId: typeof body?.contactId === "string" ? body.contactId : null,
+    contactId,
     customerSnapshotJson: JSON.stringify(body?.customer ?? {}),
     description: typeof body?.description === "string" ? body.description : "",
     dueDays: Number(body?.dueDays) || ctx.activeCompany.defaultDueDays,

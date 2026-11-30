@@ -2,22 +2,82 @@ import crypto from "node:crypto";
 import { describe, it, expect } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { apiKeys, companies, numberSequences } from "@/db/schema";
+import { apiKeys, companies, numberSequences, type Company } from "@/db/schema";
+import { todayIso } from "@/lib/domain/czech";
 import {
   authenticateMcpBearer,
+  callMcpTool,
   generateApiKey,
   handleMcpJsonRpc,
   MCP_TOOLS,
 } from "../server";
 
+describe("MCP — validace argumentů (bez DB)", () => {
+  // Validace proběhne před jakýmkoli dotazem do DB, stačí prázdná firma.
+  const company = { id: "no-db", defaultVatRate: 21 } as Company;
+
+  async function expectToolError(name: string, args: Record<string, unknown>, match: RegExp) {
+    const res = await callMcpTool(company, name, args);
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(match);
+  }
+
+  it("list_invoices odmítne neplatný limit a status", async () => {
+    await expectToolError("list_invoices", { limit: 0 }, /limit/);
+    await expectToolError("list_invoices", { limit: 101 }, /limit/);
+    await expectToolError("list_invoices", { limit: 2.5 }, /limit/);
+    await expectToolError("list_invoices", { limit: "10" }, /limit/);
+    await expectToolError("list_invoices", { status: "unpaid" }, /status/);
+  });
+
+  it("create_invoice odmítne neznámou action místo vystavení", async () => {
+    await expectToolError(
+      "create_invoice",
+      { action: "send", customerName: "X", items: [{ description: "A", unitPriceCzk: 1 }] },
+      /action/,
+    );
+    await expectToolError(
+      "create_invoice",
+      { customerName: "X", items: [{ description: "A", unitPriceCzk: -5 }] },
+      /unitPriceCzk/,
+    );
+    await expectToolError(
+      "create_invoice",
+      { customerName: "X", items: [{ description: "A", unitPriceCzk: 1, vatRate: 15 }] },
+      /vatRate/,
+    );
+  });
+
+  it("record_payment validuje částku, datum, způsob a měnu", async () => {
+    const base = { invoiceId: "x" };
+    await expectToolError("record_payment", { ...base, amountCzk: 0 }, /kladné/);
+    await expectToolError("record_payment", { ...base, amountCzk: -10 }, /kladné/);
+    await expectToolError("record_payment", { ...base, amountCzk: 10.001 }, /desetinná/);
+    await expectToolError("record_payment", { ...base, amountCzk: 10, paidAt: "2026-02-30" }, /paidAt/);
+    await expectToolError("record_payment", { ...base, amountCzk: 10, paidAt: "2999-01-01" }, /budoucnosti/);
+    await expectToolError("record_payment", { ...base, amountCzk: 10, method: "crypto" }, /method/);
+    await expectToolError(
+      "record_payment",
+      { ...base, amountCzk: 10, amount: 10 },
+      /ne obojí/,
+    );
+    await expectToolError(
+      "record_payment",
+      { ...base, amountCzk: 10, currency: "EUR" },
+      /currency/,
+    );
+  });
+});
+
 describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
   const hasPg = Boolean(process.env.DATABASE_URL?.startsWith("postgres"));
 
   it.skipIf(!hasPg)(
-    "ověří Bearer klíč, initialize, tools/list, create_invoice, record_payment a lookup_ares",
+    "ověří Bearer klíč, initialize, tools/list, create_invoice, record_payment a dashboard",
     async () => {
       await ensureDatabaseReady();
       const now = new Date().toISOString();
+      const year = Number(todayIso().slice(0, 4));
       const companyId = `mcp-co-${crypto.randomUUID()}`;
       const { rawKey, keyPrefix, keyHash } = generateApiKey();
 
@@ -38,7 +98,7 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
           docType: "invoice",
           name: "Vydané faktury",
           prefix: "MCP-",
-          year: 2026,
+          year,
           nextNumber: 1,
           padding: 4,
           isDefault: true,
@@ -91,6 +151,7 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
           params: {
             name: "create_invoice",
             arguments: {
+              action: "issue",
               customerName: "MCP Odběratel s.r.o.",
               dueDays: 14,
               items: [
@@ -102,8 +163,40 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
         const created = JSON.parse(
           (createRes?.result as { content: Array<{ text: string }> }).content[0].text,
         );
-        expect(created.number).toBe("MCP-2026-0001");
+        expect(created.number).toBe(`MCP-${year}-0001`);
+        expect(created.status).toBe("issued");
         expect(created.totalCzk).toBe(6050);
+
+        // 4b. bez action vzniká koncept (nikdy tiché vystavení)
+        const draftRes = await handleMcpJsonRpc(company, {
+          jsonrpc: "2.0",
+          id: 31,
+          method: "tools/call",
+          params: {
+            name: "create_invoice",
+            arguments: {
+              customerName: "MCP Koncept s.r.o.",
+              items: [{ description: "Konzultace", unitPriceCzk: 1000, vatRate: 21 }],
+            },
+          },
+        });
+        const draft = JSON.parse(
+          (draftRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        );
+        expect(draft.status).toBe("draft");
+        expect(draft.number).toBe(`MCP-${year}-0002`);
+
+        // 5a. přeplatek je odmítnut
+        const overRes = await handleMcpJsonRpc(company, {
+          jsonrpc: "2.0",
+          id: 41,
+          method: "tools/call",
+          params: {
+            name: "record_payment",
+            arguments: { invoiceId: created.id, amountCzk: 7000 },
+          },
+        });
+        expect((overRes?.result as { isError?: boolean }).isError).toBe(true);
 
         // 5. record_payment via MCP
         const payRes = await handleMcpJsonRpc(company, {

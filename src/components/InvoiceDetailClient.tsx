@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -40,7 +40,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { StatusBadge } from "./StatusBadge";
-import { InvoicePreviewA4 } from "./InvoicePreviewA4";
+import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, InvoicePdfItem, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface RecordedPayment {
@@ -106,6 +106,68 @@ interface InvoiceDetailProps {
 
 export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
   const router = useRouter();
+
+  // Changes whenever anything printed on the PDF changes, so the preview refetches
+  // after router.refresh() without re-rendering on unrelated updates.
+  const pdfRevision = useMemo(
+    () =>
+      hashString(
+        JSON.stringify([
+          invoice.number,
+          invoice.docType,
+          invoice.printLanguage,
+          invoice.priceType,
+          invoice.proformaDeductionMinor,
+          invoice.issueDate,
+          invoice.duzp,
+          invoice.dueDate,
+          invoice.paymentMethod,
+          invoice.variableSymbol,
+          invoice.constantSymbol,
+          invoice.discountPercent,
+          invoice.currency,
+          invoice.vatMode,
+          invoice.roundToWhole,
+          invoice.showQr,
+          invoice.spaydString,
+          invoice.noteBefore,
+          invoice.noteAfter,
+          invoice.supplier,
+          invoice.customer,
+          invoice.bank,
+          invoice.items,
+        ]),
+      ),
+    [invoice],
+  );
+
+  // Print the actual PDF (not the web page), so the printout matches the preview 1:1.
+  const printPdf = useCallback(async () => {
+    const url = `/api/invoices/${invoice.id}/pdf`;
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blobUrl = URL.createObjectURL(await res.blob());
+      const frame = document.createElement("iframe");
+      frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+      frame.src = blobUrl;
+      frame.onload = () => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } catch {
+          window.open(blobUrl, "_blank", "noopener");
+        }
+        window.setTimeout(() => {
+          frame.remove();
+          URL.revokeObjectURL(blobUrl);
+        }, 60_000);
+      };
+      document.body.appendChild(frame);
+    } catch {
+      window.open(url, "_blank", "noopener");
+    }
+  }, [invoice.id]);
   const [amountStr, setAmountStr] = useState(
     invoice.derived.remainingMinor > 0
       ? String((invoice.derived.remainingMinor / 100).toFixed(2)).replace(".", ",")
@@ -326,7 +388,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               ISDOC XML
             </a>
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => window.print()}>
+          <Button type="button" variant="ghost" size="sm" onClick={printPdf}>
             <Printer className="size-3.5" />
             Tisk
           </Button>
@@ -698,30 +760,9 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
 
         {/* RIGHT: A4 DOCUMENT */}
         <div>
-          <InvoicePreviewA4
-            number={invoice.number}
-            docType={invoice.docType}
-            printLanguage={invoice.printLanguage}
-            priceType={invoice.priceType}
-            proformaDeductionMinor={invoice.proformaDeductionMinor}
-            issueDate={invoice.issueDate}
-            duzp={invoice.duzp}
-            dueDate={invoice.dueDate}
-            paymentMethod={invoice.paymentMethod}
-            variableSymbol={invoice.variableSymbol}
-            constantSymbol={invoice.constantSymbol}
-            currency={invoice.currency}
-            vatMode={invoice.vatMode}
-            roundToWhole={invoice.roundToWhole}
-            discountPercent={invoice.discountPercent}
-            showQr={invoice.showQr}
-            spaydString={invoice.spaydString}
-            noteBefore={invoice.noteBefore}
-            noteAfter={invoice.noteAfter}
-            supplier={invoice.supplier}
-            customer={invoice.customer}
-            bank={invoice.bank}
-            items={invoice.items}
+          <InvoicePdfPreview
+            label={`Náhled faktury ${invoice.number}`}
+            src={`/api/invoices/${invoice.id}/pdf?rev=${pdfRevision}`}
           />
         </div>
       </div>
@@ -733,4 +774,10 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
       )}
     </div>
   );
+}
+
+function hashString(input: string): string {
+  let h = 5381;
+  for (let i = 0; i < input.length; i++) h = ((h << 5) + h + input.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
 }

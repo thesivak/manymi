@@ -1,30 +1,78 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
-import { isClerkConfigured } from "@/lib/clerk-config";
+import { getSessionCookie } from "better-auth/cookies";
+import { NextResponse, type NextRequest } from "next/server";
+import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
 
-const isPublicRoute = createRouteMatcher([
-  "/sign-in(.*)",
+// Rychlá (optimistická) kontrola existence session cookie. Skutečné ověření
+// session proti EU databázi dělá `getAuthContext()` v layoutu a API handlerech.
+// Jediný seznam veřejných cest (bez přihlášení); host-routing landing page
+// (manymi.cz vs. app.manymi.cz) se napojuje na začátku `middleware()`.
+const PUBLIC_PATHS = [
+  "/sign-in",
+  "/sign-up",
+  "/zapomenute-heslo",
+  "/nove-heslo",
+  "/pravni-informace",
+  "/podminky",
+  "/ochrana-osobnich-udaju",
+  "/zpracovatelska-smlouva",
+  "/subdodavatele",
+  "/api/auth",
   "/api/health",
   "/api/mcp",
-]);
+];
 
-const handler = clerkMiddleware(async (auth, request) => {
-  if (request.nextUrl.pathname.startsWith("/sign-up")) {
-    return NextResponse.redirect(new URL("/sign-in", request.url));
-  }
-  if (!isPublicRoute(request)) {
-    await auth.protect();
-  }
-});
+function isPublicPath(pathname: string): boolean {
+  return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
 
-export default function middleware(request: NextRequest, event: NextFetchEvent) {
-  if (request.nextUrl.pathname.startsWith("/sign-up")) {
-    return NextResponse.redirect(new URL("/sign-in", request.url));
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+// /api/auth má vlastní kontrolu originu (Better Auth), /api/mcp se ověřuje Bearer klíčem bez cookies.
+const CSRF_EXEMPT_PREFIXES = ["/api/auth", "/api/mcp"];
+const EXTRA_TRUSTED_ORIGINS = ["https://app.manymi.cz", "https://manymi.cz", "https://www.manymi.cz"];
+
+/**
+ * Ochrana proti CSRF (audit N09): zápisové požadavky na API autentizované cookie musí
+ * přijít ze stejného originu. Moderní prohlížeče posílají `Origin` u všech POST/PATCH/DELETE.
+ */
+function isCrossSiteWrite(request: NextRequest): boolean {
+  const { pathname } = request.nextUrl;
+  if (!pathname.startsWith("/api/") || SAFE_METHODS.has(request.method)) return false;
+  if (CSRF_EXEMPT_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return false;
+
+  const origin = request.headers.get("origin");
+  if (!origin) {
+    return request.headers.get("sec-fetch-site") !== "same-origin";
   }
-  if (!isClerkConfigured()) {
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const proto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+  if (host && origin === `${proto}://${host}`) return false;
+  if (origin === request.nextUrl.origin) return false;
+  return !EXTRA_TRUSTED_ORIGINS.includes(origin);
+}
+
+export default function middleware(request: NextRequest) {
+  // (místo pro host-routing manymi.cz → landing / app.manymi.cz → aplikace)
+
+  if (isCrossSiteWrite(request)) {
+    return NextResponse.json({ error: "Požadavek z cizího webu byl odmítnut." }, { status: 403 });
+  }
+
+  const { pathname } = request.nextUrl;
+  if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
-  return handler(request, event);
+
+  const sessionCookie = getSessionCookie(request, { cookiePrefix: AUTH_COOKIE_PREFIX });
+  if (sessionCookie) {
+    return NextResponse.next();
+  }
+
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  }
+  const signIn = new URL("/sign-in", request.url);
+  if (pathname !== "/") signIn.searchParams.set("next", pathname);
+  return NextResponse.redirect(signIn);
 }
 
 export const config = {

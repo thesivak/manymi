@@ -1,12 +1,9 @@
 import { NextResponse } from "next/server";
-import { ensureDatabaseReady } from "@/db";
-import { isClerkConfigured } from "@/lib/clerk-config";
 
-export async function GET() {
-  await ensureDatabaseReady();
-  return NextResponse.json({
-    ok: true,
-    clerkConfigured: isClerkConfigured(),
-    timestamp: new Date().toISOString(),
-  });
+// Levná liveness sonda: nesahá na databázi a nezveřejňuje konfiguraci (audit N15).
+export function GET() {
+  return NextResponse.json(
+    { ok: true, timestamp: new Date().toISOString() },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }

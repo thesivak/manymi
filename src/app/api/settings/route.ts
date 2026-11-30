@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { bankAccounts, companies, numberSequences } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { czechAccountToIban } from "@/lib/domain/czech";
+import { requireOwner } from "@/lib/permissions";
 
 const companyPatchSchema = z.object({
   name: z.string().trim().min(1, "Název firmy nesmí být prázdný."),
@@ -98,6 +99,8 @@ export async function PATCH(req: Request) {
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireOwner(ctx, "Nastavení firmy může měnit pouze vlastník.");
+  if (forbidden) return forbidden;
   const body = await req.json().catch(() => null);
   const parsed = companyPatchSchema.safeParse(body);
   if (!parsed.success) {
@@ -161,6 +164,8 @@ export async function POST(req: Request) {
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireOwner(ctx, "Nastavení firmy může měnit pouze vlastník.");
+  if (forbidden) return forbidden;
   const body = await req.json().catch(() => null);
   const parsed = settingsActionSchema.safeParse(body);
   if (!parsed.success) {

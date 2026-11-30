@@ -31,7 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { InvoicePreviewA4 } from "./InvoicePreviewA4";
+import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface ContactOption {
@@ -1129,32 +1129,35 @@ export function InvoiceEditorClient({
 
         {/* RIGHT COLUMN: LIVE A4 PREVIEW */}
         <aside className="preview-sticky">
-          <InvoicePreviewA4
-            number={number}
-            docType={docType}
-            printLanguage={printLanguage}
-            priceType={priceType}
-            issueDate={issueDate}
-            duzp={duzp}
-            dueDate={dueDate}
-            paymentMethod={paymentMethod}
-            variableSymbol={effectiveVs}
-            constantSymbol={constantSymbol}
-            currency={currency}
-            vatMode={vatMode}
-            roundToWhole={effectiveRound}
-            discountPercent={discountPercent}
-            showQr={showQr}
-            spaydString={spaydString}
-            noteBefore={noteBefore}
-            noteAfter={noteAfter}
-            supplier={supplier}
-            customer={customer}
-            bank={bankSnapshot}
-            items={parsedItems}
+          <InvoicePdfPreview
+            label={`Náhled faktury ${number}`}
+            data={{
+              number,
+              docType,
+              printLanguage,
+              priceType,
+              issueDate,
+              duzp,
+              dueDate,
+              paymentMethod,
+              variableSymbol: effectiveVs,
+              constantSymbol,
+              currency,
+              vatMode,
+              roundToWhole: effectiveRound,
+              discountPercent,
+              showQr,
+              spaydString,
+              noteBefore,
+              noteAfter,
+              supplier,
+              customer,
+              bank: bankSnapshot,
+              items: parsedItems,
+            }}
           />
           <p className="mt-2.5 text-xs text-muted-foreground no-print">
-            Náhled A4 · aktualizuje se při psaní
+            Náhled A4 · přesně odpovídá tisku a PDF · aktualizuje se při psaní
           </p>
         </aside>
       </div>

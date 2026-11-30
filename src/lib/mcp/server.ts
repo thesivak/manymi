@@ -8,7 +8,6 @@ import {
   contacts,
   invoiceItems,
   invoices,
-  numberSequences,
   paymentAllocations,
   payments,
   type Company,
@@ -18,11 +17,12 @@ import {
   buildSpayd,
   czechAccountToIban,
   extractVariableSymbol,
-  formatInvoiceNumber,
+  isRealIsoDate,
   todayIso,
 } from "@/lib/domain/czech";
 import { lookupAresByIco } from "@/lib/domain/ares";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
+import { allocateDocumentNumber, NumberingError } from "@/lib/domain/numbering";
 import {
   calculateInvoiceTotals,
   formatCzk,
@@ -136,15 +136,16 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "create_invoice",
     description:
-      "Vytvoří novou fakturu (vystaví nebo uloží jako koncept) s automatickým číslováním z číselné řady, volitelným načtením odběratele z ARES podle IČO, výpočtem DPH a SPAYD QR kódem.",
+      "Vytvoří novou fakturu v CZK — výchozí je koncept, vystaví se jen s action=issue. Číslo se přidělí z výchozí číselné řady faktur pro rok data vystavení; volitelně načte odběratele z ARES podle IČO, spočítá DPH a SPAYD QR kód.",
     inputSchema: {
       type: "object",
       required: ["items"],
       properties: {
         action: {
           type: "string",
-          enum: ["issue", "draft"],
-          description: "issue = rovnou vystavit (výchozí), draft = uložit jako koncept.",
+          enum: ["draft", "issue"],
+          description:
+            "draft = uložit jako koncept (výchozí), issue = rovnou vystavit. Jiná hodnota je chyba.",
         },
         customerIco: {
           type: "string",
@@ -179,7 +180,11 @@ export const MCP_TOOLS: McpToolDef[] = [
               description: { type: "string" },
               quantity: { type: "number", description: "Množství (výchozí 1)." },
               unit: { type: "string", description: "Jednotka (výchozí ks)." },
-              unitPriceCzk: { type: "number", description: "Jednotková cena bez DPH v Kč." },
+              unitPriceCzk: {
+                type: "number",
+                minimum: 0,
+                description: "Jednotková cena bez DPH v Kč (faktury z MCP se vystavují v CZK).",
+              },
               vatRate: { type: "integer", enum: [0, 12, 21], description: "Sazba DPH (výchozí 21)." },
             },
           },
@@ -191,16 +196,36 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "record_payment",
     description:
-      "Zapíše plnou nebo částečnou úhradu k vystavené faktuře (podle invoiceId nebo čísla faktury).",
+      "Zapíše plnou nebo částečnou úhradu k vystavené faktuře (podle invoiceId nebo čísla faktury). Částka musí být kladná, nesmí překročit zbývající dlužnou částku a musí být v měně faktury.",
     inputSchema: {
       type: "object",
-      required: ["amountCzk"],
       properties: {
         invoiceId: { type: "string" },
         number: { type: "string" },
-        amountCzk: { type: "number", description: "Uhrazená částka v Kč (např. 12100.50)." },
-        paidAt: { type: "string", description: "Datum úhrady YYYY-MM-DD (výchozí dnes)." },
-        method: { type: "string", enum: ["bank_transfer", "cash", "card"] },
+        amount: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description: "Uhrazená částka v měně uvedené v currency (např. 12100.50).",
+        },
+        currency: {
+          type: "string",
+          description:
+            "Měna částky amount (ISO 4217, výchozí CZK). Musí odpovídat měně faktury.",
+        },
+        amountCzk: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description: "Zkratka pro amount v CZK — pouze pro faktury v CZK.",
+        },
+        paidAt: {
+          type: "string",
+          description: "Datum úhrady YYYY-MM-DD (výchozí dnes, nesmí být v budoucnosti).",
+        },
+        method: {
+          type: "string",
+          enum: ["bank_transfer", "cash", "card"],
+          description: "Způsob úhrady (výchozí bank_transfer).",
+        },
         note: { type: "string" },
       },
       additionalProperties: false,
@@ -253,6 +278,30 @@ export async function callMcpTool(
       ],
     };
   }
+}
+
+const LIST_STATUSES = ["all", "draft", "sent", "partial", "overdue", "paid", "cancelled"] as const;
+type ListStatus = (typeof LIST_STATUSES)[number];
+const CREATE_ACTIONS = ["draft", "issue"] as const;
+const VAT_MODES = ["standard", "reverse_charge", "non_vat"] as const;
+const PAYMENT_METHODS = ["bank_transfer", "cash", "card"] as const;
+
+function isOneOf<T extends string>(allowed: readonly T[], value: string): value is T {
+  return (allowed as readonly string[]).includes(value);
+}
+
+function optionalInteger(
+  args: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+    throw new Error(`Argument ${key} musí být celé číslo v rozsahu ${min}–${max}.`);
+  }
+  return v;
 }
 
 async function executeMcpTool(
@@ -327,9 +376,31 @@ async function executeMcpTool(
     }
 
     case "list_invoices": {
-      const statusFilter = typeof args.status === "string" ? args.status : "all";
+      let statusFilter: ListStatus = "all";
+      if (args.status !== undefined) {
+        if (typeof args.status !== "string" || !isOneOf(LIST_STATUSES, args.status)) {
+          throw new Error(
+            `Neplatný argument status. Povolené hodnoty: ${LIST_STATUSES.join(", ")}.`,
+          );
+        }
+        statusFilter = args.status;
+      }
+      if (args.search !== undefined && typeof args.search !== "string") {
+        throw new Error("Argument search musí být text.");
+      }
       const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
-      const limit = Math.min(100, Math.max(1, Number(args.limit) || 25));
+      let limit = 25;
+      if (args.limit !== undefined) {
+        if (
+          typeof args.limit !== "number" ||
+          !Number.isInteger(args.limit) ||
+          args.limit < 1 ||
+          args.limit > 100
+        ) {
+          throw new Error("Argument limit musí být celé číslo v rozsahu 1–100.");
+        }
+        limit = args.limit;
+      }
 
       const rows = await db
         .select()
@@ -448,10 +519,65 @@ async function executeMcpTool(
     }
 
     case "create_invoice": {
+      // E01: bez action vzniká koncept; neznámá action je chyba (nikdy tiché vystavení).
+      let action: (typeof CREATE_ACTIONS)[number] = "draft";
+      if (args.action !== undefined) {
+        if (typeof args.action !== "string" || !isOneOf(CREATE_ACTIONS, args.action)) {
+          throw new Error(
+            `Neplatný argument action. Povolené hodnoty: ${CREATE_ACTIONS.join(", ")} (výchozí draft).`,
+          );
+        }
+        action = args.action;
+      }
+
       const rawItems = Array.isArray(args.items) ? args.items : [];
       if (rawItems.length === 0) {
         throw new Error("Zadejte alespoň jednu položku v poli items.");
       }
+
+      const dueDaysArg = optionalInteger(args, "dueDays", 0, 365);
+      const discountArg = optionalInteger(args, "discountPercent", 0, 100);
+      if (
+        args.vatMode !== undefined &&
+        (typeof args.vatMode !== "string" || !isOneOf(VAT_MODES, args.vatMode))
+      ) {
+        throw new Error(`Neplatný argument vatMode. Povolené hodnoty: ${VAT_MODES.join(", ")}.`);
+      }
+      if (args.roundToWhole !== undefined && typeof args.roundToWhole !== "boolean") {
+        throw new Error("Argument roundToWhole musí být true nebo false.");
+      }
+
+      const normalizedItems = rawItems.map((raw, idx) => {
+        const it = (raw ?? {}) as Record<string, unknown>;
+        const label = `items[${idx}]`;
+        const description = typeof it.description === "string" ? it.description.trim() : "";
+        if (!description) throw new Error(`${label}: vyplňte description.`);
+        if (
+          typeof it.unitPriceCzk !== "number" ||
+          !Number.isFinite(it.unitPriceCzk) ||
+          it.unitPriceCzk < 0
+        ) {
+          throw new Error(`${label}: unitPriceCzk musí být nezáporné číslo.`);
+        }
+        if (
+          it.quantity !== undefined &&
+          (typeof it.quantity !== "number" || !Number.isFinite(it.quantity) || it.quantity <= 0)
+        ) {
+          throw new Error(`${label}: quantity musí být kladné číslo.`);
+        }
+        if (it.vatRate !== undefined && it.vatRate !== 0 && it.vatRate !== 12 && it.vatRate !== 21) {
+          throw new Error(`${label}: vatRate musí být 0, 12 nebo 21.`);
+        }
+        const quantityMilli = Math.round(((it.quantity as number | undefined) ?? 1) * 1000);
+        if (quantityMilli <= 0) throw new Error(`${label}: quantity je příliš malé.`);
+        return {
+          description,
+          quantityMilli,
+          unit: typeof it.unit === "string" && it.unit.trim() ? it.unit.trim() : "ks",
+          unitPriceMinor: Math.round(it.unitPriceCzk * 100),
+          vatRate: (it.vatRate as number | undefined) ?? company.defaultVatRate,
+        };
+      });
 
       const customerIco = typeof args.customerIco === "string" ? args.customerIco.trim() : "";
       let customer = {
@@ -484,55 +610,24 @@ async function executeMcpTool(
         throw new Error("Zadejte customerName nebo platné customerIco (pro načtení z ARES).");
       }
 
-      const [accounts, seqs] = await Promise.all([
-        db.select().from(bankAccounts).where(eq(bankAccounts.companyId, company.id)),
-        db
-          .select()
-          .from(numberSequences)
-          .where(and(eq(numberSequences.companyId, company.id), eq(numberSequences.docType, "invoice"))),
-      ]);
+      const [bank] = await db
+        .select()
+        .from(bankAccounts)
+        .where(eq(bankAccounts.companyId, company.id))
+        .orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.createdAt), asc(bankAccounts.id))
+        .limit(1);
 
-      const bank = accounts.find((b) => b.isDefault) ?? accounts[0];
-      const seq = seqs.find((s) => s.isDefault) ?? seqs[0];
-      const year = Number(today.slice(0, 4));
-      let number = `${year}-0001`;
-      if (seq) {
-        number = formatInvoiceNumber(
-          seq.prefix,
-          seq.year,
-          seq.nextNumber,
-          seq.padding,
-          seq.separator,
-        );
-        await db
-          .update(numberSequences)
-          .set({ nextNumber: seq.nextNumber + 1 })
-          .where(eq(numberSequences.id, seq.id));
-      }
-
-      const dueDays =
-        typeof args.dueDays === "number" ? args.dueDays : company.defaultDueDays;
-      const dueDate = addDaysIso(today, dueDays);
+      const issueDate = today;
+      const dueDays = dueDaysArg ?? company.defaultDueDays;
+      const dueDate = addDaysIso(issueDate, dueDays);
       const vatMode: VatMode = !company.vatPayer
         ? "non_vat"
-        : ((args.vatMode as VatMode) ?? "standard");
-      const discountPercent = Math.min(100, Math.max(0, Number(args.discountPercent) || 0));
+        : ((args.vatMode as VatMode | undefined) ?? "standard");
+      const discountPercent = discountArg ?? 0;
       const roundToWhole =
         typeof args.roundToWhole === "boolean" ? args.roundToWhole : company.defaultRounding;
-
-      const normalizedItems = rawItems.map((raw) => {
-        const it = raw as Record<string, unknown>;
-        return {
-          description: String(it.description ?? "").trim() || "Položka",
-          quantityMilli: Math.max(1, Math.round((Number(it.quantity) || 1) * 1000)),
-          unit: typeof it.unit === "string" && it.unit.trim() ? it.unit.trim() : "ks",
-          unitPriceMinor: Math.max(0, Math.round((Number(it.unitPriceCzk) || 0) * 100)),
-          vatRate:
-            it.vatRate === 0 || it.vatRate === 12 || it.vatRate === 21
-              ? it.vatRate
-              : company.defaultVatRate,
-        };
-      });
+      // Ceny přicházejí v Kč (unitPriceCzk), proto je doklad vždy v CZK.
+      const currency = "CZK";
 
       const totals = calculateInvoiceTotals({
         items: normalizedItems,
@@ -542,107 +637,133 @@ async function executeMcpTool(
       });
 
       const iban = bank ? bank.iban || czechAccountToIban(bank.accountNumber, bank.bankCode) : "";
-      const vs = extractVariableSymbol(number);
-      const spayd =
-        iban && totals.totalMinor > 0
-          ? buildSpayd({
-              iban,
-              amountMinor: totals.totalMinor,
-              currency: company.defaultCurrency || "CZK",
-              dueDate,
-              variableSymbol: vs,
-              message: `Faktura ${number}`,
-            })
-          : "";
-
       const now = new Date().toISOString();
       const invoiceId = crypto.randomUUID();
-      const status = args.action === "draft" ? "draft" : "issued";
+      const status = action === "issue" ? "issued" : "draft";
 
-      await db.insert(invoices).values({
-        id: invoiceId,
-        companyId: company.id,
-        sequenceId: seq?.id ?? null,
-        contactId: null,
-        docType: "invoice",
-        number,
-        status,
-        issueDate: today,
-        duzp: today,
-        dueDate,
-        paymentMethod: "bank_transfer",
-        variableSymbol: vs,
-        constantSymbol: "0308",
-        orderNumber: "",
-        discountPercent,
-        currency: company.defaultCurrency || "CZK",
-        vatMode,
-        roundToWhole,
-        showQr: Boolean(iban),
-        noteBefore: company.defaultNoteBefore,
-        noteAfter:
-          typeof args.noteAfter === "string"
-            ? args.noteAfter
-            : company.defaultNoteAfter || "Děkujeme za spolupráci.",
-        supplierSnapshotJson: JSON.stringify({
-          name: company.name,
-          ico: company.ico,
-          dic: company.dic,
-          vatPayer: company.vatPayer,
-          street: company.street,
-          city: company.city,
-          zip: company.zip,
-          country: company.country,
-          email: company.email,
-          phone: company.phone,
-          registryNote: company.registryNote,
-        }),
-        customerSnapshotJson: JSON.stringify(customer),
-        bankSnapshotJson: JSON.stringify(
-          bank
-            ? {
-                label: bank.label,
-                accountNumber: bank.accountNumber,
-                iban,
-                swift: bank.swift,
-              }
-            : { label: "", accountNumber: "", iban: "", swift: "" },
-        ),
-        subtotalMinor: totals.subtotalMinor,
-        vatTotalMinor: totals.vatTotalMinor,
-        roundingMinor: totals.roundingMinor,
-        totalMinor: totals.totalMinor,
-        paidMinor: 0,
-        spaydString: spayd,
-        issuedAt: status === "issued" ? now : null,
-        paidAt: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      for (let i = 0; i < normalizedItems.length; i++) {
-        const it = normalizedItems[i];
-        const calc = totals.items[i];
-        await db.insert(invoiceItems).values({
-          id: crypto.randomUUID(),
-          invoiceId,
-          position: i,
-          description: it.description,
-          quantityMilli: it.quantityMilli,
-          unit: it.unit,
-          unitPriceMinor: it.unitPriceMinor,
-          vatRate: calc.effectiveVatRate,
-          subtotalMinor: calc.subtotalMinor,
-          vatMinor: calc.vatMinor,
-          totalMinor: calc.totalMinor,
+      // Číslo, hlavička a položky v jedné transakci (E03/E04). Koncept dostává číslo stejně
+      // jako ve webovém editoru — sloupec invoices.number je NOT NULL a unikátní ve firmě.
+      const { number, spayd } = await db.transaction(async (tx) => {
+        const allocated = await allocateDocumentNumber(tx, {
+          companyId: company.id,
+          docType: "invoice",
+          issueDate,
         });
-      }
+        const number = allocated.number;
+        const [dup] = await tx
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(and(eq(invoices.companyId, company.id), eq(invoices.number, number)));
+        if (dup) {
+          throw new NumberingError(
+            `Doklad s číslem ${number} už existuje. Zkontrolujte číselnou řadu v nastavení.`,
+            409,
+          );
+        }
+
+        const vs = extractVariableSymbol(number);
+        const spayd =
+          iban && totals.totalMinor > 0
+            ? buildSpayd({
+                iban,
+                amountMinor: totals.totalMinor,
+                currency,
+                dueDate,
+                variableSymbol: vs,
+                message: `Faktura ${number}`,
+              })
+            : "";
+
+        await tx.insert(invoices).values({
+          id: invoiceId,
+          companyId: company.id,
+          sequenceId: allocated.sequenceId,
+          contactId: null,
+          docType: "invoice",
+          number,
+          status,
+          issueDate,
+          duzp: issueDate,
+          dueDate,
+          paymentMethod: "bank_transfer",
+          variableSymbol: vs,
+          constantSymbol: "0308",
+          orderNumber: "",
+          discountPercent,
+          currency,
+          vatMode,
+          roundToWhole,
+          showQr: Boolean(iban),
+          noteBefore: company.defaultNoteBefore,
+          noteAfter:
+            typeof args.noteAfter === "string"
+              ? args.noteAfter
+              : company.defaultNoteAfter || "Děkujeme za spolupráci.",
+          supplierSnapshotJson: JSON.stringify({
+            name: company.name,
+            ico: company.ico,
+            dic: company.dic,
+            vatPayer: company.vatPayer,
+            street: company.street,
+            city: company.city,
+            zip: company.zip,
+            country: company.country,
+            email: company.email,
+            phone: company.phone,
+            registryNote: company.registryNote,
+          }),
+          customerSnapshotJson: JSON.stringify(customer),
+          bankSnapshotJson: JSON.stringify(
+            bank
+              ? {
+                  label: bank.label,
+                  accountNumber: bank.accountNumber,
+                  iban,
+                  swift: bank.swift,
+                }
+              : { label: "", accountNumber: "", iban: "", swift: "" },
+          ),
+          subtotalMinor: totals.subtotalMinor,
+          vatTotalMinor: totals.vatTotalMinor,
+          roundingMinor: totals.roundingMinor,
+          totalMinor: totals.totalMinor,
+          paidMinor: 0,
+          spaydString: spayd,
+          issuedAt: status === "issued" ? now : null,
+          paidAt: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await tx.insert(invoiceItems).values(
+          normalizedItems.map((it, i) => {
+            const calc = totals.items[i];
+            return {
+              id: crypto.randomUUID(),
+              invoiceId,
+              position: i,
+              description: it.description,
+              quantityMilli: it.quantityMilli,
+              unit: it.unit,
+              unitPriceMinor: it.unitPriceMinor,
+              vatRate: calc.effectiveVatRate,
+              subtotalMinor: calc.subtotalMinor,
+              vatMinor: calc.vatMinor,
+              totalMinor: calc.totalMinor,
+            };
+          }),
+        );
+
+        return { number, spayd };
+      });
 
       return {
         id: invoiceId,
         number,
         status,
+        currency,
         customerName: customer.name,
+        issueDate,
         dueDate,
         totalCzk: totals.totalMinor / 100,
         formattedTotal: formatCzk(totals.totalMinor),
@@ -654,64 +775,130 @@ async function executeMcpTool(
     case "record_payment": {
       const invoiceId = typeof args.invoiceId === "string" ? args.invoiceId : "";
       const number = typeof args.number === "string" ? args.number.trim() : "";
-      const amountMinor = Math.round((Number(args.amountCzk) || 0) * 100);
-      if ((!invoiceId && !number) || amountMinor <= 0) {
-        throw new Error("Zadejte invoiceId nebo number a kladnou částku amountCzk.");
+      if (!invoiceId && !number) {
+        throw new Error("Zadejte invoiceId nebo number.");
       }
 
-      const [inv] = await db
-        .select()
-        .from(invoices)
-        .where(
-          and(
-            eq(invoices.companyId, company.id),
-            invoiceId ? eq(invoices.id, invoiceId) : eq(invoices.number, number),
-          ),
-        );
-      if (!inv) throw new Error("Faktura nebyla nalezena.");
-      if (inv.status !== "issued") {
-        throw new Error("Úhradu lze zapsat pouze k vystavené faktuře.");
+      // Částka: buď amount (+ currency, výchozí CZK), nebo amountCzk (= amount v CZK).
+      if (args.amount !== undefined && args.amountCzk !== undefined) {
+        throw new Error("Zadejte buď amount (s currency), nebo amountCzk — ne obojí.");
+      }
+      const rawAmount = args.amount !== undefined ? args.amount : args.amountCzk;
+      if (typeof rawAmount !== "number" || !Number.isFinite(rawAmount) || rawAmount <= 0) {
+        throw new Error("Částka úhrady (amount nebo amountCzk) musí být kladné číslo.");
+      }
+      const amountMinor = Math.round(rawAmount * 100);
+      if (amountMinor <= 0 || Math.abs(rawAmount * 100 - amountMinor) > 1e-6) {
+        throw new Error("Částka úhrady musí být kladná a mít nejvýše 2 desetinná místa.");
+      }
+      if (args.currency !== undefined && args.amountCzk !== undefined) {
+        throw new Error("Argument currency patří k amount; amountCzk je vždy v CZK.");
+      }
+      if (args.currency !== undefined && typeof args.currency !== "string") {
+        throw new Error("Argument currency musí být kód měny (např. CZK, EUR).");
+      }
+      const inputCurrency =
+        typeof args.currency === "string" ? args.currency.trim().toUpperCase() : "CZK";
+
+      let paidAt = today;
+      if (args.paidAt !== undefined) {
+        if (typeof args.paidAt !== "string" || !isRealIsoDate(args.paidAt)) {
+          throw new Error("Argument paidAt musí být platné datum ve tvaru YYYY-MM-DD.");
+        }
+        if (args.paidAt > today) {
+          throw new Error(`Datum úhrady nesmí být v budoucnosti (dnes je ${today}).`);
+        }
+        paidAt = args.paidAt;
+      }
+
+      let method: (typeof PAYMENT_METHODS)[number] = "bank_transfer";
+      if (args.method !== undefined) {
+        if (typeof args.method !== "string" || !isOneOf(PAYMENT_METHODS, args.method)) {
+          throw new Error(
+            `Neplatný argument method. Povolené hodnoty: ${PAYMENT_METHODS.join(", ")}.`,
+          );
+        }
+        method = args.method;
+      }
+      if (args.note !== undefined && typeof args.note !== "string") {
+        throw new Error("Argument note musí být text.");
       }
 
       const now = new Date().toISOString();
-      const paidAt =
-        typeof args.paidAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.paidAt)
-          ? args.paidAt
-          : today;
       const paymentId = crypto.randomUUID();
-      await db.insert(payments).values({
-        id: paymentId,
-        companyId: company.id,
-        amountMinor,
-        currency: inv.currency,
-        paidAt,
-        method: typeof args.method === "string" ? args.method : "bank_transfer",
-        variableSymbol: inv.variableSymbol,
-        note: typeof args.note === "string" ? args.note : "Zapsáno přes MCP",
-        createdAt: now,
+
+      // Zámek faktury (FOR UPDATE) brání souběžnému přeplacení; vše v jedné transakci.
+      const outcome = await db.transaction(async (tx) => {
+        const [inv] = await tx
+          .select()
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.companyId, company.id),
+              invoiceId ? eq(invoices.id, invoiceId) : eq(invoices.number, number),
+            ),
+          )
+          .for("update");
+        if (!inv) throw new Error("Faktura nebyla nalezena.");
+        if (inv.status !== "issued") {
+          throw new Error("Úhradu lze zapsat pouze k vystavené faktuře.");
+        }
+        if (inv.docType === "quote" || inv.totalMinor <= 0) {
+          throw new Error("K tomuto dokladu nelze zapsat úhradu.");
+        }
+        if (inputCurrency !== inv.currency) {
+          throw new Error(
+            `Faktura ${inv.number} je v měně ${inv.currency}, částka byla zadána v ${inputCurrency}. Zadejte amount a currency: "${inv.currency}".`,
+          );
+        }
+
+        const remainingMinor = Math.max(0, inv.totalMinor - inv.paidMinor);
+        if (remainingMinor <= 0) {
+          throw new Error(`Faktura ${inv.number} je již plně uhrazena.`);
+        }
+        if (amountMinor > remainingMinor) {
+          throw new Error(
+            `Částka ${formatCzk(amountMinor, { currency: inv.currency })} převyšuje zbývající dlužnou částku ${formatCzk(remainingMinor, { currency: inv.currency })}.`,
+          );
+        }
+
+        await tx.insert(payments).values({
+          id: paymentId,
+          companyId: company.id,
+          amountMinor,
+          currency: inv.currency,
+          paidAt,
+          method,
+          variableSymbol: inv.variableSymbol,
+          note: typeof args.note === "string" ? args.note : "Zapsáno přes MCP",
+          createdAt: now,
+        });
+        await tx.insert(paymentAllocations).values({
+          id: crypto.randomUUID(),
+          paymentId,
+          invoiceId: inv.id,
+          amountMinor,
+          createdAt: now,
+        });
+
+        const allocs = await tx
+          .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+          .from(paymentAllocations)
+          .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .where(eq(paymentAllocations.invoiceId, inv.id));
+
+        const paidMinor = allocs.reduce((a, x) => a + x.amountMinor, 0);
+        const latestPaidAt = allocs.map((x) => x.paidAt).sort().at(-1) ?? paidAt;
+
+        await tx
+          .update(invoices)
+          .set({ paidMinor, paidAt: latestPaidAt, updatedAt: now })
+          .where(eq(invoices.id, inv.id));
+
+        return { inv, paidMinor, latestPaidAt };
       });
-      await db.insert(paymentAllocations).values({
-        id: crypto.randomUUID(),
-        paymentId,
-        invoiceId: inv.id,
-        amountMinor,
-        createdAt: now,
-      });
 
-      const allocs = await db
-        .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
-        .from(paymentAllocations)
-        .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-        .where(eq(paymentAllocations.invoiceId, inv.id));
-
-      const paidMinor = allocs.reduce((a, x) => a + x.amountMinor, 0);
-      const latestPaidAt = allocs.map((x) => x.paidAt).sort().at(-1) ?? paidAt;
-
-      await db
-        .update(invoices)
-        .set({ paidMinor, paidAt: latestPaidAt, updatedAt: now })
-        .where(eq(invoices.id, inv.id));
-
+      const { inv, paidMinor, latestPaidAt } = outcome;
       const derived = deriveInvoiceStatus(
         { ...inv, paidMinor, paidAt: latestPaidAt },
         today,
@@ -721,6 +908,9 @@ async function executeMcpTool(
         ok: true,
         paymentId,
         invoiceNumber: inv.number,
+        currency: inv.currency,
+        paidAmount: paidMinor / 100,
+        remainingAmount: derived.remainingMinor / 100,
         paidCzk: paidMinor / 100,
         remainingCzk: derived.remainingMinor / 100,
         status: derived.derived,

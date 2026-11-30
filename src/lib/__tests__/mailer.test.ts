@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getEmailProviderInfo, sendTransactionalEmail } from "../mailer";
 
-describe("mailer — Cloudflare Email Sending & Resend", () => {
+describe("mailer — Cloudflare Email Sending", () => {
   const origEnv = { ...process.env };
 
   afterEach(() => {
@@ -13,7 +13,6 @@ describe("mailer — Cloudflare Email Sending & Resend", () => {
     process.env.CLOUDFLARE_ACCOUNT_ID = "acc-123";
     process.env.CLOUDFLARE_EMAIL_API_TOKEN = "cf-secret-token";
     process.env.MAIL_FROM = "fakturace@manymi.cz";
-    delete process.env.RESEND_API_KEY;
 
     expect(getEmailProviderInfo()).toEqual({
       configured: true,
@@ -78,36 +77,9 @@ describe("mailer — Cloudflare Email Sending & Resend", () => {
     });
   });
 
-  it("použije Resend jako fallback když není nastavený Cloudflare", async () => {
-    delete process.env.CLOUDFLARE_ACCOUNT_ID;
-    delete process.env.CLOUDFLARE_EMAIL_API_TOKEN;
-    process.env.RESEND_API_KEY = "re_test_123";
-    process.env.MAIL_FROM = "fakturace@manymi.cz";
-
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ id: "re-msg-1" }), { status: 200 }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const res = await sendTransactionalEmail({
-      to: "klient@example.cz",
-      subject: "Test",
-      text: "Ahoj",
-      fromName: "Manymi",
-    });
-
-    expect(res).toMatchObject({
-      delivered: true,
-      provider: "resend",
-      status: "sent",
-      providerMessageId: "re-msg-1",
-    });
-  });
-
   it("vrací queued_no_provider když není nastaven žádný poskytovatel", async () => {
     delete process.env.CLOUDFLARE_ACCOUNT_ID;
     delete process.env.CLOUDFLARE_EMAIL_API_TOKEN;
-    delete process.env.RESEND_API_KEY;
 
     expect(getEmailProviderInfo().configured).toBe(false);
     const res = await sendTransactionalEmail({

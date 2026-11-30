@@ -5,9 +5,9 @@ Technický přehled současné implementace české fakturace. Design systém je
 ## 1. Stack a autentizace
 
 - **Next.js 15 (App Router), React 19, TypeScript**, Tailwind CSS 4 a komponenty Radix UI.
-- **Clerk (`@clerk/nextjs` v7)** spravuje identity a sessions. Přihlášení je na `/sign-in/[[...sign-in]]`; `/sign-up/[[...sign-up]]` přesměruje na `/sign-in` v middleware i v samotné stránce. Vlastní login/register endpointy ani ukládání hesel aplikace nemá.
-- `src/middleware.ts` používá `clerkMiddleware` a `auth.protect()`. Veřejné vůči Clerk jsou `/sign-in(.*)`, `/api/health` a `/api/mcp`; MCP má vlastní Bearer autentizaci. Bez konfigurace Clerk middleware propouští požadavky, ale aplikační layout přesměruje na přihlášení a `getAuthContext()` vrací `null`.
-- `src/lib/auth.ts` propojuje `clerkUserId` s členstvím ve firmách (`owner` / `accountant`), přijímá pozvánky, vytváří výchozí firmu a načítá aktivní firmu z preferencí. `src/lib/access.ts` kontroluje e-mailový allowlist `ALLOWED_EMAILS` (s výchozím povoleným účtem); `clerk-config.ts` ověřuje konfiguraci klíčů. API handlery kontrolují firemní kontext přes `getAuthContext()`.
+- **Better Auth** (`better-auth`) spravuje identity a sessions přímo v naší EU databázi (tabulky `auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`, `auth_rate_limits`). Konfigurace je v `src/lib/better-auth.ts` (e-mail + heslo s povinným ověřením e-mailu, volitelně Google, rate limiting v DB, telemetrie vypnutá), handler na `/api/auth/[...all]`. Stránky: `/sign-in`, `/sign-up`, `/zapomenute-heslo`, `/nove-heslo`, `/souhlas`, `/ucet`.
+- `src/middleware.ts` dělá optimistickou kontrolu session cookie (`manymi.session_token`) a CSRF kontrolu originu u zápisových `/api/*` požadavků. Veřejné cesty jsou v jednom seznamu `PUBLIC_PATHS` (přihlášení, právní stránky, `/api/auth`, `/api/health`, `/api/mcp`); MCP má vlastní Bearer autentizaci.
+- `src/lib/auth.ts` ověří session (`getSessionUser`), propojí `userId` s členstvím ve firmách (`owner` / `accountant`), přijímá pozvánky (atomicky, jednorázově), vytváří výchozí firmu a načítá aktivní firmu z preferencí. `(app)/layout.tsx` vyžaduje souhlas s aktuální verzí právních dokumentů (`legal_acceptances`). `src/lib/access.ts` kontroluje `ALLOWED_EMAILS` (`*` = otevřená registrace), `src/lib/permissions.ts` role a vlastnictví odkazovaných záznamů. API handlery kontrolují firemní kontext přes `getAuthContext()`.
 - **PostgreSQL (Supabase), Drizzle ORM a `postgres`**. Klient v `src/db/index.ts` vzniká líně; `ensureDatabaseReady()` inicializuje schéma pomocí SQL pod advisory lockem. Pro serverless se používá transaction pooler s `prepare: false`.
 - **PDFKit + lokální fonty** generují vektorové A4 PDF; `qrcode` kóduje skutečný SPAYD QR. ČNB poskytuje měnové kurzy, ARES údaje firem, `mailer.ts` odesílání e-mailů. Vitest pokrývá doménu, PDF a MCP.
 
@@ -40,9 +40,9 @@ Technický přehled současné implementace české fakturace. Design systém je
 
 | Tabulky | Účel |
 | --- | --- |
-| `user_preferences` | Aktivní firma podle `clerkUserId`. |
+| `user_preferences` | Aktivní firma podle `userId` (sloupec `clerk_user_id`). |
 | `companies` | Právní údaje a výchozí fakturační/e-mailové nastavení firmy. |
-| `company_memberships` | Členství identity Clerk ve firmě a role. |
+| `company_memberships` | Členství uživatele ve firmě a role (sloupec `clerk_user_id` = ID z `auth_users`). |
 | `company_invitations` | Pozvánky podle e-mailu, role a přijetí. |
 | `bank_accounts` | Firemní účty, IBAN, SWIFT a měna. |
 | `number_sequences` | Číselné řady podle firmy, typu dokladu, prefixu a roku. |
@@ -87,7 +87,7 @@ src/
 │   ├── index.ts                      # lazy klient a SQL bootstrap
 │   └── schema.ts                     # Drizzle tabulky a typy
 ├── lib/
-│   ├── auth.ts, access.ts, clerk-config.ts
+│   ├── auth.ts, better-auth.ts, access.ts, permissions.ts, account.ts, legal/
 │   ├── domain/                       # money, czech, ares, cnb, exports,
 │   │                                 # invoice-status, recurring, bank-and-inbox
 │   │   └── __tests__/

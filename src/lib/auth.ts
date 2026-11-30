@@ -1,21 +1,24 @@
 import crypto from "node:crypto";
 import { cache } from "react";
-import { auth, currentUser } from "@clerk/nextjs/server";
+import { headers } from "next/headers";
 import { eq, and, asc } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   companies,
   companyInvitations,
   companyMemberships,
+  legalAcceptances,
   numberSequences,
   userPreferences,
   type Company,
 } from "@/db/schema";
-import { isClerkConfigured } from "./clerk-config";
+import { auth } from "./better-auth";
 import { isEmailAllowed } from "./access";
+import { LEGAL_DOCUMENTS_VERSION } from "./legal/config";
+import { isInvitationExpired, isKnownRole } from "./permissions";
 
 export interface AuthContext {
-  clerkUserId: string;
+  userId: string;
   userEmail: string;
   userName: string;
   activeCompany: Company;
@@ -23,80 +26,11 @@ export interface AuthContext {
   role: string;
 }
 
-interface CachedClerkProfile {
-  email: string;
-  name: string;
-  expiresAt: number;
-}
-
-const CLERK_PROFILE_TTL_MS = 5 * 60 * 1000; // 5 min in-memory cache per warm instance
 const INVITE_CHECK_TTL_MS = 60 * 1000; // 1 min throttle for pending-invite scan
 
 const globalAuthCache = globalThis as unknown as {
-  __manymiClerkProfiles?: Map<string, CachedClerkProfile>;
   __manymiInviteChecks?: Map<string, number>;
-  __manymiAvatarSynced?: Set<string>;
 };
-
-function getAvatarSyncSet(): Set<string> {
-  if (!globalAuthCache.__manymiAvatarSynced) {
-    globalAuthCache.__manymiAvatarSynced = new Set();
-  }
-  return globalAuthCache.__manymiAvatarSynced;
-}
-
-async function syncGoogleAvatarToClerk(userId: string): Promise<void> {
-  const secret = process.env.CLERK_SECRET_KEY?.trim();
-  if (!secret) return;
-  const synced = getAvatarSyncSet();
-  if (synced.has(userId)) return;
-  synced.add(userId);
-
-  try {
-    const tokenRes = await fetch(
-      `https://api.clerk.com/v1/users/${encodeURIComponent(userId)}/oauth_access_tokens/oauth_google`,
-      { headers: { Authorization: `Bearer ${secret}` } },
-    );
-    if (!tokenRes.ok) return;
-    const tokens = (await tokenRes.json()) as Array<{ token?: string }>;
-    const accessToken = tokens[0]?.token;
-    if (!accessToken) return;
-
-    const infoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!infoRes.ok) return;
-    const info = (await infoRes.json()) as { picture?: string };
-    const pictureUrl = info.picture?.trim();
-    if (!pictureUrl) return;
-
-    const imgRes = await fetch(pictureUrl);
-    if (!imgRes.ok) return;
-    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-    const buf = await imgRes.arrayBuffer();
-    const ext = contentType.includes("png") ? "png" : "jpg";
-
-    const form = new FormData();
-    form.append("file", new Blob([buf], { type: contentType }), `avatar.${ext}`);
-    await fetch(
-      `https://api.clerk.com/v1/users/${encodeURIComponent(userId)}/profile_image`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${secret}` },
-        body: form,
-      },
-    );
-  } catch {
-    // Non-blocking best-effort avatar sync
-  }
-}
-
-function getProfileCache(): Map<string, CachedClerkProfile> {
-  if (!globalAuthCache.__manymiClerkProfiles) {
-    globalAuthCache.__manymiClerkProfiles = new Map();
-  }
-  return globalAuthCache.__manymiClerkProfiles;
-}
 
 function getInviteCheckCache(): Map<string, number> {
   if (!globalAuthCache.__manymiInviteChecks) {
@@ -105,39 +39,40 @@ function getInviteCheckCache(): Map<string, number> {
   return globalAuthCache.__manymiInviteChecks;
 }
 
-async function resolveClerkProfile(userId: string): Promise<{ email: string; name: string }> {
-  const now = Date.now();
-  const profileCache = getProfileCache();
-  const cached = profileCache.get(userId);
-  if (cached && cached.expiresAt > now) {
-    return { email: cached.email, name: cached.name };
-  }
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+  image: string | null;
+}
 
-  const user = await currentUser();
-  if (user && !user.hasImage) {
-    const hasGoogle = user.externalAccounts?.some((a) => a.provider === "oauth_google");
-    if (hasGoogle) {
-      void syncGoogleAvatarToClerk(userId);
-    }
-  }
-  const email =
-    user?.primaryEmailAddress?.emailAddress ??
-    user?.emailAddresses?.[0]?.emailAddress ??
-    "";
-  const name =
-    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() ||
-    user?.username ||
-    email.split("@")[0] ||
-    "Uživatel";
+/** Ověřená session z EU databáze (Better Auth), deduplikovaná v rámci požadavku. */
+export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
+  await ensureDatabaseReady();
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session?.user) return null;
+  const email = session.user.email ?? "";
+  const name = session.user.name?.trim() || email.split("@")[0] || "Uživatel";
+  return { id: session.user.id, email, name, image: session.user.image ?? null };
+});
 
-  if (email) {
-    profileCache.set(userId, { email, name, expiresAt: now + CLERK_PROFILE_TTL_MS });
-  }
-  return { email, name };
+export async function hasAcceptedCurrentLegalDocuments(userId: string): Promise<boolean> {
+  await ensureDatabaseReady();
+  const rows = await db
+    .select({ id: legalAcceptances.id })
+    .from(legalAcceptances)
+    .where(
+      and(
+        eq(legalAcceptances.userId, userId),
+        eq(legalAcceptances.documentsVersion, LEGAL_DOCUMENTS_VERSION),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 export async function provisionDefaultCompanyForUser(
-  clerkUserId: string,
+  userId: string,
   userName: string,
   userEmail: string,
 ): Promise<Company> {
@@ -177,7 +112,7 @@ export async function provisionDefaultCompanyForUser(
     db.insert(companyMemberships).values({
       id: crypto.randomUUID(),
       companyId,
-      clerkUserId,
+      userId,
       role: "owner",
       createdAt: now,
     }),
@@ -196,12 +131,12 @@ export async function provisionDefaultCompanyForUser(
     db
       .insert(userPreferences)
       .values({
-        clerkUserId,
+        userId,
         activeCompanyId: companyId,
         updatedAt: now,
       })
       .onConflictDoUpdate({
-        target: userPreferences.clerkUserId,
+        target: userPreferences.userId,
         set: { activeCompanyId: companyId, updatedAt: now },
       }),
   ]);
@@ -214,14 +149,10 @@ export async function provisionDefaultCompanyForUser(
 }
 
 async function computeAuthContext(): Promise<AuthContext | null> {
-  if (!isClerkConfigured()) {
-    return null;
-  }
+  const sessionUser = await getSessionUser();
+  if (!sessionUser) return null;
 
-  const [{ userId }] = await Promise.all([auth(), ensureDatabaseReady()]);
-  if (!userId) return null;
-
-  const { email: userEmail, name: userName } = await resolveClerkProfile(userId);
+  const { id: userId, email: userEmail, name: userName } = sessionUser;
   if (!isEmailAllowed(userEmail)) {
     return null;
   }
@@ -243,22 +174,45 @@ async function computeAuthContext(): Promise<AuthContext | null> {
         ),
       );
     for (const inv of pendingInvites) {
-      await Promise.all([
-        db
+      // Neplatné (neznámá role) nebo prošlé pozvánky se uzavřou a nikdy nepřijmou.
+      const invalidStatus = !isKnownRole(inv.role)
+        ? "invalid"
+        : isInvitationExpired(inv.createdAt)
+          ? "expired"
+          : null;
+      if (invalidStatus) {
+        await db
+          .update(companyInvitations)
+          .set({ status: invalidStatus })
+          .where(
+            and(eq(companyInvitations.id, inv.id), eq(companyInvitations.status, "pending")),
+          );
+        continue;
+      }
+
+      // Atomické a jednorázové přijetí: členství vznikne jen tehdy, pokud tento
+      // požadavek pozvánku skutečně převedl z "pending" na "accepted".
+      // Existující členství (a jeho role) se nemění.
+      await db.transaction(async (tx) => {
+        const [claimed] = await tx
+          .update(companyInvitations)
+          .set({ status: "accepted" })
+          .where(
+            and(eq(companyInvitations.id, inv.id), eq(companyInvitations.status, "pending")),
+          )
+          .returning({ companyId: companyInvitations.companyId, role: companyInvitations.role });
+        if (!claimed || !isKnownRole(claimed.role)) return;
+        await tx
           .insert(companyMemberships)
           .values({
             id: crypto.randomUUID(),
-            companyId: inv.companyId,
-            clerkUserId: userId,
-            role: inv.role,
+            companyId: claimed.companyId,
+            userId: userId,
+            role: claimed.role,
             createdAt: new Date().toISOString(),
           })
-          .onConflictDoNothing(),
-        db
-          .update(companyInvitations)
-          .set({ status: "accepted" })
-          .where(eq(companyInvitations.id, inv.id)),
-      ]);
+          .onConflictDoNothing();
+      });
     }
   }
 
@@ -270,12 +224,12 @@ async function computeAuthContext(): Promise<AuthContext | null> {
       })
       .from(companyMemberships)
       .innerJoin(companies, eq(companyMemberships.companyId, companies.id))
-      .where(eq(companyMemberships.clerkUserId, userId))
+      .where(eq(companyMemberships.userId, userId))
       .orderBy(asc(companies.createdAt)),
     db
       .select()
       .from(userPreferences)
-      .where(eq(userPreferences.clerkUserId, userId)),
+      .where(eq(userPreferences.userId, userId)),
   ]);
 
   let userCompanies = memberships.map((m) => m.company);
@@ -296,23 +250,23 @@ async function computeAuthContext(): Promise<AuthContext | null> {
     await db
       .insert(userPreferences)
       .values({
-        clerkUserId: userId,
+        userId: userId,
         activeCompanyId: activeCompany.id,
         updatedAt: now,
       })
       .onConflictDoUpdate({
-        target: userPreferences.clerkUserId,
+        target: userPreferences.userId,
         set: { activeCompanyId: activeCompany.id, updatedAt: now },
       });
   }
 
   return {
-    clerkUserId: userId,
+    userId: userId,
     userEmail,
     userName,
     activeCompany,
     companies: userCompanies,
-    role: roleByCompany.get(activeCompany.id) ?? "owner",
+    role: roleByCompany.get(activeCompany.id) ?? "accountant",
   };
 }
 
@@ -320,7 +274,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
 export const getAuthContext = cache(computeAuthContext);
 
 export async function switchActiveCompany(
-  clerkUserId: string,
+  userId: string,
   companyId: string,
 ): Promise<boolean> {
   await ensureDatabaseReady();
@@ -329,7 +283,7 @@ export async function switchActiveCompany(
     .from(companyMemberships)
     .where(
       and(
-        eq(companyMemberships.clerkUserId, clerkUserId),
+        eq(companyMemberships.userId, userId),
         eq(companyMemberships.companyId, companyId),
       ),
     );
@@ -339,12 +293,12 @@ export async function switchActiveCompany(
   await db
     .insert(userPreferences)
     .values({
-      clerkUserId,
+      userId,
       activeCompanyId: companyId,
       updatedAt: now,
     })
     .onConflictDoUpdate({
-      target: userPreferences.clerkUserId,
+      target: userPreferences.userId,
       set: { activeCompanyId: companyId, updatedAt: now },
     });
   return true;
