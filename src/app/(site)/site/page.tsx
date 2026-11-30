@@ -128,12 +128,12 @@ const AI_PROMPTS = [
 
 const AI_STEPS = [
   {
-    title: "Vygenerujte API klíč",
-    body: "V Manymi v Nastavení → MCP & API. Klíč patří vždy jedné firmě a kdykoli ho zrušíte.",
+    title: "Přidejte konektor",
+    body: "V Claudovi nebo ChatGPT přidejte vlastní konektor s adresou app.manymi.cz/api/mcp. Žádný API klíč není potřeba.",
   },
   {
-    title: "Připojte Manymi k asistentovi",
-    body: "Vložte adresu MCP serveru a klíč. Ukázkovou konfiguraci najdete přímo v aplikaci.",
+    title: "Přihlaste se a vyberte firmu",
+    body: "Asistent vás pošle do Manymi. Vyberete firmu a povolíte přístup, odpojit ho jde kdykoli v Nastavení.",
   },
   {
     title: "Pište česky",
@@ -167,7 +167,7 @@ const FAQ = [
   },
   {
     q: "Uvidí AI asistent všechna moje data?",
-    a: "Jen data firmy, ke které patří API klíč. Klíčů můžete mít víc a každý v Nastavení kdykoli zrušíte. Asistent pak k Manymi okamžitě ztratí přístup.",
+    a: "Jen data firmy, kterou při připojení vyberete. Přístup můžete v Nastavení kdykoli odpojit a asistent ho okamžitě ztratí.",
   },
   {
     q: "Je Manymi pro plátce i neplátce DPH?",
