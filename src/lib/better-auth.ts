@@ -14,6 +14,7 @@ import { isEmailAllowed } from "./access";
 import { AUTH_COOKIE_PREFIX } from "./auth-constants";
 import { LEGAL_DOCUMENTS_VERSION, OPERATOR } from "./legal/config";
 import { sendTransactionalEmail } from "./mailer";
+import { APP_URL } from "./site-urls";
 import {
   MCP_COMPANY_CLAIM,
   MCP_RESOURCE,
@@ -127,7 +128,8 @@ async function selectedMemberCompanyId(userId: string): Promise<string | undefin
 
 export const auth = betterAuth({
   appName: OPERATOR.serviceName,
-  baseURL: process.env.BETTER_AUTH_URL,
+  // Bez BETTER_AUTH_URL (testy, CI) použijeme adresu aplikace; OAuth issuer ji potřebuje vždy.
+  baseURL: process.env.BETTER_AUTH_URL?.trim() || APP_URL,
   secret: process.env.BETTER_AUTH_SECRET,
   trustedOrigins: TRUSTED_ORIGINS,
   database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
