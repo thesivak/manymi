@@ -1,6 +1,7 @@
 import postgres, { type Sql } from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
+import { serializeUnparameterized } from "./serialize-unparameterized";
 import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 
 const globalForDb = globalThis as unknown as {
@@ -27,15 +28,17 @@ function getSqlClient(): Sql {
   if (!globalForDb.__manymiSql) {
     const url = getDatabaseUrl();
     const isLocal = url.includes("localhost") || url.includes("127.0.0.1");
-    globalForDb.__manymiSql = postgres(url, {
-      prepare: false,
-      ssl: isLocal ? false : "require",
-      onnotice: () => {},
-      max: process.env.VERCEL ? 2 : 5,
-      idle_timeout: 10,
-      max_lifetime: 300,
-      connect_timeout: 15,
-    });
+    globalForDb.__manymiSql = serializeUnparameterized(
+      postgres(url, {
+        prepare: false,
+        ssl: isLocal ? false : "require",
+        onnotice: () => {},
+        max: process.env.VERCEL ? 2 : 5,
+        idle_timeout: 10,
+        max_lifetime: 300,
+        connect_timeout: 15,
+      }),
+    );
   }
   return globalForDb.__manymiSql;
 }
