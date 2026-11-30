@@ -29,6 +29,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
+import { AiConnections } from "@/components/AiConnections";
 import type { BankAccount, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
 import { APP_URL } from "@/lib/site-urls";
@@ -1389,8 +1390,10 @@ export function SettingsClient({
             </div>
 
             <div className="space-y-5">
+              <AiConnections onToast={showToast} />
+
               <div>
-                <h3 className="mb-2.5 text-sm font-bold">Ukázka konfigurace MCP klienta</h3>
+                <h3 className="mb-2.5 text-sm font-bold">Ruční konfigurace s API klíčem</h3>
                 <pre className="mono text-xs rounded-[3px] border border-border bg-card p-4 overflow-x-auto leading-relaxed">{`{
   "mcpServers": {
     "manymi": {

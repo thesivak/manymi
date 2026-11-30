@@ -68,6 +68,10 @@ export const SUBPROCESSORS: Subprocessor[] = [
 /** Nezávislí poskytovatelé, které uživatel zapojí sám (nejsou to naši zpracovatelé). */
 export const USER_INITIATED_SERVICES = [
   {
+    name: "AI asistenti připojení přes MCP (např. Claude, ChatGPT, Grok)",
+    note: "Jen pokud uživatel asistenta sám připojí a povolí mu přístup k vybrané firmě. Poskytovatel asistenta je samostatným správcem; přístup lze kdykoli odpojit v Nastavení.",
+  },
+  {
     name: "Google (Přihlášení přes Google)",
     note: "Jen pokud se uživatel rozhodne přihlásit účtem Google. Google je samostatným správcem.",
   },

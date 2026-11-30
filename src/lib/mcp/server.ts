@@ -956,10 +956,17 @@ async function executeMcpTool(
   }
 }
 
+export interface McpRequestOptions {
+  /** Nástroje, které smí volající použít (OAuth scopes). Bez omezení = API klíč s plným přístupem. */
+  allowedTools?: ReadonlySet<string>;
+}
+
 export async function handleMcpJsonRpc(
   company: Company,
   body: Record<string, unknown>,
+  options: McpRequestOptions = {},
 ): Promise<Record<string, unknown> | null> {
+  const isAllowed = (name: string) => !options.allowedTools || options.allowedTools.has(name);
   const id = body.id ?? null;
   const method = typeof body.method === "string" ? body.method : "";
   const params = (body.params ?? {}) as Record<string, unknown>;
@@ -991,13 +998,28 @@ export async function handleMcpJsonRpc(
     return {
       jsonrpc: "2.0",
       id,
-      result: { tools: MCP_TOOLS },
+      result: { tools: MCP_TOOLS.filter((tool) => isAllowed(tool.name)) },
     };
   }
 
   if (method === "tools/call") {
     const toolName = typeof params.name === "string" ? params.name : "";
     const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
+    if (!isAllowed(toolName)) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Nástroj ${toolName} vyžaduje oprávnění k zápisu (manymi:write). Připojte asistenta znovu a povolte vystavování faktur.`,
+            },
+          ],
+        },
+      };
+    }
     const result = await callMcpTool(company, toolName, toolArgs);
     return { jsonrpc: "2.0", id, result };
   }

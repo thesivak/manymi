@@ -3,12 +3,27 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
+import { jwt } from "better-auth/plugins";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { mcp } from "@better-auth/mcp";
+import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { authSchema, legalAcceptances } from "@/db/schema";
-import { isEmailAllowed } from "./access";
+import { authSchema, companyMemberships, legalAcceptances, userPreferences } from "@/db/schema";
+import { hasAccess } from "./access-db";
 import { AUTH_COOKIE_PREFIX } from "./auth-constants";
 import { LEGAL_DOCUMENTS_VERSION, OPERATOR } from "./legal/config";
 import { sendTransactionalEmail } from "./mailer";
+import { APP_URL } from "./site-urls";
+import {
+  MCP_COMPANY_CLAIM,
+  MCP_RESOURCE,
+  MCP_SCOPE_READ,
+  MCP_SCOPE_WRITE,
+  OAUTH_COMPANY_PAGE,
+  OAUTH_CONSENT_PAGE,
+  OAUTH_SCOPES,
+} from "./oauth-mcp";
 
 /**
  * Přihlašování běží celé v naší aplikaci (Vercel fra1) a ukládá se do EU databáze
@@ -93,13 +108,34 @@ const TRUSTED_ORIGINS = [
     .filter(Boolean),
 ];
 
+/**
+ * Firma, se kterou uživatel právě pracuje (vybraná na stránce /oauth/firma), pokud je
+ * stále jejím členem. Slouží jako reference souhlasu a claim v přístupovém tokenu MCP.
+ */
+async function selectedMemberCompanyId(userId: string): Promise<string | undefined> {
+  await ensureDatabaseReady();
+  const [pref] = await db
+    .select({ companyId: userPreferences.activeCompanyId })
+    .from(userPreferences)
+    .where(eq(userPreferences.userId, userId));
+  if (!pref?.companyId) return undefined;
+  const [membership] = await db
+    .select({ id: companyMemberships.id })
+    .from(companyMemberships)
+    .where(and(eq(companyMemberships.companyId, pref.companyId), eq(companyMemberships.userId, userId)));
+  return membership ? pref.companyId : undefined;
+}
+
 export const auth = betterAuth({
   appName: OPERATOR.serviceName,
-  baseURL: process.env.BETTER_AUTH_URL,
+  // Bez BETTER_AUTH_URL (testy, CI) použijeme adresu aplikace; OAuth issuer ji potřebuje vždy.
+  baseURL: process.env.BETTER_AUTH_URL?.trim() || APP_URL,
   secret: process.env.BETTER_AUTH_SECRET,
   trustedOrigins: TRUSTED_ORIGINS,
   database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
   telemetry: { enabled: false },
+  // JWT plugin podepisuje jen přístupové tokeny OAuth; vlastní /token endpoint pro session JWT vypínáme.
+  disabledPaths: ["/token"],
   advanced: {
     cookiePrefix: AUTH_COOKIE_PREFIX,
     database: { generateId: () => crypto.randomUUID() },
@@ -118,6 +154,7 @@ export const auth = betterAuth({
       "/sign-up/email": { window: 60, max: 3 },
       "/request-password-reset": { window: 60, max: 3 },
       "/send-verification-email": { window: 60, max: 3 },
+      "/oauth2/register": { window: 60, max: 10 },
     },
   },
   emailAndPassword: {
@@ -171,7 +208,7 @@ export const auth = betterAuth({
     user: {
       create: {
         before: async (user, ctx) => {
-          if (!isEmailAllowed(user.email)) {
+          if (!(await hasAccess(user.email))) {
             throw new APIError("BAD_REQUEST", {
               message: "Registrace je zatím dostupná jen pro pozvané uživatele.",
             });
@@ -197,7 +234,40 @@ export const auth = betterAuth({
       },
     },
   },
-  plugins: [nextCookies()],
+  plugins: [
+    jwt({ disableSettingJwtHeader: true }),
+    // OAuth 2.1 server pro MCP: AI asistenti (Claude, ChatGPT, Grok…) se připojí tlačítkem
+    // „Připojit“ — discovery (RFC 9728/8414), registrace klienta (DCR nebo CIMD), PKCE.
+    mcp({
+      resource: MCP_RESOURCE,
+      loginPage: "/sign-in",
+      consentPage: OAUTH_CONSENT_PAGE,
+      scopes: [...OAUTH_SCOPES],
+      allowDynamicClientRegistration: true,
+      allowUnauthenticatedClientRegistration: true,
+      clientRegistrationDefaultApplicationType: "infer",
+      clientRegistrationDefaultScopes: ["openid", "offline_access", MCP_SCOPE_READ, MCP_SCOPE_WRITE],
+      clientRegistrationAllowedScopes: [...OAUTH_SCOPES],
+      postLogin: {
+        page: OAUTH_COMPANY_PAGE,
+        // Uživatel vždy výslovně vybere firmu, ke které asistent dostane přístup.
+        shouldRedirect: async ({ user, isContinuation }) => {
+          if (!isContinuation) return true;
+          return !(await selectedMemberCompanyId(user.id));
+        },
+        consentReferenceId: async ({ user }) => {
+          const companyId = await selectedMemberCompanyId(user.id);
+          if (!companyId) {
+            throw new APIError("BAD_REQUEST", { message: "Vyberte firmu, ke které chcete asistentovi povolit přístup." });
+          }
+          return companyId;
+        },
+      },
+      customAccessTokenClaims: ({ referenceId }) => (referenceId ? { [MCP_COMPANY_CLAIM]: referenceId } : {}),
+    }),
+    cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
+    nextCookies(),
+  ],
 });
 
 export type AuthSession = typeof auth.$Infer.Session;

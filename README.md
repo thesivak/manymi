@@ -35,7 +35,19 @@ pnpm build && pnpm start     # produkční build a spuštění
 
 - **manymi.cz:** landing page s ceníkem (`src/app/(site)/site`; middleware přepisuje `/` na `/site`), waitlist (`/waitlist`) a právní stránky. Ostatní cesty se přesměrují (308) na aplikaci, `/api/*` zůstává dostupné kvůli existujícím MCP klientům.
 - **app.manymi.cz:** samotná aplikace. Lokálně a na Vercel preview běží aplikace na `/` a landing page na `/site`.
-- **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvánka = přidat e-mail do `ALLOWED_EMAILS` na Vercelu a poslat odkaz `https://app.manymi.cz/sign-up`.
+- **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvání: **Nastavení → Waitlist** (`/nastaveni/waitlist`, jen pro `OPERATOR_ADMIN_EMAILS`, výchozí mirek@sivak.ai). Pošle e-mail s odkazem na registraci a pozvaný smí rovnou do aplikace, bez úpravy `ALLOWED_EMAILS`.
+
+## AI asistenti (MCP) a OAuth
+
+- **MCP server:** `https://app.manymi.cz/api/mcp`.
+- **Přístup přes OAuth 2.1 (doporučeno):** v Claudovi nebo ChatGPT se přidá vlastní konektor s touto adresou.
+  - Klient si najde server přes `/.well-known/oauth-protected-resource` (RFC 9728) a `/.well-known/oauth-authorization-server` (RFC 8414).
+  - Zaregistruje se sám, přes DCR nebo CIMD.
+  - Uživatel se přihlásí, vybere firmu (`/oauth/firma`) a potvrdí souhlas (`/oauth/souhlas`).
+  - Přístupový token je JWT s audience MCP serveru a claimem `manymi_company_id`. Implementace: `@better-auth/mcp` a `src/lib/mcp/oauth-auth.ts`.
+- **Scopes:** `manymi:read` (čtení) a `manymi:write` (vystavení faktury, zápis úhrady).
+- **Odpojení:** asistenta lze odpojit v Nastavení → MCP & API. MCP endpoint u každého požadavku ověřuje platný souhlas, takže odpojení platí okamžitě.
+- **API klíč (ruční konfigurace):** firemní API klíč `mnm_live_…` dál funguje s plným přístupem.
 
 ## Nasazování a CI
 

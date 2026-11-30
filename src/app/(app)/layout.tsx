@@ -4,7 +4,7 @@ import { SignOutButton } from "@/components/auth/SignOutButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { getAuthContext, getSessionUser, hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
 import { isAuthConfigured } from "@/lib/better-auth";
-import { isEmailAllowed } from "@/lib/access";
+import { hasAccess, isOperatorAdmin } from "@/lib/access-db";
 import { formatLongTodayCz } from "@/lib/domain/money";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +23,7 @@ export default async function AuthenticatedLayout({
     redirect("/sign-in");
   }
 
-  if (!isEmailAllowed(sessionUser.email)) {
+  if (!(await hasAccess(sessionUser.email))) {
     return (
       <main className="auth-wrap">
         <Alert>
@@ -52,7 +52,7 @@ export default async function AuthenticatedLayout({
       activeCompany={ctx.activeCompany}
       companies={ctx.companies}
       todayLabel={formatLongTodayCz()}
-      user={{ name: sessionUser.name, email: sessionUser.email, image: sessionUser.image }}
+      user={{ name: sessionUser.name, email: sessionUser.email, image: sessionUser.image, isAdmin: isOperatorAdmin(sessionUser.email) }}
     >
       {children}
     </AppShell>

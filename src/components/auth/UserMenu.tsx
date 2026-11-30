@@ -9,6 +9,8 @@ export interface UserMenuUser {
   name: string;
   email: string;
   image: string | null;
+  /** Provozovatel: vidí správu waitlistu. */
+  isAdmin?: boolean;
 }
 
 function initials(name: string): string {
@@ -61,6 +63,11 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
           <Link href="/ucet" role="menuitem" onClick={() => setOpen(false)}>
             Účet a data
           </Link>
+          {user.isAdmin && (
+            <Link href="/nastaveni/waitlist" role="menuitem" onClick={() => setOpen(false)}>
+              Waitlist
+            </Link>
+          )}
           <button
             type="button"
             role="menuitem"

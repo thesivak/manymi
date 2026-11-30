@@ -314,7 +314,7 @@ export default async function LandingPage() {
           <p className="eyebrow">Kompletní česká fakturace · uzavřená beta</p>
           <h1 className="display h-hero">
             Celá fakturace v{NBSP}jednom předplatném.
-            <span className="lp-hero__second"> Včetně AI asistenta.</span>
+            <span className="lp-hero__second"> Od základu stavěná pro{NBSP}AI.</span>
           </h1>
           <p className="lead lp-hero__lead">
             Faktury, nákupy, banka, pokladna, sklad i podklady pro účetní na jednom místě a bez
