@@ -54,6 +54,8 @@ export async function POST(req: Request) {
       parsed.data.role === "owner" ? "vlastník" : "účetní"
     }. Po přihlášení do Manymi pod e-mailem ${normalizedEmail} se vám firma automaticky připojí.`,
     fromName: ctx.activeCompany.name,
+    replyTo: ctx.activeCompany.email || undefined,
+    replyToName: ctx.activeCompany.name,
   });
   return NextResponse.json({ id, mailStatus: mail.status, detail: mail.detail }, { status: 201 });
 }

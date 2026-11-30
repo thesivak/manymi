@@ -7,6 +7,7 @@ import {
   numberSequences,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { getEmailProviderInfo } from "@/lib/mailer";
 import { MCP_TOOLS } from "@/lib/mcp/server";
 import { SettingsClient } from "@/components/SettingsClient";
 
@@ -66,6 +67,7 @@ export default async function SettingsPage({
       apiKeys={keys}
       invitations={invitations}
       mcpTools={MCP_TOOLS.map((t) => ({ name: t.name, description: t.description }))}
+      emailProvider={getEmailProviderInfo()}
     />
   );
 }

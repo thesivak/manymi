@@ -27,6 +27,7 @@ import {
   type VatMode,
 } from "@/lib/domain/money";
 import { sendTransactionalEmail } from "@/lib/mailer";
+import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
@@ -183,11 +184,57 @@ export async function POST(
 
     const finalSubject = input.subject || defaultSubject;
     const finalBody = input.body || defaultBody;
+
+    let pdfAttachment:
+      | { filename: string; contentType: string; contentBase64: string }
+      | undefined;
+    if (input.kind !== "thank_you") {
+      try {
+        const pdfBuf = await generateInvoicePdfBuffer({
+          number: src.number,
+          docType: (src.docType as SalesDocType) || "invoice",
+          printLanguage: src.printLanguage === "en" ? "en" : "cs",
+          priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
+          proformaDeductionMinor: src.proformaDeductionMinor,
+          issueDate: src.issueDate,
+          duzp: src.duzp,
+          dueDate: src.dueDate,
+          paymentMethod: src.paymentMethod,
+          variableSymbol: src.variableSymbol,
+          constantSymbol: src.constantSymbol,
+          orderNumber: src.orderNumber,
+          discountPercent: src.discountPercent,
+          currency: src.currency,
+          vatMode: src.vatMode as VatMode,
+          roundToWhole: src.roundToWhole,
+          showQr: src.showQr,
+          spaydString: src.spaydString,
+          noteBefore: src.noteBefore,
+          noteAfter: src.noteAfter,
+          supplier: JSON.parse(src.supplierSnapshotJson),
+          customer: JSON.parse(src.customerSnapshotJson),
+          bank: JSON.parse(src.bankSnapshotJson),
+          items,
+        });
+        const safeNum = src.number.replace(/[^A-Za-z0-9_-]/g, "_");
+        pdfAttachment = {
+          filename: `faktura-${safeNum}.pdf`,
+          contentType: "application/pdf",
+          contentBase64: pdfBuf.toString("base64"),
+        };
+      } catch {
+        // Fallback: still deliver the email even if PDF rendering fails unexpectedly
+      }
+    }
+
     const delivery = await sendTransactionalEmail({
       to: input.recipientEmail,
       subject: finalSubject,
       text: finalBody,
       fromName: ctx.activeCompany.name,
+      replyTo: ctx.activeCompany.email || undefined,
+      replyToName: ctx.activeCompany.name,
+      attachments: pdfAttachment ? [pdfAttachment] : undefined,
     });
 
     const logId = crypto.randomUUID();
