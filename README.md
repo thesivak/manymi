@@ -5,7 +5,7 @@ Plnohodnotná clean-room online fakturační aplikace pro české OSVČ a malé 
 ## Moduly a funkce
 
 - **Přehled (`/`)** — typografický souhrn měsíce, 4 KPI s proporčními měřidly, SVG graf měsíční fakturace, bilance příjmů vs. nákladů, neuhrazené pohledávky a závazky, poslední doklady.
-- **Prodej (`/faktury`)** — Vydané faktury, Zálohové faktury, Daňové doklady k platbě, Dobropisy, Cenové nabídky, Prodejky, Pravidelné faktury (vzory; splatné se vystaví tlačítkem „Vystavit splatné“, automatické spouštění zatím není) a Šablony.
+- **Prodej (`/faktury`)** — Vydané faktury, Zálohové faktury, Daňové doklady k platbě, Dobropisy, Cenové nabídky, Prodejky, Pravidelné faktury (vzory; splatné se vystaví tlačítkem „Vystavit k dnešku“, automatické spouštění zatím není) a Šablony.
   - Editor se zadáváním cen **Bez DPH i S DPH** (§ 37 ZDPH), **cizími měnami + živým kurzem ČNB**, jazykem tisku **CZ / EN**, výběrem z ceníku, slevou %, zaokrouhlením, přílohami (5 × 2 MB), **reálným SPAYD QR kódem**, **vektorovým A4 PDF**, **ISDOC 6.0.2 XML**, **Pohoda XML**, **CSV**, odesíláním e-mailem & upomínkami, hromadnými akcemi a převody dokladů (`Nabídka → Faktura`, `Záloha → Vyúčtovací faktura / Daňový doklad`, `Faktura → Dobropis`, `Kopie`).
 - **Nákup (`/nakup`)** — Přijaté faktury (s ARES dodavatele a evidencí úhrad), Účtenky a **Inbox** (nahrání ISDOC XML / souboru s vytěžením IČO, VS, částky, dat a převodem na náklad).
 - **Ceník (`/cenik`)** — Položky ceníku (SKU, EAN, cena, DPH), Skladové pohyby (ruční i automatický výdej při vystavení faktury) a Přehled prodeje po položkách.
