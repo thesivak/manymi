@@ -33,6 +33,9 @@ export async function POST(req: Request) {
 
 /** Kontrola před povolením: aktuální výběr v tomto OAuth toku je firma zobrazená na souhlasu. */
 export async function GET(req: Request) {
+  if (await isImpersonating(req.headers)) {
+    return NextResponse.json({ error: "Během impersonace nelze." }, { status: 403 });
+  }
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   const expected = new URL(req.url).searchParams.get("expected") ?? "";

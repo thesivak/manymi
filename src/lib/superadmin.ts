@@ -36,8 +36,10 @@ export async function getImpersonation(h?: Headers) {
   return { adminUserId: adminId, targetUserId: session.user.id, targetEmail: session.user.email };
 }
 
+/** Platí i pro vypršelou impersonaci — ochrany se nesmí vypnout po 30 minutách. */
 export async function isImpersonating(h?: Headers): Promise<boolean> {
-  return Boolean(await getImpersonation(h));
+  const session = await currentSession(h);
+  return Boolean(session?.session.impersonatedBy);
 }
 
 /** Plugin admin rozpozná superadmina podle role „admin“; zajistíme ji (jen pro superadmina). */

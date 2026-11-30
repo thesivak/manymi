@@ -161,6 +161,11 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   if (!sessionUser) return null;
 
   const { id: userId, email: userEmail, name: userName, impersonating } = sessionUser;
+  // Druhá vrstva „jen pro čtení“: zápis z impersonované session odmítne každé API.
+  if (impersonating) {
+    const method = (await headers()).get("x-manymi-method") ?? "GET";
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) return null;
+  }
   if (!(await hasAccess(userEmail))) {
     return null;
   }

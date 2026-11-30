@@ -112,13 +112,19 @@ export default function middleware(request: NextRequest) {
   }
 
   const { pathname } = request.nextUrl;
+  // Metodu požadavku předáme serveru v hlavičce, kterou klient nemůže podvrhnout (přepíšeme ji),
+  // aby getAuthContext mohl odmítnout zápis z impersonované session i bez cookie admin_session.
+  const forwarded = new Headers(request.headers);
+  forwarded.set("x-manymi-method", request.method);
+  const next = () => NextResponse.next({ request: { headers: forwarded } });
+
   if (isPublicPath(pathname)) {
-    return NextResponse.next();
+    return next();
   }
 
   const sessionCookie = getSessionCookie(request, { cookiePrefix: AUTH_COOKIE_PREFIX });
   if (sessionCookie) {
-    return NextResponse.next();
+    return next();
   }
 
   if (pathname.startsWith("/api/")) {
