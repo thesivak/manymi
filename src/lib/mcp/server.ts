@@ -21,6 +21,7 @@ import {
   todayIso,
 } from "@/lib/domain/czech";
 import { lookupAresByIco } from "@/lib/domain/ares";
+import { recordInvoicePayment } from "@/lib/domain/settlement";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { allocateDocumentNumber, NumberingError } from "@/lib/domain/numbering";
 import {
@@ -825,7 +826,6 @@ async function executeMcpTool(
       }
 
       const now = new Date().toISOString();
-      const paymentId = crypto.randomUUID();
 
       // Zámek faktury (FOR UPDATE) brání souběžnému přeplacení; vše v jedné transakci.
       const outcome = await db.transaction(async (tx) => {
@@ -862,43 +862,23 @@ async function executeMcpTool(
           );
         }
 
-        await tx.insert(payments).values({
-          id: paymentId,
+        // Stejná transakční cesta jako webové API: zachová i importovanou (neevidovanou) část úhrady.
+        const recorded = await recordInvoicePayment(tx, {
           companyId: company.id,
-          amountMinor,
+          invoice: inv,
+          allocMinor: amountMinor,
           currency: inv.currency,
           paidAt,
           method,
           variableSymbol: inv.variableSymbol,
           note: typeof args.note === "string" ? args.note : "Zapsáno přes MCP",
-          createdAt: now,
-        });
-        await tx.insert(paymentAllocations).values({
-          id: crypto.randomUUID(),
-          paymentId,
-          invoiceId: inv.id,
-          amountMinor,
-          createdAt: now,
+          now,
         });
 
-        const allocs = await tx
-          .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
-          .from(paymentAllocations)
-          .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-          .where(eq(paymentAllocations.invoiceId, inv.id));
-
-        const paidMinor = allocs.reduce((a, x) => a + x.amountMinor, 0);
-        const latestPaidAt = allocs.map((x) => x.paidAt).sort().at(-1) ?? paidAt;
-
-        await tx
-          .update(invoices)
-          .set({ paidMinor, paidAt: latestPaidAt, updatedAt: now })
-          .where(eq(invoices.id, inv.id));
-
-        return { inv, paidMinor, latestPaidAt };
+        return { inv, paymentId: recorded.paymentId, paidMinor: recorded.paidMinor, latestPaidAt: recorded.paidAt ?? paidAt };
       });
 
-      const { inv, paidMinor, latestPaidAt } = outcome;
+      const { inv, paymentId, paidMinor, latestPaidAt } = outcome;
       const derived = deriveInvoiceStatus(
         { ...inv, paidMinor, paidAt: latestPaidAt },
         today,

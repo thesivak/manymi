@@ -156,6 +156,10 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   if (!(await hasAccess(userEmail))) {
     return null;
   }
+  // Souhlas s aktuální verzí podmínek a DPA platí i pro API (nejen pro stránky aplikace).
+  if (!(await hasAcceptedCurrentLegalDocuments(userId))) {
+    return null;
+  }
 
   // Throttle pending-invitation scan to at most once per 60s per warm user
   const inviteCache = getInviteCheckCache();

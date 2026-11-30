@@ -688,13 +688,19 @@ const BOOTSTRAP_STATEMENTS = [
     updated_at TIMESTAMPTZ NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS oauth_consents_user_idx ON oauth_consents(user_id)`,
+  `CREATE TABLE IF NOT EXISTS oauth_company_selections (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES auth_sessions(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+    company_id TEXT NOT NULL,
+    selected_at TIMESTAMPTZ NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS oauth_client_assertions (
     id TEXT PRIMARY KEY NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL
   )`,
 ];
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

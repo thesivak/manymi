@@ -5,7 +5,7 @@
  * - CSV export (Excel-friendly UTF-8 s BOM)
  */
 
-import { calculateInvoiceTotals, type VatMode } from "./money";
+import type { VatMode } from "./money";
 
 function escXml(val: string | number | null | undefined): string {
   return String(val ?? "")
@@ -17,7 +17,9 @@ function escXml(val: string | number | null | undefined): string {
 }
 
 function escCsv(val: string | number | null | undefined): string {
-  const s = String(val ?? "");
+  let s = String(val ?? "");
+  // Ochrana proti vložení vzorce do tabulkového procesoru (CSV injection); čísla ponecháme.
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(,\d+)?$/.test(s)) s = `'${s}`;
   if (s.includes(";") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -43,6 +45,8 @@ export interface ExportableInvoice {
   vatTotalMinor: number;
   totalMinor: number;
   paidMinor: number;
+  roundingMinor?: number;
+  proformaDeductionMinor?: number;
   supplier: {
     name: string;
     ico: string;
@@ -79,17 +83,34 @@ export interface ExportableInvoice {
   }>;
 }
 
+/** Rekapitulace DPH podle sazeb z uložených řádků dokladu. */
+function storedVatBreakdown(inv: ExportableInvoice) {
+  const byRate = new Map<number, { rate: number; baseMinor: number; vatMinor: number; totalMinor: number }>();
+  for (const it of inv.items) {
+    const rate = inv.vatMode === "standard" ? it.vatRate : 0;
+    const row = byRate.get(rate) ?? { rate, baseMinor: 0, vatMinor: 0, totalMinor: 0 };
+    row.baseMinor += it.subtotalMinor;
+    row.vatMinor += it.vatMinor;
+    row.totalMinor += it.totalMinor;
+    byRate.set(rate, row);
+  }
+  return [...byRate.values()].sort((a, b) => b.rate - a.rate);
+}
+
 /**
  * Generuje validní ISDOC 6.0.2 XML fakturu.
  */
 export function buildIsdocXml(inv: ExportableInvoice): string {
   const docTypeCode = inv.docType === "credit_note" ? "2" : inv.docType === "proforma" ? "4" : "1";
-  const totals = calculateInvoiceTotals({
-    items: inv.items,
-    vatMode: inv.vatMode,
-    roundToWhole: inv.roundToWhole,
-    discountPercent: inv.discountPercent,
-  });
+  // Export musí odpovídat vystavenému dokladu: bereme uložené částky (vč. režimu ceny
+  // položek, odpočtu zálohy a zaokrouhlení), nic se nepřepočítává.
+  const vatBreakdown = storedVatBreakdown(inv);
+  const subtotalMinor = inv.subtotalMinor;
+  const vatTotalMinor = inv.vatTotalMinor;
+  const taxInclusiveMinor = subtotalMinor + vatTotalMinor;
+  const roundingMinor = inv.roundingMinor ?? 0;
+  const depositMinor = inv.proformaDeductionMinor ?? 0;
+  const payableMinor = inv.totalMinor;
 
   const linesXml = inv.items
     .map(
@@ -111,7 +132,7 @@ export function buildIsdocXml(inv: ExportableInvoice): string {
     )
     .join("\n");
 
-  const taxSubTotalsXml = totals.vatBreakdown
+  const taxSubTotalsXml = vatBreakdown
     .map(
       (b) => `    <TaxSubTotal>
       <TaxableAmount>${(b.baseMinor / 100).toFixed(2)}</TaxableAmount>
@@ -180,22 +201,22 @@ ${linesXml}
   </InvoiceLines>
   <TaxTotal>
 ${taxSubTotalsXml}
-    <TaxAmount>${(totals.vatTotalMinor / 100).toFixed(2)}</TaxAmount>
+    <TaxAmount>${(vatTotalMinor / 100).toFixed(2)}</TaxAmount>
   </TaxTotal>
   <LegalMonetaryTotal>
-    <TaxExclusiveAmount>${(totals.subtotalMinor / 100).toFixed(2)}</TaxExclusiveAmount>
-    <TaxInclusiveAmount>${(totals.totalMinor / 100).toFixed(2)}</TaxInclusiveAmount>
+    <TaxExclusiveAmount>${(subtotalMinor / 100).toFixed(2)}</TaxExclusiveAmount>
+    <TaxInclusiveAmount>${(taxInclusiveMinor / 100).toFixed(2)}</TaxInclusiveAmount>
     <AlreadyClaimedTaxExclusiveAmount>0.00</AlreadyClaimedTaxExclusiveAmount>
     <AlreadyClaimedTaxInclusiveAmount>0.00</AlreadyClaimedTaxInclusiveAmount>
-    <DifferenceTaxExclusiveAmount>${(totals.subtotalMinor / 100).toFixed(2)}</DifferenceTaxExclusiveAmount>
-    <DifferenceTaxInclusiveAmount>${(totals.totalMinor / 100).toFixed(2)}</DifferenceTaxInclusiveAmount>
-    <PayableRoundingAmount>${(totals.roundingMinor / 100).toFixed(2)}</PayableRoundingAmount>
-    <PaidDepositsAmount>0.00</PaidDepositsAmount>
-    <PayableAmount>${(totals.totalMinor / 100).toFixed(2)}</PayableAmount>
+    <DifferenceTaxExclusiveAmount>${(subtotalMinor / 100).toFixed(2)}</DifferenceTaxExclusiveAmount>
+    <DifferenceTaxInclusiveAmount>${(taxInclusiveMinor / 100).toFixed(2)}</DifferenceTaxInclusiveAmount>
+    <PayableRoundingAmount>${(roundingMinor / 100).toFixed(2)}</PayableRoundingAmount>
+    <PaidDepositsAmount>${(depositMinor / 100).toFixed(2)}</PaidDepositsAmount>
+    <PayableAmount>${(payableMinor / 100).toFixed(2)}</PayableAmount>
   </LegalMonetaryTotal>
   <PaymentMeans>
     <Payment>
-      <PaidAmount>${(totals.totalMinor / 100).toFixed(2)}</PaidAmount>
+      <PaidAmount>${(payableMinor / 100).toFixed(2)}</PaidAmount>
       <PaymentMeansCode>42</PaymentMeansCode>
       <Details>
         <PaymentDueDate>${escXml(inv.dueDate)}</PaymentDueDate>
@@ -214,6 +235,46 @@ ${taxSubTotalsXml}
 /**
  * Generuje Stormware Pohoda XML dávku vydaných faktur.
  */
+function isForeignCurrency(inv: ExportableInvoice): boolean {
+  return inv.currency.toUpperCase() !== "CZK";
+}
+
+/** Částky položek v Pohodě: v cizí měně do foreignCurrency, jinak do homeCurrency. */
+function pohodaCurrencyTag(inv: ExportableInvoice): "homeCurrency" | "foreignCurrency" {
+  return isForeignCurrency(inv) ? "foreignCurrency" : "homeCurrency";
+}
+
+/**
+ * Souhrn dokladu pro Pohodu: základ a DPH rozepsané podle sazeb (21 % / 12 % / bez DPH).
+ * U cizí měny jsou částky v Kč přepočtené kurzem z dokladu a doplněné o foreignCurrency.
+ */
+function pohodaSummaryXml(inv: ExportableInvoice): string {
+  const breakdown = storedVatBreakdown(inv);
+  const rate = isForeignCurrency(inv) && inv.exchangeRateMilli && inv.exchangeRateMilli > 0 ? inv.exchangeRateMilli / 1000 : 1;
+  const czk = (minor: number) => ((Math.round(minor * rate) / 100)).toFixed(2);
+  const sumFor = (r: number) => breakdown.find((b) => b.rate === r) ?? { baseMinor: 0, vatMinor: 0, totalMinor: 0 };
+  const high = sumFor(21);
+  const low = sumFor(12);
+  const none = sumFor(0);
+  const home = `        <inv:homeCurrency>
+          <typ:priceNone>${czk(none.baseMinor)}</typ:priceNone>
+          <typ:priceLow>${czk(low.baseMinor)}</typ:priceLow>
+          <typ:priceLowVAT>${czk(low.vatMinor)}</typ:priceLowVAT>
+          <typ:priceLowSum>${czk(low.totalMinor)}</typ:priceLowSum>
+          <typ:priceHigh>${czk(high.baseMinor)}</typ:priceHigh>
+          <typ:priceHighVAT>${czk(high.vatMinor)}</typ:priceHighVAT>
+          <typ:priceHighSum>${czk(high.totalMinor)}</typ:priceHighSum>
+        </inv:homeCurrency>`;
+  if (!isForeignCurrency(inv)) return home;
+  return `${home}
+        <inv:foreignCurrency>
+          <typ:currency><typ:ids>${escXml(inv.currency.toUpperCase())}</typ:ids></typ:currency>
+          <typ:rate>${rate.toFixed(3)}</typ:rate>
+          <typ:amount>1</typ:amount>
+          <typ:priceSum>${(inv.totalMinor / 100).toFixed(2)}</typ:priceSum>
+        </inv:foreignCurrency>`;
+}
+
 export function buildPohodaXml(companyIco: string, list: ExportableInvoice[]): string {
   const itemsXml = list
     .map(
@@ -246,23 +307,18 @@ ${inv.items
           <inv:quantity>${(it.quantityMilli / 1000).toFixed(3)}</inv:quantity>
           <inv:unit>${escXml(it.unit)}</inv:unit>
           <inv:rateVAT>${it.vatRate === 21 ? "high" : it.vatRate === 12 ? "low" : "none"}</inv:rateVAT>
-          <inv:homeCurrency>
+          <inv:${pohodaCurrencyTag(inv)}>
             <typ:unitPrice>${(it.unitPriceMinor / 100).toFixed(2)}</typ:unitPrice>
             <typ:price>${(it.subtotalMinor / 100).toFixed(2)}</typ:price>
             <typ:priceVAT>${(it.vatMinor / 100).toFixed(2)}</typ:priceVAT>
             <typ:priceSum>${(it.totalMinor / 100).toFixed(2)}</typ:priceSum>
-          </inv:homeCurrency>
+          </inv:${pohodaCurrencyTag(inv)}>
         </inv:invoiceItem>`,
   )
   .join("\n")}
       </inv:invoiceDetail>
       <inv:invoiceSummary>
-        <inv:homeCurrency>
-          <typ:priceNone>${inv.vatMode !== "standard" ? (inv.subtotalMinor / 100).toFixed(2) : "0.00"}</typ:priceNone>
-          <typ:priceHigh>${inv.vatMode === "standard" ? (inv.subtotalMinor / 100).toFixed(2) : "0.00"}</typ:priceHigh>
-          <typ:priceHighVAT>${(inv.vatTotalMinor / 100).toFixed(2)}</typ:priceHighVAT>
-          <typ:priceHighSum>${(inv.totalMinor / 100).toFixed(2)}</typ:priceHighSum>
-        </inv:homeCurrency>
+${pohodaSummaryXml(inv)}
       </inv:invoiceSummary>
     </inv:invoice>
   </dat:dataPackItem>`,

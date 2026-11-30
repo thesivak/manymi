@@ -25,7 +25,7 @@ export function OAuthCompanyForm({
   async function onContinue() {
     setPending(true);
     setError(null);
-    const res = await fetch("/api/companies/switch", {
+    const res = await fetch("/api/oauth/company", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ companyId: selected }),

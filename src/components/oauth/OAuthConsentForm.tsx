@@ -8,11 +8,13 @@ import { authClient } from "@/lib/auth-client";
 export function OAuthConsentForm({
   clientName,
   clientHost,
+  redirectTarget,
   companyName,
   scopes,
 }: {
   clientName: string;
   clientHost: string | null;
+  redirectTarget: string | null;
   companyName: string;
   scopes: Array<{ id: string; label: string }>;
 }) {
@@ -44,8 +46,13 @@ export function OAuthConsentForm({
           <li key={scope.id}>{scope.label}</li>
         ))}
       </ul>
+      {redirectTarget && (
+        <p className="small">
+          Po povolení vás přesměrujeme na: <strong>{redirectTarget}</strong>
+        </p>
+      )}
       <p className="small muted">
-        Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
+        Název a adresu uvádí aplikace sama, Manymi je neověřuje. Přístup můžete kdykoli zrušit v Manymi → Nastavení → MCP & API. Povolujte jen aplikace,
         kterým věříte.
       </p>
       {error && (

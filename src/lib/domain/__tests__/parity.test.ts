@@ -147,3 +147,40 @@ describe("bankovní CSV import", () => {
     });
   });
 });
+
+describe("exporty berou uložené částky dokladu (council review)", () => {
+  it("ISDOC zachová odpočet zálohy a zaokrouhlení z vystaveného dokladu", () => {
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      proformaDeductionMinor: 40000,
+      roundingMinor: 0,
+      totalMinor: SAMPLE_INVOICE.subtotalMinor + SAMPLE_INVOICE.vatTotalMinor - 40000,
+    });
+    expect(xml).toContain("<PaidDepositsAmount>400.00</PaidDepositsAmount>");
+    expect(xml).toContain(`<PayableAmount>${((SAMPLE_INVOICE.subtotalMinor + SAMPLE_INVOICE.vatTotalMinor - 40000) / 100).toFixed(2)}</PayableAmount>`);
+  });
+
+  it("Pohoda rozepíše DPH podle sazeb a cizí měnu přepočte do Kč", () => {
+    const items = [
+      { ...SAMPLE_INVOICE.items[0], vatRate: 21, subtotalMinor: 10000, vatMinor: 2100, totalMinor: 12100 },
+      { ...SAMPLE_INVOICE.items[0], vatRate: 12, subtotalMinor: 10000, vatMinor: 1200, totalMinor: 11200 },
+    ];
+    const czk = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, items }]);
+    expect(czk).toContain("<typ:priceHigh>100.00</typ:priceHigh>");
+    expect(czk).toContain("<typ:priceLow>100.00</typ:priceLow>");
+    expect(czk).toContain("<typ:priceLowVAT>12.00</typ:priceLowVAT>");
+
+    const eur = buildPohodaXml("08765430", [{ ...SAMPLE_INVOICE, items, currency: "EUR", exchangeRateMilli: 25000 }]);
+    expect(eur).toContain("<typ:priceHigh>2500.00</typ:priceHigh>");
+    expect(eur).toContain("<typ:ids>EUR</typ:ids>");
+    expect(eur).toContain("<inv:foreignCurrency>");
+  });
+
+  it("CSV neutralizuje vzorce v textu, záporné částky ponechá", () => {
+    const csv = buildInvoicesCsv([
+      { ...SAMPLE_INVOICE, customer: { ...SAMPLE_INVOICE.customer, name: "=HYPERLINK(\"http://x\")" }, paidMinor: -500 },
+    ]);
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).toContain(";-5,00");
+  });
+});

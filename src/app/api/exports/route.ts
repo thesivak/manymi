@@ -58,16 +58,20 @@ export async function GET(req: Request) {
     items: itemsByInv.get(inv.id) ?? [],
   }));
 
-  const now = new Date().toISOString();
-  if (ids.length > 0) {
+  // Příznak „exportováno“ jen u exportu spuštěného z aplikace (ne navigací z cizího webu)
+  // a až po úspěšném sestavení souboru.
+  const markExported = async () => {
+    const site = req.headers.get("sec-fetch-site");
+    if (ids.length === 0 || (site !== null && site !== "same-origin" && site !== "none")) return;
     await db
       .update(invoices)
-      .set({ exportedAt: now })
+      .set({ exportedAt: new Date().toISOString() })
       .where(inArray(invoices.id, ids));
-  }
+  };
 
   if (format === "pohoda") {
     const xml = buildPohodaXml(ctx.activeCompany.ico, exportable);
+    await markExported();
     return new NextResponse(xml, {
       status: 200,
       headers: {
@@ -78,6 +82,7 @@ export async function GET(req: Request) {
   }
 
   const csv = buildInvoicesCsv(exportable);
+  await markExported();
   return new NextResponse(csv, {
     status: 200,
     headers: {

@@ -19,11 +19,15 @@ const itemSchema = z.object({
   quantityMilli: z.number().int().positive(),
   unit: z.string().trim().min(1).default("ks"),
   unitPriceMinor: z.number().int().min(0),
+  // Režim ceny položky (bez/s DPH) se musí zachovat, jinak by se částka při úpravě přepočítala.
+  priceType: z.enum(["without_vat", "with_vat"]).optional(),
+  catalogItemId: z.string().nullable().optional(),
   vatRate: z.number().int().refine((v) => v === 0 || v === 12 || v === 21),
 });
 
 const patchSchema = z.object({
   action: z.enum(["update", "issue", "cancel", "restore"]).optional().default("update"),
+  priceType: z.enum(["without_vat", "with_vat"]).optional(),
   number: z.string().trim().optional(),
   customer: z
     .object({
@@ -186,17 +190,22 @@ export async function PATCH(
         .where(eq(invoiceItems.invoiceId, existing.id))
         .orderBy(asc(invoiceItems.position));
 
+  const headerPriceType = ((input.priceType ?? existing.priceType) === "with_vat" ? "with_vat" : "without_vat") as PriceType;
+  const itemPriceType = (it: { priceType?: string | null }): PriceType =>
+    it.priceType === "with_vat" || it.priceType === "without_vat" ? it.priceType : headerPriceType;
+  const storedItems = input.items ? null : (currentItems as Array<typeof invoiceItems.$inferSelect>);
+
   const totals = calculateInvoiceTotals({
     items: currentItems.map((it) => ({
       quantityMilli: it.quantityMilli,
       unitPriceMinor: it.unitPriceMinor,
       vatRate: it.vatRate,
-      priceType: (existing.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
+      priceType: itemPriceType(it),
     })),
     vatMode: nextVatMode,
     roundToWhole: nextRound,
     discountPercent: nextDiscount,
-    priceType: (existing.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
+    priceType: headerPriceType,
     proformaDeductionMinor: existing.proformaDeductionMinor,
   });
 
@@ -231,6 +240,7 @@ export async function PATCH(
         constantSymbol: nextKs,
         orderNumber: input.orderNumber ?? existing.orderNumber,
         discountPercent: nextDiscount,
+        priceType: headerPriceType,
         vatMode: nextVatMode,
         roundToWhole: nextRound,
         showQr: nextShowQr,
@@ -264,6 +274,8 @@ export async function PATCH(
             quantityMilli: it.quantityMilli,
             unit: it.unit,
             unitPriceMinor: it.unitPriceMinor,
+            priceType: itemPriceType(it),
+            catalogItemId: it.catalogItemId ?? null,
             vatRate: calc.effectiveVatRate,
             subtotalMinor: calc.subtotalMinor,
             vatMinor: calc.vatMinor,
@@ -271,6 +283,21 @@ export async function PATCH(
           };
         }),
       );
+    } else if (storedItems) {
+      // Bez nových položek (např. změna režimu DPH nebo slevy) přepočítáme i uložené řádky,
+      // aby součty řádků odpovídaly hlavičce.
+      for (const [i, item] of storedItems.entries()) {
+        const calc = totals.items[i];
+        await tx
+          .update(invoiceItems)
+          .set({
+            vatRate: calc.effectiveVatRate,
+            subtotalMinor: calc.subtotalMinor,
+            vatMinor: calc.vatMinor,
+            totalMinor: calc.totalMinor,
+          })
+          .where(eq(invoiceItems.id, item.id));
+      }
     }
   });
 
@@ -299,6 +326,15 @@ export async function DELETE(
       { status: 400 },
     );
   }
-  await db.delete(invoices).where(eq(invoices.id, existing.id));
+  // Podmínka na stav i v samotném DELETE: souběžné vystavení nesmí vést ke smazání vydané faktury.
+  const deleted = await db
+    .delete(invoices)
+    .where(
+      and(eq(invoices.id, existing.id), eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.status, "draft")),
+    )
+    .returning({ id: invoices.id });
+  if (deleted.length === 0) {
+    return NextResponse.json({ error: "Fakturu mezitím někdo vystavil — smazat ji nelze." }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

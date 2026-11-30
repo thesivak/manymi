@@ -14,7 +14,7 @@
 import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import type { db } from "@/db";
-import { numberSequences, type NumberSequence } from "@/db/schema";
+import { invoices, numberSequences, type NumberSequence } from "@/db/schema";
 import { formatInvoiceNumber, isRealIsoDate } from "./czech";
 import { DOC_TYPE_LABELS, type SalesDocType } from "./money";
 
@@ -276,15 +276,35 @@ export async function allocateDocumentNumber(
     return { sequenceId: seq.id, number: requested, fromSequence: false };
   }
 
-  const floor = requestedN ?? 0;
+  // Automatické číslo přeskočí čísla obsazená ručně (např. změnou čísla existujícího dokladu),
+  // jinak by řada narážela na kolizi a rollback by čítač vrátil na stejnou hodnotu.
+  for (let attempt = 0; attempt < MAX_OCCUPIED_SKIPS; attempt += 1) {
+    const allocated = await bumpSequence(tx, input.companyId, seq.id, requestedN ?? 0);
+    if (requestedN !== null) return allocated;
+    const [taken] = await tx
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.companyId, input.companyId), eq(invoices.number, allocated.number)))
+      .limit(1);
+    if (!taken) return allocated;
+  }
+  throw new NumberingError("V číselné řadě se nepodařilo najít volné číslo. Zkontrolujte nastavení řady.", 409);
+}
+
+const MAX_OCCUPIED_SKIPS = 50;
+
+async function bumpSequence(
+  tx: DbTransaction,
+  companyId: string,
+  sequenceId: string,
+  floor: number,
+): Promise<AllocatedNumber> {
   const [row] = await tx
     .update(numberSequences)
     .set({
       nextNumber: sql`GREATEST(${numberSequences.nextNumber}, ${floor}::integer) + 1`,
     })
-    .where(
-      and(eq(numberSequences.id, seq.id), eq(numberSequences.companyId, input.companyId)),
-    )
+    .where(and(eq(numberSequences.id, sequenceId), eq(numberSequences.companyId, companyId)))
     .returning({
       allocated: sql<number>`${numberSequences.nextNumber} - 1`,
       prefix: numberSequences.prefix,
@@ -296,7 +316,7 @@ export async function allocateDocumentNumber(
     throw new NumberingError("Číselná řada nebyla nalezena.", 409);
   }
   return {
-    sequenceId: seq.id,
+    sequenceId,
     number: formatInvoiceNumber(
       row.prefix,
       row.year,

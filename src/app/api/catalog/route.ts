@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { catalogItems, invoiceItems, invoices, stockMovements } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -98,26 +98,29 @@ export async function POST(req: Request) {
     if (!item) return NextResponse.json({ error: "Položka ceníku nenalezena." }, { status: 404 });
 
     const delta = direction === "in" ? quantityMilli : -quantityMilli;
-    await db.insert(stockMovements).values({
-      id: crypto.randomUUID(),
-      companyId: ctx.activeCompany.id,
-      catalogItemId: item.id,
-      direction,
-      quantityMilli,
-      unitPriceMinor: item.unitPriceMinor,
-      sourceDocType: "manual",
-      note: String(body.note ?? (direction === "in" ? "Ruční příjem na sklad" : "Ruční výdej ze skladu")),
-      movedAt: typeof body.movedAt === "string" && body.movedAt ? body.movedAt : todayIso(),
-      createdAt: now,
+    // Pohyb a zůstatek v jedné transakci; zůstatek se mění v SQL, ne ze starého stavu.
+    await db.transaction(async (tx) => {
+      await tx.insert(stockMovements).values({
+        id: crypto.randomUUID(),
+        companyId: ctx.activeCompany.id,
+        catalogItemId: item.id,
+        direction,
+        quantityMilli,
+        unitPriceMinor: item.unitPriceMinor,
+        sourceDocType: "manual",
+        note: String(body.note ?? (direction === "in" ? "Ruční příjem na sklad" : "Ruční výdej ze skladu")),
+        movedAt: typeof body.movedAt === "string" && body.movedAt ? body.movedAt : todayIso(),
+        createdAt: now,
+      });
+      await tx
+        .update(catalogItems)
+        .set({
+          trackStock: true,
+          stockQuantityMilli: sql`${catalogItems.stockQuantityMilli} + ${delta}`,
+          updatedAt: now,
+        })
+        .where(eq(catalogItems.id, item.id));
     });
-    await db
-      .update(catalogItems)
-      .set({
-        trackStock: true,
-        stockQuantityMilli: item.stockQuantityMilli + delta,
-        updatedAt: now,
-      })
-      .where(eq(catalogItems.id, item.id));
     return NextResponse.json({ ok: true }, { status: 201 });
   }
 
