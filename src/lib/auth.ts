@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isExpiredImpersonation } from "./superadmin-config";
 import { cache } from "react";
 import { headers } from "next/headers";
 import { eq, and, asc } from "drizzle-orm";
@@ -51,6 +52,8 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   await ensureDatabaseReady();
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user) return null;
+  // Impersonace po 30 minutách neplatí, i kdyby si session prodloužila platnost.
+  if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;
   const email = session.user.email ?? "";
   const name = session.user.name?.trim() || email.split("@")[0] || "Uživatel";
   return { id: session.user.id, email, name, image: session.user.image ?? null };

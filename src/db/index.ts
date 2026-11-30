@@ -715,7 +715,7 @@ const BOOTSTRAP_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS admin_audit_log_created_idx ON admin_audit_log(created_at)`,
   // Role „admin“ smí mít jen superadmin; komukoli jinému se odebere.
   `UPDATE auth_users SET role = NULL WHERE role = 'admin' AND lower(email) NOT IN (${SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ")})`,
-  `UPDATE auth_users SET role = 'admin' WHERE lower(email) IN (${SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ")})`,
+  `UPDATE auth_users SET role = 'admin' WHERE email_verified = TRUE AND lower(email) IN (${SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ")})`,
   `CREATE TABLE IF NOT EXISTS oauth_client_assertions (
     id TEXT PRIMARY KEY NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL

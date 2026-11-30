@@ -3,7 +3,7 @@ import { headers as nextHeaders } from "next/headers";
 import { db, ensureDatabaseReady } from "@/db";
 import { adminAuditLog, authUsers } from "@/db/schema";
 import { auth } from "@/lib/better-auth";
-import { isSuperadminEmail } from "@/lib/superadmin-config";
+import { isExpiredImpersonation, isSuperadminEmail } from "@/lib/superadmin-config";
 
 export { isSuperadminEmail } from "@/lib/superadmin-config";
 
@@ -32,6 +32,7 @@ export async function getImpersonation(h?: Headers) {
   const session = await currentSession(h);
   const adminId = session?.session.impersonatedBy;
   if (!session || !adminId) return null;
+  if (isExpiredImpersonation(session.session as { impersonatedBy?: string | null; createdAt?: Date })) return null;
   return { adminUserId: adminId, targetUserId: session.user.id, targetEmail: session.user.email };
 }
 
@@ -41,7 +42,7 @@ export async function isImpersonating(h?: Headers): Promise<boolean> {
 
 /** Plugin admin rozpozná superadmina podle role „admin“; zajistíme ji (jen pro superadmina). */
 export async function ensureSuperadminRole(userId: string, email: string) {
-  if (!isSuperadminEmail(email)) return;
+  if (!isSuperadminEmail(email)) return; // volá se jen pro ověřenou session (getRealSuperadmin)
   await ensureDatabaseReady();
   await db.update(authUsers).set({ role: "admin" }).where(eq(authUsers.id, userId));
 }
