@@ -10,7 +10,7 @@ import { mcp } from "@better-auth/mcp";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { authSchema, companyMemberships, legalAcceptances, userPreferences } from "@/db/schema";
-import { isEmailAllowed } from "./access";
+import { hasAccess } from "./access-db";
 import { AUTH_COOKIE_PREFIX } from "./auth-constants";
 import { LEGAL_DOCUMENTS_VERSION, OPERATOR } from "./legal/config";
 import { sendTransactionalEmail } from "./mailer";
@@ -208,7 +208,7 @@ export const auth = betterAuth({
     user: {
       create: {
         before: async (user, ctx) => {
-          if (!isEmailAllowed(user.email)) {
+          if (!(await hasAccess(user.email))) {
             throw new APIError("BAD_REQUEST", {
               message: "Registrace je zatím dostupná jen pro pozvané uživatele.",
             });

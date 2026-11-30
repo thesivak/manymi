@@ -78,7 +78,7 @@ export default function PrivacyPage() {
               <td>E-mail, případně jméno a firma zadané na waitlistu (manymi.cz/waitlist)</td>
               <td>Zařazení do uzavřené bety a zaslání pozvánky</td>
               <td>Kroky před uzavřením smlouvy na vaši žádost (čl. 6 odst. 1 písm. b) GDPR)</td>
-              <td>Do zaslání pozvánky, nejdéle 12 měsíců; odhlásit se můžete e-mailem na podporu</td>
+              <td>Bez pozvánky nejdéle 12 měsíců; po pozvání po dobu, kdy máte do bety přístup. Odhlásit se můžete e-mailem na podporu</td>
             </tr>
             <tr>
               <td>Komunikace s podporou</td>

@@ -13,7 +13,7 @@ import {
   type Company,
 } from "@/db/schema";
 import { auth } from "./better-auth";
-import { isEmailAllowed } from "./access";
+import { hasAccess } from "./access-db";
 import { LEGAL_DOCUMENTS_VERSION } from "./legal/config";
 import { isInvitationExpired, isKnownRole } from "./permissions";
 
@@ -153,7 +153,7 @@ async function computeAuthContext(): Promise<AuthContext | null> {
   if (!sessionUser) return null;
 
   const { id: userId, email: userEmail, name: userName } = sessionUser;
-  if (!isEmailAllowed(userEmail)) {
+  if (!(await hasAccess(userEmail))) {
     return null;
   }
 

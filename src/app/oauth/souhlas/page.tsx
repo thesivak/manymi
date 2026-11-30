@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { OAuthBlocked } from "@/components/oauth/OAuthGate";
 import { OAuthConsentForm } from "@/components/oauth/OAuthConsentForm";
-import { isEmailAllowed } from "@/lib/access";
+import { hasAccess } from "@/lib/access-db";
 import { getAuthContext, getSessionUser, hasAcceptedCurrentLegalDocuments } from "@/lib/auth";
 import { auth } from "@/lib/better-auth";
 import { SCOPE_LABELS } from "@/lib/oauth-mcp";
@@ -20,7 +20,7 @@ export default async function OAuthConsentPage({
   const user = await getSessionUser();
   if (!user) redirect("/sign-in");
 
-  if (!isEmailAllowed(user.email)) {
+  if (!(await hasAccess(user.email))) {
     return (
       <AuthShell eyebrow="Připojení AI asistenta" title="Povolit přístup?">
         <OAuthBlocked reason="not_allowed" />

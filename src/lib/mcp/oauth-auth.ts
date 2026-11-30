@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { authUsers, companies, companyMemberships, oauthConsents, type Company } from "@/db/schema";
-import { isEmailAllowed } from "@/lib/access";
+import { hasAccess } from "@/lib/access-db";
 import { MCP_COMPANY_CLAIM, MCP_SCOPE_WRITE, MCP_TOOLS_WRITE_SAFE } from "@/lib/oauth-mcp";
 
 /** Ověřené claims přístupového tokenu (JWT payload). */
@@ -31,7 +31,7 @@ export async function resolveMcpOAuthContext(
 
   await ensureDatabaseReady();
   const [user] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, userId));
-  if (!user || !isEmailAllowed(user.email)) return null;
+  if (!user || !(await hasAccess(user.email))) return null;
 
   const [row] = await db
     .select({ company: companies })
