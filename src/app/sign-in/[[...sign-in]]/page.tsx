@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { SignIn } from "@clerk/nextjs";
+import { BrandMark, BrandWord } from "@/components/Brand";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isClerkConfigured } from "@/lib/clerk-config";
 
@@ -11,9 +12,9 @@ export default function SignInPage() {
   return (
     <main className="auth-wrap">
       <div style={{ marginBottom: 32 }}>
-        <Link href="/" className="brand" style={{ marginBottom: 24 }}>
+        <Link href="/" className="brand" style={{ marginBottom: 24 }} aria-label="Manymi">
           <BrandMark />
-          <span className="brand__word">manymi</span>
+          <BrandWord />
         </Link>
         <p className="eyebrow" style={{ marginTop: 20 }}>
           Přihlášení do fakturace
@@ -47,13 +48,3 @@ export default function SignInPage() {
   );
 }
 
-function BrandMark() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M4 2h11l5 5v15H4V2z" fill="#0B1220" />
-      <path d="M15 2v5h5" fill="#F8F9FA" />
-      <rect x="7" y="11" width="10" height="2" fill="#FFFFFF" />
-      <rect x="7" y="15" width="6" height="2" fill="#FFFFFF" />
-    </svg>
-  );
-}
