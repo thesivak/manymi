@@ -154,10 +154,20 @@ export function formatInvoiceNumber(
   separator = "-",
 ): string {
   const padded = String(sequenceNumber).padStart(padding, "0");
-  // Braces are iDoklad mask syntax ("{RRRR}{CCCC}"), never part of a document number. Older
-  // imports stored them in prefix/separator (e.g. "{" + "}{"), which rendered "{2026}{0029".
-  const stripBraces = (s: string) => s.replace(/[{}]/g, "");
-  return `${stripBraces(prefix)}${year}${stripBraces(separator)}${padded}`;
+  const fixed = repairImportedMaskArtefact(prefix, separator);
+  return `${fixed.prefix}${year}${fixed.separator}${padded}`;
+}
+
+/**
+ * Older iDoklad imports stored the mask "PR{RRRR}{CCCC}" as prefix "PR{" + separator "}{"
+ * (or separator "" when the counter was misread), rendering "PR{2026}{0001". Only that exact
+ * artefact (no braces except one trailing "{" on the prefix) is repaired; user prefixes such as
+ * "{FV}" are left as they are. Variable symbols are derived from the rendered number, so they
+ * stay consistent.
+ */
+function repairImportedMaskArtefact(prefix: string, separator: string) {
+  if (!/^[^{}]*\{$/.test(prefix)) return { prefix, separator };
+  return { prefix: prefix.slice(0, -1), separator: separator === "}{" ? "" : separator };
 }
 
 export function extractVariableSymbol(invoiceNumber: string): string {
