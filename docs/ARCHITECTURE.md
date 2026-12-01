@@ -6,7 +6,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 
 - **Next.js 15 (App Router), React 19, TypeScript**, Tailwind CSS 4 a komponenty Radix UI.
 - **Better Auth** (`better-auth`) spravuje identity a sessions přímo v naší EU databázi (tabulky `auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`, `auth_rate_limits`). Konfigurace je v `src/lib/better-auth.ts` (e-mail + heslo s povinným ověřením e-mailu, volitelně Google, rate limiting v DB, telemetrie vypnutá), handler na `/api/auth/[...all]`. Stránky: `/sign-in`, `/sign-up`, `/zapomenute-heslo`, `/nove-heslo`, `/souhlas`, `/ucet`.
-- `src/middleware.ts` dělá optimistickou kontrolu session cookie (`manymi.session_token`) a CSRF kontrolu originu u zápisových `/api/*` požadavků. Veřejné cesty jsou v jednom seznamu `PUBLIC_PATHS` (přihlášení, právní stránky, `/api/auth`, `/api/health`, `/api/mcp`); MCP má vlastní Bearer autentizaci.
+- `src/middleware.ts` dělá optimistickou kontrolu session cookie (`manymi.session_token`) a CSRF kontrolu originu u zápisových `/api/*` požadavků. Veřejné cesty jsou v jednom seznamu `PUBLIC_PATHS` (přihlášení, právní stránky, `/api/auth`, `/api/health`, `/api/mcp`); MCP má vlastní Bearer autentizaci. Veřejnou adresu MCP `/mcp` middleware interně přepisuje (rewrite, ne redirect) na `/api/mcp`, ještě před kontrolou přihlášení.
 - `src/lib/auth.ts` ověří session (`getSessionUser`), propojí `userId` s členstvím ve firmách (`owner` / `accountant`), přijímá pozvánky (atomicky, jednorázově), vytváří výchozí firmu a načítá aktivní firmu z preferencí. `(app)/layout.tsx` vyžaduje souhlas s aktuální verzí právních dokumentů (`legal_acceptances`). `src/lib/access.ts` kontroluje `ALLOWED_EMAILS` (`*` = otevřená registrace), `src/lib/permissions.ts` role a vlastnictví odkazovaných záznamů. API handlery kontrolují firemní kontext přes `getAuthContext()`.
 - **PostgreSQL (Supabase), Drizzle ORM a `postgres`**. Klient v `src/db/index.ts` vzniká líně; `ensureDatabaseReady()` inicializuje schéma pomocí SQL pod advisory lockem. Pro serverless se používá transaction pooler s `prepare: false`.
 - **PDFKit + lokální fonty** generují vektorové A4 PDF; `qrcode` kóduje skutečný SPAYD QR. ČNB poskytuje měnové kurzy, ARES údaje firem, `mailer.ts` odesílání e-mailů. Vitest pokrývá doménu, PDF a MCP.
@@ -22,7 +22,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 | Finance | `/finance`: banka (CSV import, automatické i ruční párování), pokladna a úhrady. |
 | Kontakty | `/kontakty`: adresář, obrat, historie e-mailů; `/api/ares/[ico]` ověřuje IČO a načítá ARES. |
 | Nastavení | `/nastaveni`: firma, účty, číselné řady, export/import, firmy a pozvánky, MCP & API. `?tab=` přijímá `company`, `bank`, `sequences`, `export`, `companies`, `mcp`. |
-| MCP | `/api/mcp`: firemní JSON-RPC rozhraní se sedmi nástroji (viz níže). |
+| MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní se sedmi nástroji (viz níže). |
 
 ### API inventář
 
@@ -99,7 +99,7 @@ src/
 
 ## 5. MCP
 
-`src/lib/mcp/server.ts` implementuje Streamable HTTP JSON-RPC 2.0 (verze protokolu `2025-03-26`), obsluhované přes `/api/mcp`. GET vrací veřejný popis endpointu a seznam nástrojů; POST vyžaduje klíč. Klíč `mnm_live_…` se předává jako `Authorization: Bearer …`; ověřuje se hash a revokace v `api_keys`, kontextem je firma klíče.
+`src/lib/mcp/server.ts` implementuje Streamable HTTP JSON-RPC 2.0 (verze protokolu `2025-03-26`), obsluhované přes `/api/mcp` (veřejně `https://app.manymi.cz/mcp`, middleware rewrite). GET vrací veřejný popis endpointu a seznam nástrojů; POST vyžaduje klíč. OAuth se na MCP neinzeruje: žádná `/.well-known/oauth-*` metadata a 401 má jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Klíč `mnm_live_…` se předává jako `Authorization: Bearer …`; ověřuje se hash a revokace v `api_keys`, kontextem je firma klíče.
 
 | Nástroj | Funkce |
 | --- | --- |

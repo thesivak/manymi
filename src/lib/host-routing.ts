@@ -12,6 +12,8 @@ const SITE_PASSTHROUGH = [
   /^\/waitlist(\/|$)/,
   LEGAL_PATHS,
   /^\/api(\/|$)/,
+  // MCP server (middleware ho přepisuje na /api/mcp); klienti nesnesou přesměrování.
+  /^\/mcp$/,
   /^\/\.well-known\//,
   /^\/(robots\.txt|sitemap\.xml)$/,
 ];

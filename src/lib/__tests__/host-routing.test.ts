@@ -28,6 +28,13 @@ describe("host routing", () => {
     expect(route("manymi.cz", "/sitemap.xml")).toEqual({ kind: "next" });
   });
 
+  it("nechá MCP server /mcp na manymi.cz bez přesměrování (middleware ho přepíše na /api/mcp)", () => {
+    expect(route("manymi.cz", "/mcp")).toEqual({ kind: "next" });
+    expect(route("www.manymi.cz", "/mcp")).toEqual({ kind: "next" });
+    expect(route("app.manymi.cz", "/mcp")).toEqual({ kind: "next" });
+    expect(route("manymi.cz", "/mcpx")).toEqual({ kind: "redirect", url: "https://app.manymi.cz/mcpx" });
+  });
+
   it("nechá právní stránky na manymi.cz", () => {
     expect(route("manymi.cz", "/podminky")).toEqual({ kind: "next" });
     expect(route("www.manymi.cz", "/ochrana-osobnich-udaju")).toEqual({ kind: "next" });

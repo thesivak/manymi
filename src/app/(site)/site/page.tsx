@@ -130,12 +130,12 @@ const AI_PROMPTS = [
 
 const AI_STEPS = [
   {
-    title: "Přidejte konektor",
-    body: "V Claudovi nebo ChatGPT přidejte vlastní konektor s adresou app.manymi.cz/api/mcp. Žádný API klíč není potřeba.",
+    title: "Vygenerujte API klíč",
+    body: "V Manymi → Nastavení → MCP & API vytvoříte klíč pro vybranou firmu. Zrušit ho jde kdykoli.",
   },
   {
-    title: "Přihlaste se a vyberte firmu",
-    body: "Asistent vás pošle do Manymi. Vyberete firmu a povolíte přístup, odpojit ho jde kdykoli v Nastavení.",
+    title: "Přidejte MCP server",
+    body: "V Codexu, Claude Code nebo jiném MCP klientovi přidejte server app.manymi.cz/mcp s klíčem v hlavičce Authorization.",
   },
   {
     title: "Pište česky",
