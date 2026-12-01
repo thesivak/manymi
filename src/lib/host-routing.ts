@@ -14,7 +14,8 @@ const SITE_PASSTHROUGH = [
   /^\/api(\/|$)/,
   // MCP server (middleware ho přepisuje na /api/mcp); klienti nesnesou přesměrování.
   /^\/mcp$/,
-  /^\/\.well-known\//,
+  // Discovery sondy i vložené za cestu (/mcp/.well-known/…): 404 na místě, ne přesměrování.
+  /\/\.well-known\//,
   /^\/(robots\.txt|sitemap\.xml)$/,
 ];
 

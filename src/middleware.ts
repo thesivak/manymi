@@ -35,6 +35,8 @@ const PUBLIC_PATHS = [
 ];
 
 function isPublicPath(pathname: string): boolean {
+  // Discovery sondy (i vložené za cestu, např. /mcp/.well-known/…) končí 404, ne přihlášením.
+  if (pathname.includes("/.well-known/")) return true;
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 

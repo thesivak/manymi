@@ -33,6 +33,8 @@ describe("host routing", () => {
     expect(route("www.manymi.cz", "/mcp")).toEqual({ kind: "next" });
     expect(route("app.manymi.cz", "/mcp")).toEqual({ kind: "next" });
     expect(route("manymi.cz", "/mcpx")).toEqual({ kind: "redirect", url: "https://app.manymi.cz/mcpx" });
+    expect(route("manymi.cz", "/.well-known/oauth-authorization-server")).toEqual({ kind: "next" });
+    expect(route("manymi.cz", "/mcp/.well-known/openid-configuration")).toEqual({ kind: "next" });
   });
 
   it("nechá právní stránky na manymi.cz", () => {

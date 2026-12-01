@@ -6,6 +6,16 @@ import { isExpiredImpersonation } from "@/lib/superadmin-config";
 
 const handlers = toNextJsHandler(auth);
 
+// OAuth discovery (RFC 8414 / OIDC) pod /api/auth záměrně nepublikujeme. Plugin oauth-provider
+// metadata vrací ze svého `onRequest` ještě před routerem Better Auth (disabledPaths je nezastaví),
+// proto je zablokujeme tady: MCP klienti (Codex, mcp-remote) by jinak našli autorizační server
+// a spustili OAuth s callbackem na localhost. Přihlášení do aplikace /.well-known nepoužívá.
+function isDiscoveryPath(req: Request): boolean {
+  return new URL(req.url).pathname.includes("/.well-known/");
+}
+
+const notFound = () => NextResponse.json({ error: "Not found" }, { status: 404 });
+
 // Během impersonace smí přes Better Auth projít jen odhlášení a nové přihlášení (vlastní
 // session); vše ostatní je jen pro čtení. Vynuceno podle session v DB, ne podle cookie.
 const IMPERSONATION_ALLOWED_POSTS = new Set([
@@ -62,12 +72,14 @@ function withoutRefresh(req: Request): Request {
 }
 
 export async function GET(req: Request) {
+  if (isDiscoveryPath(req)) return notFound();
   const guard = await impersonationGuard(req);
   if ("blocked" in guard) return guard.blocked;
   return handlers.GET(guard.impersonated ? withoutRefresh(req) : req);
 }
 
 export async function POST(req: Request) {
+  if (isDiscoveryPath(req)) return notFound();
   const guard = await impersonationGuard(req);
   if ("blocked" in guard) return guard.blocked;
   return handlers.POST(req);

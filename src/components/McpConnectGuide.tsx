@@ -46,9 +46,13 @@ const SNIPPETS = [
 
 /** Adresa MCP serveru a ukázkové konfigurace klientů s API klíčem (bez OAuth). */
 export function McpConnectGuide({ onToast }: { onToast: (message: string) => void }) {
-  function copy(text: string, message: string) {
-    navigator.clipboard?.writeText(text);
-    onToast(message);
+  async function copy(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast(message);
+    } catch {
+      onToast("Kopírování se nepodařilo. Označte text a zkopírujte ho ručně.");
+    }
   }
 
   return (
@@ -62,7 +66,7 @@ export function McpConnectGuide({ onToast }: { onToast: (message: string) => voi
         </p>
         <div className="mt-2.5 flex items-center gap-2">
           <code className="mono text-xs rounded-[3px] border border-border bg-card px-3 py-2">{MCP_URL}</code>
-          <Button type="button" variant="link" onClick={() => copy(MCP_URL, "Adresa MCP serveru zkopírována.")}>
+          <Button type="button" variant="link" onClick={() => void copy(MCP_URL, "Adresa MCP serveru zkopírována.")}>
             <Copy className="size-3.5" />
             Kopírovat
           </Button>
@@ -76,7 +80,7 @@ export function McpConnectGuide({ onToast }: { onToast: (message: string) => voi
             <Button
               type="button"
               variant="link"
-              onClick={() => copy(snippet.code, `Konfigurace pro ${snippet.title} zkopírována.`)}
+              onClick={() => void copy(snippet.code, `Konfigurace pro ${snippet.title} zkopírována.`)}
             >
               <Copy className="size-3.5" />
               Kopírovat
@@ -95,7 +99,7 @@ export function McpConnectGuide({ onToast }: { onToast: (message: string) => voi
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => copy(MCP_CONNECT_PROMPT, "Prompt zkopírován. Vložte ho svému AI asistentovi.")}
+            onClick={() => void copy(MCP_CONNECT_PROMPT, "Prompt zkopírován. Vložte ho svému AI asistentovi.")}
           >
             <Copy className="size-3.5" />
             Zkopírovat prompt

@@ -83,7 +83,7 @@ const FEATURES = [
 ];
 
 // AI assistants named on the page (text only, no logos: their names are third-party trademarks).
-const AI_ASSISTANTS = ["Claude", "ChatGPT", "Grok"];
+const AI_ASSISTANTS = ["Claude Code", "Codex", "Cursor"];
 
 function WorksWith({ className }: { className?: string }) {
   return (
@@ -94,7 +94,7 @@ function WorksWith({ className }: { className?: string }) {
           {name}
         </span>
       ))}
-      <span className="lp-works__more">a dalšími AI asistenty s podporou MCP</span>
+      <span className="lp-works__more">a dalšími MCP klienty, které umí poslat API klíč</span>
     </p>
   );
 }
@@ -165,11 +165,11 @@ const FAQ = [
   },
   {
     q: "Se kterými AI asistenty Manymi funguje?",
-    a: "S každým, který umí připojit vzdálený MCP server, například Claude, ChatGPT nebo Grok. MCP je otevřený standard, přes který AI asistenti pracují s jinými aplikacemi.",
+    a: "S každým MCP klientem, který umí poslat API klíč v hlavičce Authorization, například Claude Code, Claude Desktop, Codex nebo Cursor. Webové konektory, které umí jen přihlášení přes OAuth, zatím nepodporujeme. MCP je otevřený standard, přes který AI asistenti pracují s jinými aplikacemi.",
   },
   {
     q: "Uvidí AI asistent všechna moje data?",
-    a: "Jen data firmy, kterou při připojení vyberete. Přístup můžete v Nastavení kdykoli odpojit a asistent ho okamžitě ztratí.",
+    a: "Jen data firmy, ke které patří API klíč. Klíč vytvoříte v Nastavení → MCP & API pro konkrétní firmu, a když ho tam zrušíte, asistent přístup okamžitě ztratí.",
   },
   {
     q: "Je Manymi pro plátce i neplátce DPH?",
@@ -320,8 +320,8 @@ export default async function LandingPage() {
           </h1>
           <p className="lead lp-hero__lead">
             Faktury, nákupy, banka, pokladna, sklad i podklady pro účetní na jednom místě a bez
-            doplňků za příplatek. Přes vestavěný MCP server navíc stačí napsat Claudovi, ChatGPT nebo
-            Groku „vystav fakturu“ nebo „kdo mi dluží?“ a Manymi to vyřídí.
+            doplňků za příplatek. Přes vestavěný MCP server navíc stačí napsat Claudovi nebo Codexu
+            „vystav fakturu“ nebo „kdo mi dluží?“ a Manymi to vyřídí.
           </p>
           <div className="actions lp-hero__actions">
             <Link className="btn btn--primary btn--lg" href={WAITLIST_PATH}>
@@ -363,7 +363,7 @@ export default async function LandingPage() {
             <h2 className="display h2">Řekněte to svému AI asistentovi.</h2>
             <p className="lead">
               MCP je otevřený standard, přes který AI asistenti pracují s jinými aplikacemi. Manymi
-              ho má vestavěný, takže Claude, ChatGPT, Grok nebo jiný asistent s podporou MCP umí vystavit
+              ho má vestavěný, takže Claude, Codex, Cursor nebo jiný MCP klient s API klíčem umí vystavit
               fakturu, zkontrolovat platbu nebo shrnout, kdo vám dluží. Stačí napsat česky, co
               potřebujete.
             </p>

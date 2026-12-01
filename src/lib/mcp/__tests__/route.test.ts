@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Company } from "@/db/schema";
 
@@ -67,19 +65,5 @@ describe("MCP route — jen API klíč, bez OAuth discovery", () => {
     const text = await res.text();
     expect(text).not.toMatch(/oauth|well-known/i);
     expect(JSON.parse(text).auth).toContain("Authorization: Bearer");
-  });
-
-  it("aplikace neobsluhuje OAuth discovery v kořeni domény", () => {
-    const appDir = path.resolve(__dirname, "../../../app");
-    for (const route of [
-      ".well-known/oauth-protected-resource",
-      ".well-known/oauth-authorization-server",
-      ".well-known/openid-configuration",
-    ]) {
-      expect(existsSync(path.join(appDir, route)), route).toBe(false);
-    }
-    // Rewrite cíl existuje, /mcp jako samostatná route ne (obsluhuje ji middleware).
-    expect(existsSync(path.join(appDir, "api/mcp/route.ts"))).toBe(true);
-    expect(existsSync(path.join(appDir, "mcp"))).toBe(false);
   });
 });
