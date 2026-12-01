@@ -464,6 +464,8 @@ const BOOTSTRAP_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS bank_transactions_company_idx ON bank_transactions(company_id)`,
+  `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS manual_only BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS possible_duplicate BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS import_key TEXT`,
   `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS source_key TEXT`,
   `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual'`,
@@ -762,7 +764,7 @@ const BOOTSTRAP_STATEMENTS = [
   )`,
 ];
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

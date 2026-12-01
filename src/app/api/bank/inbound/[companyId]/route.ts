@@ -46,7 +46,7 @@ export async function POST(req: Request, context: { params: Promise<{ companyId:
     });
     return NextResponse.json({ ok: true, ...result }, { status: result.imported ? 201 : 200 });
   } catch (err) {
-    if (err instanceof SettlementError) return NextResponse.json({ error: err.message }, { status: err.status });
+    if (err instanceof SettlementError) return NextResponse.json({ error: err.message, ...(err.status === 404 ? { code: "bank_account_not_owned" } : {}) }, { status: err.status });
     throw err;
   }
 }

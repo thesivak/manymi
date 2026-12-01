@@ -117,3 +117,21 @@ describe("strict CSV fallback", () => {
     "Datum;Částka\n1.12.2026;100",
   ])("rejects bad rows instead of guessing %s", (text) => expect(() => parseBankCsvStatement(text)).toThrow());
 });
+
+
+describe("review regression guards", () => {
+  it("does not book amount-only payments with unknown or conflicting payer accounts", () => {
+    expect(suggestBankMatch({ ...movement, variableSymbol: "", counterpartyAccount: "111/0800" }, [document]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, variableSymbol: "", counterpartyAccount: "" }, [document]).invoiceId).toBeNull();
+  });
+  it("does not book VS-only partials or contradicting accounts", () => {
+    expect(suggestBankMatch({ ...movement, amountMinor: 100, counterpartyAccount: "111/0800" }, [document]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, amountMinor: 100, counterpartyAccount: "" }, [document]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, counterpartyAccount: "111/0800" }, [document]).invoiceId).toBeNull();
+  });
+  it("prefers booking date over due date and rejects ambiguous date headers", () => {
+    expect(parseBankCsvStatement("Datum splatnosti;Datum zaúčtování;Částka;Měna\n1.1.2026;3.12.2026;100;CZK")[0].bookedAt).toBe("2026-12-03");
+    expect(() => parseBankCsvStatement("Datum splatnosti;Částka;Měna\n1.1.2026;100;CZK")).toThrow();
+    expect(() => parseBankCsvStatement("Datum zaúčtování;Datum připsání;Částka;Měna\n1.12.2026;2.12.2026;100;CZK")).toThrow();
+  });
+});

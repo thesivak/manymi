@@ -82,6 +82,7 @@ function settlementErrorResponse(err: unknown) {
   if (err instanceof SettlementError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
+  if (err instanceof Error) console.error("Bank action failed", { name: err.name, frames: err.stack?.split("\n").filter((line) => /^\s+at /.test(line)).slice(0, 3) });
   if (err instanceof Error) return NextResponse.json({ error: "Bankovní akce selhala." }, { status: 500 });
   throw err;
 }
@@ -184,6 +185,7 @@ async function unpairTransaction(companyId: string, transactionId: string, actor
 
     const reset = {
       matchStatus: "unmatched",
+      manualOnly: true,
       matchedInvoiceId: null,
       matchedPurchaseId: null,
       paymentId: null,
@@ -312,7 +314,7 @@ export async function POST(req: Request) {
       let matchedCount = await autoMatchCompany(companyId, ctx.userId);
       // Preserve automatic outgoing purchase matching; incoming invoices use the shared engine.
       const usedPurch = new Set<string>();
-      for (const btx of unmatched.filter((m) => m.direction === "debit" && m.variableSymbol && !m.paymentId)) {
+      for (const btx of unmatched.filter((m) => m.direction === "debit" && !m.manualOnly && !m.possibleDuplicate && m.variableSymbol && !m.paymentId)) {
         const candidates = openPurch.filter((p) => {
           const check = checkBankPairing(btx, { kind: "purchase", ...p });
           return !usedPurch.has(p.id) && p.variableSymbol === btx.variableSymbol && check.ok &&

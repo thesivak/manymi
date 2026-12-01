@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { bankAccounts, bankAuditEvents, bankImportReceipts, bankTransactions, companies, invoices, paymentAllocations, payments } from "@/db/schema";
+import { contacts, bankAccounts, bankAuditEvents, bankImportReceipts, bankTransactions, companies, invoices, paymentAllocations, payments } from "@/db/schema";
 import { autoMatchCompany, ingestBankRows, lockCompanyBank, pairBankInvoice } from "../bank-service";
 import { reverseInvoicePayment } from "../domain/settlement";
 import { deriveInvoiceStatus } from "../domain/invoice-status";
@@ -39,8 +39,10 @@ describe.skipIf(!testUrl)("bank ingestion and settlement against isolated Postgr
   }
   async function invoice(companyId: string, extra: Partial<typeof invoices.$inferInsert> = {}) {
     const now = new Date().toISOString(), id = crypto.randomUUID();
+    const contactId = crypto.randomUUID();
+    await db.insert(contacts).values({ id: contactId, companyId, name: "Synthetic payer", bankAccount: "123456789/0800", createdAt: now, updatedAt: now });
     await db.insert(invoices).values({
-      id, companyId, number: "Z920260001", docType: "proforma", status: "issued",
+      id, companyId, contactId, number: "Z920260001", docType: "proforma", status: "issued",
       totalMinor: 35_000_000, paidMinor: 0, variableSymbol: "920260001", currency: "CZK",
       issueDate: "2026-11-25", duzp: "2026-11-25", dueDate: "2026-12-15",
       supplierSnapshotJson: "{}", customerSnapshotJson: '{"name":"Lubomír Halamík","ico":"26905701"}',
@@ -130,6 +132,7 @@ describe.skipIf(!testUrl)("bank ingestion and settlement against isolated Postgr
     await ingest(companyId, { sourceId: "forwarded-message" });
     const [movement] = await db.select().from(bankTransactions).where(eq(bankTransactions.companyId, companyId));
     await db.transaction(async (tx) => { await reverseInvoicePayment(tx, companyId, movement.paymentId!); });
+    expect(await autoMatchCompany(companyId, "test")).toBe(0);
     expect((await ingest(companyId)).duplicates).toBe(1);
     expect(await db.select().from(payments).where(eq(payments.companyId, companyId))).toHaveLength(0);
     await db.delete(bankTransactions).where(and(eq(bankTransactions.id, movement.id), eq(bankTransactions.companyId, companyId)));
@@ -189,9 +192,30 @@ describe.skipIf(!testUrl)("bank ingestion and settlement against isolated Postgr
   it("does not book a partial payment twice when email/CSV omit different optional account details", async () => {
     const { companyId, accountId } = await fixture();
     const id = await invoice(companyId);
-    await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000, counterpartyAccount: "" }] });
-    expect(await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000 }], source: "csv", sourceId: undefined, bankAccountId: accountId })).toEqual({ imported: 0, duplicates: 1, matchedCount: 0 });
+    await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000 }] });
+    expect(await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000, counterpartyAccount: "" }], source: "csv", sourceId: undefined, bankAccountId: accountId })).toEqual({ imported: 0, duplicates: 1, matchedCount: 0 });
     const [doc] = await db.select().from(invoices).where(and(eq(invoices.id, id), eq(invoices.companyId, companyId)));
     expect(doc.paidMinor).toBe(100_000);
   });
+  it("quarantines email/CSV duplicates whose booking dates differ", async () => {
+    const { companyId, accountId } = await fixture();
+    const id = await invoice(companyId);
+    await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000 }] });
+    await ingest(companyId, { rows: [{ ...row, amountMinor: 100_000, bookedAt: "2026-12-03" }], source: "csv", sourceId: undefined, bankAccountId: accountId });
+    expect(await autoMatchCompany(companyId, "test")).toBe(0);
+    const movements = await db.select().from(bankTransactions).where(eq(bankTransactions.companyId, companyId));
+    expect(movements.filter((m) => m.possibleDuplicate && m.manualOnly && !m.paymentId)).toHaveLength(1);
+    const [doc] = await db.select().from(invoices).where(and(eq(invoices.id, id), eq(invoices.companyId, companyId)));
+    expect(doc.paidMinor).toBe(100_000);
+  });
+  it("keeps identical CSV rows visible and protects their replay", async () => {
+    const { companyId, accountId } = await fixture();
+    const input = { source: "csv" as const, sourceId: undefined, bankAccountId: accountId, rows: [row, row] };
+    await ingest(companyId, input);
+    await ingest(companyId, input);
+    const movements = await db.select().from(bankTransactions).where(eq(bankTransactions.companyId, companyId));
+    expect(movements).toHaveLength(2);
+    expect(movements.filter((m) => m.possibleDuplicate)).toHaveLength(1);
+  });
+
 });

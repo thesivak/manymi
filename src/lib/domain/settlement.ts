@@ -352,6 +352,7 @@ export async function reverseInvoicePayment(
     .update(bankTransactions)
     .set({
       matchStatus: "unmatched",
+      manualOnly: true,
       matchedInvoiceId: null,
       matchedPurchaseId: null,
       paymentId: null,

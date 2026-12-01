@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import type { suggestBankMatch } from "@/lib/domain/bank-matching";
 import type { BankAccount, BankTransaction, CashVoucher, Payment, bankAuditEvents } from "@/db/schema";
 
 interface RegisterWithBalance {
@@ -29,7 +30,6 @@ interface RegisterWithBalance {
   currentBalanceMinor: number;
 }
 
-import type { suggestBankMatch } from "@/lib/domain/bank-matching";
 
 interface UnpaidInv {
   currency: string;
@@ -425,7 +425,7 @@ export function FinanceClient({
                       <Badge variant={tx.matchStatus === "matched" ? "default" : "outline"}>
                         {tx.matchStatus === "matched" ? "Spárováno" : "K ručnímu výběru"}
                       </Badge>
-                      {tx.matchStatus === "unmatched" && tx.direction === "credit" && <p className="text-xs text-muted-foreground mt-1">{suggestions[tx.id]?.reason}</p>}
+                      {tx.matchStatus === "unmatched" && tx.direction === "credit" && <p className="text-xs text-muted-foreground mt-1">{tx.possibleDuplicate ? "Možná duplicitní platba — ověřte před ručním spárováním." : tx.manualOnly ? "Pouze ruční párování." : suggestions[tx.id]?.reason}</p>}
                       {tx.matchStatus === "matched" && Boolean(latestMatches.get(tx.id)?.excessMinor) && <p className="text-xs mt-1">Přeplatek: {formatCzk(latestMatches.get(tx.id)!.excessMinor!, { currency: tx.currency })}</p>}
                       {tx.matchStatus === "matched" && <p className="text-xs text-muted-foreground mt-1">{tx.matchedInvoiceId ? <a href={`/faktury/${tx.matchedInvoiceId}`} className="underline">Doklad a úhrada</a> : "Nákup"}</p>}
                     </TableCell>
@@ -440,6 +440,7 @@ export function FinanceClient({
                           disabled={busy}
                           onChange={async (e) => {
                             if (!e.target.value) return;
+                            if (tx.possibleDuplicate && !window.confirm("Ověřili jste, že jde o samostatnou platbu, nikoli duplicitu?")) return;
                             await runBankAction(
                               {
                                 kind: "pair_manual",

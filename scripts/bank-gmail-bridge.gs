@@ -26,12 +26,13 @@ function importManymiBankPayments() {
           // Trust Gmail's receiver authentication result, not a sender-supplied From alone.
           const authentication = message.getHeader('Authentication-Results');
           if (!/^\s*mx\.google\.com;/i.test(authentication) ||
-              !/dmarc=pass\b[^;]*header\.from=csas\.cz\b/i.test(authentication)) {
+              !/dmarc=pass\b[^;]*header\.from=csas\.cz(?=\s|;|$)/i.test(authentication)) {
             errors.push(id + ': Gmail DMARC verification failed');
             return;
           }
           try {
             let delivered = false;
+            let allUnknown = true;
             const payload = JSON.stringify({
               from: message.getFrom(), subject: message.getSubject(),
               text: message.getPlainBody(), messageId: message.getHeader('Message-ID') || id,
@@ -45,9 +46,14 @@ function importManymiBankPayments() {
               const status = response.getResponseCode();
               if (status === 200 || status === 201) { delivered = true; break; }
               // The credited account can belong to another configured company.
+              if (status === 404 && JSON.parse(response.getContentText()).code === "bank_account_not_owned") continue;
+              allUnknown = false;
               if (status !== 422) throw new Error('Manymi HTTP ' + status);
             }
-            if (!delivered) throw new Error('No company accepted the account or notification format');
+            if (!delivered && !allUnknown) {
+              // Only explicit not-our-account responses are safe to checkpoint.
+              throw new Error('No company accepted the notification format');
+            }
             properties.setProperty('done_' + id, String(Date.now()));
           } catch (error) {
             errors.push(id + ': ' + error.message);

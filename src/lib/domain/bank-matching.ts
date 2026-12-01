@@ -67,14 +67,17 @@ export function suggestBankMatch(movement: MatchMovement, documents: MatchDocume
   const suggestions = candidates.map((doc) => {
     const exact = doc.totalMinor - doc.paidMinor === movement.amountMinor;
     const sameAccount = Boolean(account && account === normalizeBankAccount(doc.counterpartyAccount ?? ""));
+    const knownAccount = normalizeBankAccount(doc.counterpartyAccount ?? "");
+    const conflict = Boolean(account && knownAccount && account !== knownAccount);
     return {
+      automatic: !conflict && (vs ? (exact || sameAccount) : (exact && sameAccount)),
       invoiceId: doc.id,
-      rank: (exact ? 2 : 0) + (sameAccount ? 1 : 0),
+      rank: (exact ? 2 : 0) + (sameAccount ? 1 : 0) - (conflict ? 10 : 0),
       reason: [vs ? "Shoda VS" : "Bez VS", exact ? "částka" : "částečná úhrada / přeplatek", sameAccount ? "účet protistrany" : ""].filter(Boolean).join(" · "),
     };
   }).sort((a, b) => b.rank - a.rank || a.invoiceId.localeCompare(b.invoiceId));
   const best = suggestions[0];
-  const unique = best && (suggestions.length === 1 || best.rank > suggestions[1].rank);
+  const unique = best && best.automatic && (suggestions.length === 1 || best.rank > suggestions[1].rank);
   return {
     invoiceId: unique ? best.invoiceId : null,
     suggestions,

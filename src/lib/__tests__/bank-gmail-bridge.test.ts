@@ -30,7 +30,7 @@ function bridge(messages: ReturnType<typeof message>[], statuses = [201]) {
     UrlFetchApp: { fetch: (url: string, options: { payload: string }) => {
       const index = sent.length;
       sent.push({ url, payload: options.payload });
-      return { getResponseCode: () => statuses[index % statuses.length] };
+      return { getResponseCode: () => statuses[index % statuses.length], getContentText: () => JSON.stringify({ code: "bank_account_not_owned" }) };
     } },
   };
   const run = runInNewContext(`${source}\nimportManymiBankPayments`, globals) as () => void;
@@ -69,4 +69,12 @@ describe("optional Gmail bridge", () => {
     expect(app.properties.has("done_success")).toBe(true);
     expect(app.released()).toBe(1);
   });
+  it("checkpoints notifications for accounts belonging to none of the companies", () => {
+    const app = bridge([message("personal")], [404]);
+    app.run();
+    app.run();
+    expect(app.sent).toHaveLength(2);
+    expect(app.properties.has("done_personal")).toBe(true);
+  });
+
 });

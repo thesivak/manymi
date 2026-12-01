@@ -26,7 +26,7 @@ export async function loadMatchDocuments(tx: DbTx | typeof db, companyId: string
 }
 
 /** Caller holds the company lock; selection, row locks and settlement share one transaction. */
-export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId: string, actor: string, requestedInvoiceId?: string) {
+export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId: string, actor: string, requestedInvoiceId?: string, documents?: Awaited<ReturnType<typeof loadMatchDocuments>>) {
   const [movement] = await tx.select().from(bankTransactions)
     .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId))).for("update");
   if (!movement) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
@@ -34,10 +34,11 @@ export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId
     if (!requestedInvoiceId) return null;
     throw new SettlementError("Bankovní pohyb je již spárovaný nebo ignorovaný.", 409);
   }
+  if (!requestedInvoiceId && (movement.manualOnly || movement.possibleDuplicate || movement.direction !== "credit")) return null;
   let invoiceId = requestedInvoiceId;
   let reason = "Ruční výběr dokladu";
   if (!invoiceId) {
-    const decision = suggestBankMatch(movement, await loadMatchDocuments(tx, companyId, true));
+    const decision = suggestBankMatch(movement, documents ?? await loadMatchDocuments(tx, companyId, true));
     if (!decision.invoiceId) return null;
     invoiceId = decision.invoiceId;
     reason = decision.reason;
@@ -59,6 +60,10 @@ export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId
     amountMinor: movement.amountMinor, allocatedMinor: check.allocMinor,
     excessMinor: movement.amountMinor - check.allocMinor, currency: movement.currency, reason,
   });
+  if (documents) {
+    const cached = documents.find((doc) => doc.id === invoice.id);
+    if (cached) cached.paidMinor = invoice.paidMinor + check.allocMinor;
+  }
   return { paymentId: result.paymentId, allocMinor: check.allocMinor };
 }
 
@@ -68,9 +73,10 @@ export async function autoMatchCompany(companyId: string, actor: string) {
     const movements = await tx.select().from(bankTransactions).where(and(
       eq(bankTransactions.companyId, companyId), eq(bankTransactions.matchStatus, "unmatched"), eq(bankTransactions.direction, "credit"),
     )).orderBy(asc(bankTransactions.bookedAt), asc(bankTransactions.id));
+    const documents = await loadMatchDocuments(tx, companyId, true);
     let matchedCount = 0;
     for (const movement of movements) {
-      if (await pairBankInvoice(tx, companyId, movement.id, actor)) matchedCount++;
+      if (await pairBankInvoice(tx, companyId, movement.id, actor, undefined, documents)) matchedCount++;
     }
     return matchedCount;
   });
@@ -95,6 +101,7 @@ export async function ingestBankRows(input: {
     const credited = input.creditedAccount ? normalizeBankAccount(input.creditedAccount) : "";
     const matches = accounts.filter((a) => input.bankAccountId ? a.id === input.bankAccountId :
       Boolean(credited && (normalizeBankAccount(a.accountNumber, a.bankCode) === credited || normalizeBankAccount(a.iban) === credited)));
+    if (!matches.length) throw new SettlementError("Účet příjemce nepatří této firmě.", 404);
     if (matches.length !== 1) throw new SettlementError("Účet příjemce není jednoznačně nastaven u této firmy.", 422);
     const account = matches[0];
     const domesticIdentity = normalizeBankAccount(account.accountNumber, account.bankCode);
@@ -105,11 +112,16 @@ export async function ingestBankRows(input: {
     const identity = domesticIdentity || ibanIdentity;
     if (!identity || (credited && credited !== identity)) throw new SettlementError("Účet příjemce neodpovídá účtu firmy.", 422);
     let imported = 0, duplicates = 0, matchedCount = 0;
-    for (const row of input.rows) {
+    const documents = input.rows.some((row) => row.direction === "credit") ? await loadMatchDocuments(tx, input.companyId, true) : [];
+    const batchKey = crypto.createHash("sha256").update(JSON.stringify(input.rows)).digest("hex");
+    const seen = new Set<string>();
+    for (const [ordinal, row] of input.rows.entries()) {
       const importKey = bankImportKey(identity, row);
       const coreKey = bankImportKey(identity, { ...row, counterpartyAccount: "" });
       const counterpartyAccount = normalizeBankAccount(row.counterpartyAccount) || row.counterpartyAccount.trim();
-      const sourceKey = input.sourceId ? `${input.source}:${input.sourceId}` : null;
+      const repeatedInBatch = seen.has(importKey);
+      seen.add(importKey);
+      const sourceKey = input.sourceId ? `${input.source}:${input.sourceId}` : input.source === "csv" ? `csv:${batchKey}:${ordinal}` : null;
       const identityKeys = [`fingerprint:${importKey}`, ...(sourceKey ? [`source:${sourceKey}`] : [])];
       const receipts = await tx.select().from(bankImportReceipts).where(and(
         eq(bankImportReceipts.companyId, input.companyId),
@@ -139,21 +151,35 @@ export async function ingestBankRows(input: {
           transactionId, coreKey, counterpartyAccount, createdAt: new Date().toISOString(),
         }))).onConflictDoNothing();
       };
-      if (receipts.length || existing) {
+      if ((!repeatedInBatch && (receipts.length || existing)) || receipts.some((r) => r.identityKey === `source:${sourceKey}`)) {
         await receiptFor(receipts[0]?.transactionId ?? existing!.id);
         duplicates++;
         // A replay never recreates a payment, even after a deliberate unpair or deletion.
         continue;
       }
+      const nearby = await tx.select().from(bankTransactions).where(and(
+        eq(bankTransactions.companyId, input.companyId), eq(bankTransactions.bankAccountId, account.id),
+        eq(bankTransactions.direction, row.direction), eq(bankTransactions.amountMinor, row.amountMinor),
+        eq(bankTransactions.currency, row.currency),
+        sql`abs(${bankTransactions.bookedAt}::date - ${row.bookedAt}::date) <= 3`,
+      ));
+      const possibleDuplicate = repeatedInBatch || nearby.some((other) => {
+        const otherAccount = normalizeBankAccount(other.counterpartyAccount) || other.counterpartyAccount.trim();
+        return normalizeVs(other.variableSymbol) === normalizeVs(row.variableSymbol) &&
+          (!counterpartyAccount || !otherAccount || counterpartyAccount === otherAccount);
+      });
       const id = crypto.randomUUID();
       await tx.insert(bankTransactions).values({
         id, companyId: input.companyId, bankAccountId: account.id, ...row,
-        importKey, sourceKey, source: input.source, createdAt: new Date().toISOString(),
+        importKey: possibleDuplicate ? null : importKey, possibleDuplicate, manualOnly: possibleDuplicate, sourceKey, source: input.source, createdAt: new Date().toISOString(),
       });
-      await receiptFor(id);
+      if (possibleDuplicate) {
+        if (sourceKey) await tx.insert(bankImportReceipts).values({ id: crypto.randomUUID(), companyId: input.companyId,
+          identityKey: `source:${sourceKey}`, fingerprint: importKey, transactionId: id, coreKey, counterpartyAccount, createdAt: new Date().toISOString() }).onConflictDoNothing();
+      } else await receiptFor(id);
       await auditBank(tx, input.companyId, id, "imported", input.actor, { source: input.source, sourceKey, importKey, creditedAccount: identity, ...row });
       imported++;
-      if (await pairBankInvoice(tx, input.companyId, id, input.actor)) matchedCount++;
+      if (await pairBankInvoice(tx, input.companyId, id, input.actor, undefined, documents)) matchedCount++;
     }
     return { imported, duplicates, matchedCount };
   });

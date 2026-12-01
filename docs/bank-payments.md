@@ -36,7 +36,7 @@ for the currency in the notification or statement.
 4. Only a unique best candidate is booked. Equal candidates remain unmatched in
    Finance, with ranked suggestions and a manual document selector.
 
-A unique VS can match partial payments and overpayments. The payment stores the
+Automatic booking requires a matching VS plus either exact outstanding amount or matching payer account. Without VS, both exact amount and matching payer account are required. A known conflicting contact account blocks automatic booking. Other candidates remain suggestions. Partial payments and overpayments require payer-account corroboration. The payment stores the
 entire received amount; its invoice allocation is capped at the outstanding
 balance. The remainder is an unallocated overpayment, never silently applied to
 another invoice. The bank audit records payment, allocated and excess amounts.
@@ -97,7 +97,7 @@ env file. Middleware exempts only this Bearer-authenticated inbound path from
 cookie authentication and CSRF checks; normal Finance actions remain protected.
 
 Responses: 201 imported, 200 duplicate, 401 missing/revoked key, 403 wrong company,
-413 oversized body, 422 unsupported notification or missing/ambiguous credited
+413 oversized body, 404 credited account not owned by this company, 422 unsupported notification or ambiguous credited
 account, 409 reused source ID with changed payment data. Failure leaves no partial
 payment or imported row. Only incoming `Přišla platba` notifications are accepted;
 `Odešla platba` is deliberately excluded from this incoming-payment channel.
@@ -175,7 +175,7 @@ Datum;Částka;Měna;VS;Protiúčet;Název protiúčtu;Poznámka
 ```
 
 Credit amounts are positive, debits negative. Date, amount and currency headers
-are required. Quoted delimiters, newlines and escaped quotes are supported. Invalid
+are required. The date must be an unambiguous Datum zaúčtování / Datum připsání column (preferred), or a single generic Datum / Date column. Due-date-only and ambiguous date headers are rejected. Quoted delimiters, newlines and escaped quotes are supported. Invalid
 rows reject the entire file rather than substituting today's date or dropping a
 malformed amount. The selected account is mandatory, including for files with
 several currencies. Split exports by credited account. GPC/ABO were not added:
@@ -188,14 +188,14 @@ and counterparty account. It excludes names, messages and transport-specific IDs
 so compatible CSV and email records deduplicate. Message-ID aliases are also
 recorded; reusing one with changed payment identity is rejected. Import receipts
 survive movement/payment deletion. Replaying a reversed payment does **not**
-automatically recreate it; deliberately run matching or choose the document again.
+automatically recreate it; explicitly choose the document manually again.
 Known-account pre-feature movements are checked as well. Legacy movements with
 no credited account cannot be safely correlated; reconcile them before backfill.
 
 Two real transfers with **all fingerprint fields identical on the same day** are
 indistinguishable from duplicated notifications in these input formats. The
-conservative default counts later identical records as duplicates and avoids a
-second booking. Verify them against the statement, then explicitly add a separate
+conservative default counts later identical records across repeated imports as duplicates and avoids a
+second booking. Identical rows within one CSV remain separate, manual-only possible duplicates. Verify them against the statement, then explicitly add a separate
 manual bank movement if they are truly distinct. Missing counterparty data is treated conservatively as a possible replay of the
 same date/amount/currency/VS on that credited account. Conflicting nonempty
 counterparty data between sources may prevent cross-source deduplication: import
@@ -208,7 +208,7 @@ reversal and deletion snapshots with company, movement, actor and timestamp. Row
 survive ordinary movement/payment deletion and remain visible in Finance (latest
 100). Full history and permanent receipts remain company-scoped in PostgreSQL.
 Both new tables enable RLS without public policies; the application accesses them
-through the existing server database connection. Schema bootstrap version 11 adds
+through the existing server database connection. Schema bootstrap version 12 adds
 the tables and nullable import identity columns/indexes on the next authorized
 release. No migration or bootstrap was run against production by this work.
 
@@ -222,3 +222,38 @@ production URL. It covers concurrent/cross-source replay, partial/overpayments,
 ambiguity/manual pairing, company/currency boundaries, endpoint key revocation,
 rollback, and replay after reversal/deletion. Pure tests cover parser failures,
 quoted CSV, account normalization and matching priorities.
+
+## Review hardening
+
+Movements within **three calendar days** on the same credited account, with equal
+amount, direction, currency and VS and compatible payer accounts (equal or missing),
+are retained as **possible duplicates**. They are unmatched and manual-only; neither
+import nor automatic retry books them. Finance displays the warning and requires
+confirmation before manual pairing. Verify these against the bank statement.
+Identical rows in one CSV are likewise visible, with stable batch/ordinal source
+identities protecting replay. Exact cross-source replays remain deduplicated.
+
+Deliberate unpairing or invoice payment reversal sets `manual_only`; automatic
+retry never restores that allocation. Only explicit manual selection can book it.
+Documents/contacts are loaded and locked once per batch; debit rows skip invoice
+selection. This still uses an atomic batch transaction: split very large statements
+into smaller files rather than relying on unbounded serverless request duration.
+
+The Gmail bridge checkpoints messages only when all destinations return the explicit
+404 not-owned-account response, preventing personal-account notifications from
+failing every run. Authentication, parser and configuration failures still retry.
+DMARC sender-domain matching rejects suffixes such as `csas.cz.example`.
+
+**Key scope:** a bank-ingest-only key is not introduced in this patch. Existing API
+keys retain broad MCP read/write privileges. Create a **separate key per company
+used exclusively by this script**, store it only in Script Properties, restrict
+script-editor access, and revoke/rotate it independently. Do not reuse a daily MCP
+key. A scoped-key model requires coordinated changes to key management and all API
+authentication paths and is deferred rather than presenting a full-privilege key
+as least-privilege.
+
+**Shared accounts:** ensure a physical account is configured in only one company
+among the bridge targets. Cross-company account uniqueness is not enforced by the
+current Settings model; owners must reconcile duplicates before enabling the
+bridge. Otherwise the first accepting target determines routing. This constraint
+is especially important when configuring additional OSVČ accounts.

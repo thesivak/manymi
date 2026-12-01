@@ -858,6 +858,8 @@ export const bankTransactions = pgTable(
     counterpartyAccount: text("counterparty_account").notNull().default(""),
     variableSymbol: text("variable_symbol").notNull().default(""),
     note: text("note").notNull().default(""),
+    manualOnly: boolean("manual_only").notNull().default(false),
+    possibleDuplicate: boolean("possible_duplicate").notNull().default(false),
     importKey: text("import_key"),
     sourceKey: text("source_key"),
     source: text("source").notNull().default("manual"),

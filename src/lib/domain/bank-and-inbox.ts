@@ -27,7 +27,11 @@ export function parseBankCsvStatement(csvText: string): ParsedBankRow[] {
   if (records.length < 2) return [];
   const headers = records[0].map((h) => h.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
   const column = (pattern: RegExp) => headers.findIndex((h) => pattern.test(h));
-  const date = column(/datum|date/);
+  const preferredDates = headers.flatMap((h, i) => /^(datum )?(zauctovani|pripsani)$/.test(h) ? [i] : []);
+  const genericDates = headers.flatMap((h, i) => /^(datum|date)$/.test(h) ? [i] : []);
+  const dates = preferredDates.length ? preferredDates : genericDates;
+  if (dates.length !== 1) throw new Error("CSV nemá jednoznačné datum zaúčtování/připsání.");
+  const date = dates[0];
   const amount = column(/castka|amount|objem/);
   const currency = column(/mena|currency/);
   const vs = column(/^(vs|variabilni symbol)$/);
