@@ -1,3 +1,4 @@
+import type { Viewport } from "next";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
@@ -10,6 +11,8 @@ import { getAuthContext, getSessionUser, hasAcceptedCurrentLegalDocuments } from
 import { isAuthConfigured } from "@/lib/better-auth";
 import { hasAccess, isOperatorAdmin } from "@/lib/access-db";
 import { formatLongTodayCz } from "@/lib/domain/money";
+
+export const viewport: Viewport = { viewportFit: "cover" };
 
 export const dynamic = "force-dynamic";
 

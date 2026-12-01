@@ -180,7 +180,20 @@ export function InvoiceEditorClient({
   const [aresLoading, setAresLoading] = useState(false);
   const [aresStatus, setAresStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [aresFlash, setAresFlash] = useState(false);
-  const [formError, setFormError] = useState("");
+  const [formError, updateFormError] = useState("");
+  function setFormError(message: string) {
+    updateFormError(message);
+    if (message) requestAnimationFrame(() => {
+      errorRef.current?.focus();
+      errorRef.current?.scrollIntoView({ block: "center" });
+    });
+  }
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!formError) return;
+    errorRef.current?.focus();
+    errorRef.current?.scrollIntoView({ block: "center" });
+  }, [formError]);
   const [submitting, setSubmitting] = useState<"draft" | "issue" | null>(null);
 
   // Rozepsaný doklad: před zavřením nebo obnovením stránky se zeptáme, ať se změny neztratí.
@@ -524,7 +537,7 @@ export function InvoiceEditorClient({
       </div>
 
       {formError && (
-        <Alert variant="destructive" className="mb-6 no-print">
+        <Alert ref={errorRef} tabIndex={-1} role="alert" variant="destructive" className="editor-error mb-6 no-print">
           <AlertTitle>Fakturu nelze vystavit</AlertTitle>
           <AlertDescription>{formError}</AlertDescription>
         </Alert>

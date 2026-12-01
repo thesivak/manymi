@@ -436,8 +436,8 @@ export function InvoicesClient({
                 }}>
                 <option value="issueDate:desc">Vystaveno · nejnovější</option>
                 <option value="issueDate:asc">Vystaveno · nejstarší</option>
-                <option value="dueDate:asc">Splatnost · nejbližší</option>
-                <option value="dueDate:desc">Splatnost · nejpozdější</option>
+                <option value="dueDate:asc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejbližší</option>
+                <option value="dueDate:desc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejpozdější</option>
                 <option value="totalMinor:desc">Částka · nejvyšší</option>
                 <option value="totalMinor:asc">Částka · nejnižší</option>
               </select>
@@ -629,7 +629,7 @@ export function InvoicesClient({
               </Button>
             </Card>
           ) : (
-            <Table className="sales-table">
+            <Table responsive className="sales-table">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-9 pr-0">

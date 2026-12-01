@@ -23,7 +23,7 @@ describe("responsive table", () => {
   it("associates card cells with their column labels, including nested sortable headings", () => {
     const html = render();
     expect(html).toContain('data-label="Odběratel" data-column="0"');
-    expect(html).toContain('data-label="Částka ↓" data-column="1"');
+    expect(html).toContain('data-label="Částka" data-column="1"');
     expect(html).toContain('href="/faktury/1"');
     expect(html).toContain('role="table"');
     expect(html).toContain('scope="col"');
@@ -40,4 +40,16 @@ describe("responsive table", () => {
     expect(html).not.toContain("data-label");
     expect(html).toContain("68 512 Kč");
   });
+});
+
+it("keeps component rows native by default, including settings sequence inputs", () => {
+  function SequenceRow() {
+    return h(TableRow, null, h(TableCell, null, h("input", { "aria-label": "Prefix" })));
+  }
+  const html = renderToStaticMarkup(h(Table, null,
+    h(TableHeader, null, h(TableRow, null, h(TableHead, null, "Prefix"))),
+    h(TableBody, null, h(SequenceRow)),
+  ));
+  expect(html).not.toContain("responsive-table");
+  expect(html).toContain('aria-label="Prefix"');
 });

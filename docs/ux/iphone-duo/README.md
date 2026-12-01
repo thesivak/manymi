@@ -1,3 +1,11 @@
+## PR review corrections
+
+The fixture runner now creates its missing parent, replaces stale fixture routes, ignores generated routes in Git, and cleans up on SIGHUP. `viewport-fit=cover` is exported only by the authenticated app layout. Responsive tables are opt-in: sales documents, purchase documents, bank transactions, and the contacts list; settings, component-rendered sequence rows, admin, catalog, imports and detail tables retain native layout.
+
+Fine-pointer desktop widths above 1100px restore the inline 320px search, native control sizes and single-line row actions. Browser rechecks at 1280×800 and 1440×900 measured 320px search, no page overflow and approximately 65px sales rows. Small buttons are 34px. At 382×580, 669×867 and 951×585, search remains sticky and touch controls retain 44px targets, with no page overflow. The tab indicator is inset against the divider. Quotes use “Platnost do” in their sort options and cell labels. A simulated rejected save at 382px scrolled and focused the visible error alert (local fixture blocks writes).
+
+Updated screenshots: [desktop 1280](./sales-1280x800.png), [desktop 1440](./sales-1440x900.png), [mobile error focus](./editor-error-382x580.png), plus refreshed 382/669/951 sales captures. Refreshed sales captures show the top of the page. Other images below are original verification evidence.
+
 # Fluid signed-in workspace verification
 
 The shell and shared lists use available CSS space, with no user-agent checks, posture APIs, screen-width checks, or reload on resize. The existing ink/paper palette, typefaces, sharp table frames, and understated navigation remain in use.
@@ -65,6 +73,6 @@ Screenshots use synthetic fixtures. Next.js's development indicator was hidden f
 
 ## Automated checks
 
-Node 22.23.5: `pnpm lint`, `pnpm typecheck`, and `pnpm test` passed. Tests: 211 passed, 3 skipped. The three existing PostgreSQL integration tests skip when DATABASE_URL is absent; the existing Better Auth startup warning reports that absent configuration. No database was configured or contacted. Three added table tests cover card labels, nested heading text, intact full-width/empty rows, links/semantics, and the native-layout opt-out.
+Node 22.23.5: `pnpm lint`, `pnpm typecheck`, and `pnpm test` passed. Tests: 212 passed, 3 skipped. The three existing PostgreSQL integration tests skip when DATABASE_URL is absent; the existing Better Auth startup warning reports that absent configuration. No database was configured or contacted. Four added table tests cover card labels, nested heading text, intact full-width/empty rows, links/semantics, and native component-row behavior by default.
 
 No production deployment, database change, or merge was performed.

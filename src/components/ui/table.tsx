@@ -17,7 +17,7 @@ interface TableProps extends React.HTMLAttributes<HTMLTableElement> {
 }
 
 const Table = React.forwardRef<HTMLTableElement, TableProps>(
-  ({ className, children, responsive = true, ...props }, ref) => {
+  ({ className, children, responsive = false, ...props }, ref) => {
     const sections = React.Children.toArray(children);
     const header = sections.find((child) => React.isValidElement(child) && child.type === TableHeader);
     const labels: string[] = [];
@@ -25,7 +25,7 @@ const Table = React.forwardRef<HTMLTableElement, TableProps>(
       React.Children.forEach(header.props.children, (row) => {
         if (!React.isValidElement<{ children?: React.ReactNode }>(row)) return;
         React.Children.forEach(row.props.children, (cell) => {
-          if (React.isValidElement<{ children?: React.ReactNode }>(cell)) labels.push(headerText(cell.props.children));
+          if (React.isValidElement<{ children?: React.ReactNode }>(cell)) labels.push(headerText(cell.props.children).replace(/[↑↓]/g, "").trim());
         });
       });
     }

@@ -466,7 +466,7 @@ export function PurchasesClient({
           </p>
         </Card>
       ) : (
-        <Table>
+        <Table responsive>
           <TableHeader>
             <TableRow>
               <TableHead>Číslo / VS</TableHead>

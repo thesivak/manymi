@@ -481,7 +481,7 @@ export function ContactsClient({
           </Button>
         </Card>
       ) : (
-        <Table>
+        <Table responsive>
           <TableHeader>
             <TableRow>
               <TableHead>Odběratel</TableHead>

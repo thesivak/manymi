@@ -333,7 +333,7 @@ export function FinanceClient({
             </CardContent>
           </Card>
 
-          <Table>
+          <Table responsive>
             <TableHeader>
               <TableRow>
                 <TableHead>Datum</TableHead>

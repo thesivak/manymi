@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 
 // Temporary public route, removed on exit; never shipped in the app. No DB credentials inherited.
 const route = new URL("../../src/app/site/ux-preview/", import.meta.url);
-await mkdir(route);
+await rm(route, { recursive: true, force: true });
+await mkdir(route, { recursive: true });
 await mkdir(new URL("pdf/", route));
 await writeFile(new URL("page.tsx", route), `import { Suspense } from "react";
 import { notFound } from "next/navigation";
@@ -32,5 +33,6 @@ async function cleanup(signal) {
   await rm(new URL("../../.next/types/", import.meta.url), { recursive: true, force: true });
 }
 process.on("SIGINT", () => { void cleanup("SIGINT"); });
+process.on("SIGHUP", () => { void cleanup("SIGHUP"); });
 process.on("SIGTERM", () => { void cleanup("SIGTERM"); });
 child.on("exit", async (code) => { await cleanup(); process.exitCode = code || 0; });
