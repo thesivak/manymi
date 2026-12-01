@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { Metadata } from "next";
 import { describe, expect, it } from "vitest";
 import { MCP_CLAUDE_CODE_COMMAND, MCP_CODEX_CONFIG, MCP_URL } from "@/lib/mcp/connect";
 
@@ -41,5 +42,32 @@ describe("Landing page — MCP", () => {
   it("FAQ: firmu určuje API klíč a jeho zrušení odebere přístup", () => {
     expect(page).toContain("Jen data firmy, ke které patří API klíč.");
     expect(page).toMatch(/když ho tam zrušíte, asistent přístup okamžitě ztratí/);
+  });
+});
+
+describe("Landing page — metadata pro náhledy odkazů (og:/twitter:)", async () => {
+  const NO_PROMISE = /ChatGPT|Grok/;
+  // Řetězec segmentů domovské stránky manymi.cz/ (rewrite na /site): stránka → (site) layout → root layout.
+  const chain: Array<{ name: string; metadata?: Metadata }> = [
+    { name: "site/page", metadata: (await import("@/app/(site)/site/page")).metadata },
+    { name: "(site)/layout", metadata: ((await import("@/app/(site)/layout")) as { metadata?: Metadata }).metadata },
+    { name: "layout", metadata: (await import("@/app/layout")).metadata },
+  ];
+  /** Next bere openGraph/twitter z nejbližšího segmentu, který je definuje (bez slučování s rodiči). */
+  const effective = <K extends keyof Metadata>(key: K) => chain.find((s) => s.metadata?.[key] !== undefined)?.metadata?.[key];
+
+  it("žádný segment domovské stránky neslibuje ChatGPT ani Grok", () => {
+    for (const segment of chain) expect(JSON.stringify(segment.metadata ?? {}), segment.name).not.toMatch(NO_PROMISE);
+    expect(read("src/app/opengraph-image.alt.txt")).not.toMatch(NO_PROMISE);
+  });
+
+  it("og:description a twitter:description odpovídají textu Claude Code / Codex / Cursor", () => {
+    const og = effective("openGraph") as { description?: string };
+    const twitter = effective("twitter") as { description?: string };
+    for (const description of [og?.description, twitter?.description]) {
+      expect(description).toBeTruthy();
+      expect(description).toContain("Claude Code, Codex nebo Cursor");
+      expect(description).not.toMatch(NO_PROMISE);
+    }
   });
 });

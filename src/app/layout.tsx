@@ -5,7 +5,7 @@ import "./globals.css";
 import { SITE_URL } from "@/lib/site-urls";
 
 const description =
-  "Česká online fakturace od základu stavěná pro AI. Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude, ChatGPT nebo Grok.";
+  "Česká online fakturace od základu stavěná pro AI. Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude Code, Codex nebo Cursor přes MCP.";
 
 // Icons (favicon.ico, icon.svg, apple-icon.png, opengraph-image.png) and manifest.ts
 // live next to this file and are picked up by Next.js file conventions.
