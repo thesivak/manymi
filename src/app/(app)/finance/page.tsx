@@ -1,14 +1,18 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
   bankTransactions,
   cashRegisters,
   cashVouchers,
-  invoices,
+  bankAccounts,
+  bankAuditEvents,
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { loadMatchDocuments } from "@/lib/bank-service";
+import { suggestBankMatch } from "@/lib/domain/bank-matching";
+import { APP_URL } from "@/lib/site-urls";
 import { FinanceClient } from "@/components/FinanceClient";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +21,7 @@ export default async function FinancePage() {
   const ctx = await getAuthContext();
   if (!ctx) return null;
 
-  const [initialRegisters, txs, openInvoices, vouchers, allPayments] = await Promise.all([
+  const [initialRegisters, txs, openInvoices, vouchers, allPayments, accounts, audit] = await Promise.all([
     db
       .select()
       .from(cashRegisters)
@@ -28,18 +32,7 @@ export default async function FinancePage() {
       .from(bankTransactions)
       .where(eq(bankTransactions.companyId, ctx.activeCompany.id))
       .orderBy(desc(bankTransactions.bookedAt), desc(bankTransactions.createdAt)),
-    db
-      .select({
-        id: invoices.id,
-        docType: invoices.docType,
-        number: invoices.number,
-        variableSymbol: invoices.variableSymbol,
-        totalMinor: invoices.totalMinor,
-        paidMinor: invoices.paidMinor,
-        customerSnapshotJson: invoices.customerSnapshotJson,
-      })
-      .from(invoices)
-      .where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.status, "issued"))),
+    loadMatchDocuments(db, ctx.activeCompany.id),
     db
       .select()
       .from(cashVouchers)
@@ -50,6 +43,8 @@ export default async function FinancePage() {
       .from(payments)
       .where(eq(payments.companyId, ctx.activeCompany.id))
       .orderBy(desc(payments.paidAt), desc(payments.createdAt)),
+    db.select().from(bankAccounts).where(eq(bankAccounts.companyId, ctx.activeCompany.id)).orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.id)),
+    db.select().from(bankAuditEvents).where(eq(bankAuditEvents.companyId, ctx.activeCompany.id)).orderBy(desc(bankAuditEvents.createdAt)).limit(100),
   ]);
 
   let registers = initialRegisters;
@@ -79,7 +74,12 @@ export default async function FinancePage() {
 
   return (
     <FinanceClient
+      key={ctx.activeCompany.id}
       transactions={txs}
+      accounts={accounts}
+      inboundUrl={`${APP_URL}/api/bank/inbound/${encodeURIComponent(ctx.activeCompany.id)}`}
+      suggestions={Object.fromEntries(txs.filter((t) => t.matchStatus === "unmatched").map((t) => [t.id, suggestBankMatch(t, openInvoices)]))}
+      audit={audit}
       unpaidInvoices={openInvoices
         .filter(
           (i) =>
@@ -92,6 +92,7 @@ export default async function FinancePage() {
           id: i.id,
           number: i.number,
           variableSymbol: i.variableSymbol,
+          currency: i.currency,
           remainingMinor: i.totalMinor - i.paidMinor,
           customerName: (JSON.parse(i.customerSnapshotJson) as { name?: string }).name ?? "",
         }))}

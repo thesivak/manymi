@@ -464,6 +464,36 @@ const BOOTSTRAP_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS bank_transactions_company_idx ON bank_transactions(company_id)`,
+  `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS import_key TEXT`,
+  `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS source_key TEXT`,
+  `ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS bank_transactions_import_idx ON bank_transactions(company_id, import_key)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS bank_transactions_source_idx ON bank_transactions(company_id, source_key)`,
+  `CREATE TABLE IF NOT EXISTS bank_import_receipts (
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    identity_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    core_key TEXT NOT NULL,
+    counterparty_account TEXT NOT NULL,
+    transaction_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS bank_import_receipts_identity_idx ON bank_import_receipts(company_id, identity_key)`,
+  `CREATE INDEX IF NOT EXISTS bank_import_receipts_core_idx ON bank_import_receipts(company_id, core_key)`,
+  `ALTER TABLE bank_import_receipts ENABLE ROW LEVEL SECURITY`,
+  `CREATE TABLE IF NOT EXISTS bank_audit_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    transaction_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS bank_audit_company_idx ON bank_audit_events(company_id)`,
+  // Server-only access through the existing PostgreSQL connection; no Data API policies.
+  `ALTER TABLE bank_audit_events ENABLE ROW LEVEL SECURITY`,
   `CREATE TABLE IF NOT EXISTS cash_registers (
     id TEXT PRIMARY KEY NOT NULL,
     company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -732,7 +762,7 @@ const BOOTSTRAP_STATEMENTS = [
   )`,
 ];
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

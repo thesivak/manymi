@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { BankTransaction, CashVoucher, Payment } from "@/db/schema";
+import type { BankAccount, BankTransaction, CashVoucher, Payment, bankAuditEvents } from "@/db/schema";
 
 interface RegisterWithBalance {
   id: string;
@@ -29,7 +29,10 @@ interface RegisterWithBalance {
   currentBalanceMinor: number;
 }
 
+import type { suggestBankMatch } from "@/lib/domain/bank-matching";
+
 interface UnpaidInv {
+  currency: string;
   id: string;
   number: string;
   variableSymbol: string;
@@ -39,12 +42,17 @@ interface UnpaidInv {
 
 export function FinanceClient({
   transactions,
+  accounts, inboundUrl, suggestions, audit,
   unpaidInvoices,
   registers,
   vouchers,
   payments,
 }: {
   transactions: BankTransaction[];
+  accounts: BankAccount[];
+  inboundUrl: string;
+  suggestions: Record<string, ReturnType<typeof suggestBankMatch>>;
+  audit: (typeof bankAuditEvents.$inferSelect)[];
   unpaidInvoices: UnpaidInv[];
   registers: RegisterWithBalance[];
   vouchers: CashVoucher[];
@@ -52,8 +60,10 @@ export function FinanceClient({
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"bank" | "cash" | "payments">("bank");
+  const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [onlyUnmatched, setOnlyUnmatched] = useState(false);
   const [showCsv, setShowCsv] = useState(false);
   const [csvText, setCsvText] = useState(
     "Datum;Částka;Měna;VS;Protiúčet;Název protiúčtu;Poznámka\n",
@@ -61,6 +71,8 @@ export function FinanceClient({
   const [txForm, setTxForm] = useState({
     direction: "credit" as "credit" | "debit",
     amountCzk: "",
+    currency: "CZK",
+    counterpartyAccount: "",
     variableSymbol: "",
     counterpartyName: "",
     bookedAt: todayIso(),
@@ -114,6 +126,9 @@ export function FinanceClient({
           kind: "add_manual",
           direction: txForm.direction,
           amountMinor,
+          bankAccountId,
+          currency: txForm.currency,
+          counterpartyAccount: txForm.counterpartyAccount,
           variableSymbol: txForm.variableSymbol,
           counterpartyName: txForm.counterpartyName,
           bookedAt: txForm.bookedAt,
@@ -146,13 +161,13 @@ export function FinanceClient({
       const res = await fetch("/api/bank", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: "import_csv", csvText }),
+        body: JSON.stringify({ kind: "import_csv", csvText, bankAccountId }),
       });
       const json = await res.json();
       if (!res.ok) showToast(json.error ?? "Import CSV selhal.");
       else {
         setShowCsv(false);
-        showToast(`Naimportováno ${json.imported} bankovních pohybů.`);
+        showToast(`Naimportováno ${json.imported}, přeskočeno duplicit ${json.duplicates}, spárováno ${json.matchedCount}.`);
         router.refresh();
       }
     } finally {
@@ -210,6 +225,13 @@ export function FinanceClient({
   }
 
   const unmatchedCount = transactions.filter((t) => t.matchStatus === "unmatched").length;
+  const visibleTransactions = onlyUnmatched ? transactions.filter((t) => t.matchStatus === "unmatched") : transactions;
+  const latestMatches = new Map<string, { excessMinor?: number }>();
+  for (const event of audit) {
+    if (["matched_auto", "matched_manual"].includes(event.action) && !latestMatches.has(event.transactionId)) {
+      latestMatches.set(event.transactionId, JSON.parse(event.detailJson));
+    }
+  }
 
   return (
     <div className="container pb-16">
@@ -253,6 +275,22 @@ export function FinanceClient({
 
       {tab === "bank" && (
         <div className="space-y-6">
+          <div className="grid gap-4 border-t border-foreground pt-4 sm:grid-cols-2">
+            <label className="text-sm font-semibold">Účet pro import a ruční pohyby
+              <Select value={bankAccountId} onChange={(e) => setBankAccountId(e.target.value)}>
+                <option value="">Vyberte účet…</option>
+                {accounts.map((account) => <option key={account.id} value={account.id}>{account.label} · {account.accountNumber} · {account.currency}</option>)}
+              </Select>
+            </label>
+            <div className="text-sm text-muted-foreground">
+              <p>Účty spravujete v <a className="underline" href="/nastaveni">Nastavení</a>. Import páruje příjmy automaticky v měně dokladu.</p>
+              <details className="mt-2"><summary className="cursor-pointer font-semibold">Příjem oznámení z banky</summary>
+                <p className="mt-2">Firemní endpoint pro Gmail bridge (vyžaduje API klíč z Nastavení → MCP &amp; API):</p>
+                <code className="block break-all text-xs mt-1">{inboundUrl}</code>
+                <p className="mt-2">Endpoint není e-mailová schránka. Gmail bridge musí být nejprve nastaven podle dokumentace. Účet příjemce musí patřit této firmě; každá měna se páruje samostatně.</p>
+              </details>
+            </div>
+          </div>
           {showCsv && (
             <Card className="border-foreground">
               <CardHeader className="pb-3">
@@ -263,7 +301,16 @@ export function FinanceClient({
                   <p className="text-xs text-muted-foreground">
                     Vložte řádky z CSV (kladná částka = příjem, záporná = výdej):
                   </p>
+                  <label className="block text-sm font-semibold">Soubor CSV
+                    <Input type="file" accept=".csv,text/csv" disabled={busy} onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      if (file.size > 1_000_000) { showToast("CSV je příliš velké (max. 1 MB)."); return; }
+                      try { setCsvText(await file.text()); } catch { showToast("Soubor nelze načíst."); }
+                    }} />
+                  </label>
                   <Textarea
+                    aria-label="Obsah CSV výpisu"
                     className="mono text-xs"
                     rows={5}
                     value={csvText}
@@ -303,11 +350,15 @@ export function FinanceClient({
                 </Select>
                 <Input
                   className="h-9 num text-right"
-                  placeholder="Částka Kč"
+                  placeholder="Částka"
                   required
                   value={txForm.amountCzk}
                   onChange={(e) => setTxForm((p) => ({ ...p, amountCzk: e.target.value }))}
                 />
+                <Input aria-label="Měna pohybu" value={txForm.currency} maxLength={3}
+                  onChange={(e) => setTxForm((p) => ({ ...p, currency: e.target.value.toUpperCase() }))} />
+                <Input aria-label="Účet protistrany" placeholder="Účet protistrany / IBAN" value={txForm.counterpartyAccount}
+                  onChange={(e) => setTxForm((p) => ({ ...p, counterpartyAccount: e.target.value }))} />
                 <Input
                   className="h-9 num"
                   placeholder="VS"
@@ -333,6 +384,10 @@ export function FinanceClient({
             </CardContent>
           </Card>
 
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            <input type="checkbox" checked={onlyUnmatched} onChange={(e) => setOnlyUnmatched(e.target.checked)} />
+            Jen pohyby k ručnímu výběru ({unmatchedCount})
+          </label>
           <Table responsive>
             <TableHeader>
               <TableRow>
@@ -345,14 +400,14 @@ export function FinanceClient({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {transactions.length === 0 ? (
+              {visibleTransactions.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground">
                     Zatím nejsou zapsány žádné bankovní pohyby.
                   </TableCell>
                 </TableRow>
               ) : (
-                transactions.map((tx) => (
+                visibleTransactions.map((tx) => (
                   <TableRow key={tx.id}>
                     <TableCell className="num whitespace-nowrap">{formatDateCz(tx.bookedAt)}</TableCell>
                     <TableCell>
@@ -368,8 +423,11 @@ export function FinanceClient({
                     </TableCell>
                     <TableCell>
                       <Badge variant={tx.matchStatus === "matched" ? "default" : "outline"}>
-                        {tx.matchStatus === "matched" ? "Spárováno" : "Nespárováno"}
+                        {tx.matchStatus === "matched" ? "Spárováno" : "K ručnímu výběru"}
                       </Badge>
+                      {tx.matchStatus === "unmatched" && tx.direction === "credit" && <p className="text-xs text-muted-foreground mt-1">{suggestions[tx.id]?.reason}</p>}
+                      {tx.matchStatus === "matched" && Boolean(latestMatches.get(tx.id)?.excessMinor) && <p className="text-xs mt-1">Přeplatek: {formatCzk(latestMatches.get(tx.id)!.excessMinor!, { currency: tx.currency })}</p>}
+                      {tx.matchStatus === "matched" && <p className="text-xs text-muted-foreground mt-1">{tx.matchedInvoiceId ? <a href={`/faktury/${tx.matchedInvoiceId}`} className="underline">Doklad a úhrada</a> : "Nákup"}</p>}
                     </TableCell>
                     <TableCell className="text-right">
                       {tx.matchStatus === "unmatched" &&
@@ -393,9 +451,13 @@ export function FinanceClient({
                           }}
                         >
                           <option value="">Spárovat s fakturou…</option>
-                          {unpaidInvoices.map((inv) => (
+                          {[...unpaidInvoices].filter((inv) => inv.currency.toUpperCase() === tx.currency.toUpperCase()).sort((a, b) => {
+                            const ids = suggestions[tx.id]?.suggestions.map((s) => s.invoiceId) ?? [];
+                            const position = (id: string) => ids.includes(id) ? ids.indexOf(id) : ids.length;
+                            return position(a.id) - position(b.id);
+                          }).map((inv) => (
                             <option key={inv.id} value={inv.id}>
-                              {inv.number} · {inv.customerName} ({formatCzk(inv.remainingMinor)})
+                              {suggestions[tx.id]?.suggestions.some((s) => s.invoiceId === inv.id) ? "Návrh: " : ""}{inv.number} · {inv.customerName} ({formatCzk(inv.remainingMinor, { currency: inv.currency })})
                             </option>
                           ))}
                         </Select>
@@ -431,6 +493,16 @@ export function FinanceClient({
               )}
             </TableBody>
           </Table>
+          <details className="border-t border-foreground pt-4">
+            <summary className="cursor-pointer font-semibold">Historie bankovních akcí (posledních 100)</summary>
+            <Table><TableHeader><TableRow><TableHead>Čas</TableHead><TableHead>Akce</TableHead><TableHead>Podrobnosti</TableHead></TableRow></TableHeader>
+              <TableBody>{audit.map((event) => <TableRow key={event.id}>
+                <TableCell className="num whitespace-nowrap">{new Date(event.createdAt).toLocaleString("cs-CZ")}</TableCell>
+                <TableCell>{{ imported: "Import", matched_auto: "Automatické spárování", matched_manual: "Ruční spárování", matched_purchase: "Spárování nákupu", unpaired: "Zrušení párování", payment_reversed: "Odebrání úhrady", deleted: "Smazání pohybu" }[event.action] ?? event.action}</TableCell>
+                <TableCell><details><summary className="cursor-pointer text-xs">Zobrazit záznam</summary><p className="text-xs break-all">{event.actor} · {event.transactionId}</p><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(JSON.parse(event.detailJson), null, 2)}</pre></details></TableCell>
+              </TableRow>)}</TableBody>
+            </Table>
+          </details>
         </div>
       )}
 
@@ -467,7 +539,7 @@ export function FinanceClient({
                   <Input
                     className="num text-right"
                     required
-                    placeholder="Částka Kč"
+                    placeholder="Částka"
                     value={voucherForm.amountCzk}
                     onChange={(e) => setVoucherForm((p) => ({ ...p, amountCzk: e.target.value }))}
                   />

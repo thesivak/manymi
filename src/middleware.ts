@@ -32,6 +32,8 @@ const PUBLIC_PATHS = [
   "/api/health",
   // MCP server (API klíč, bez cookies); veřejné /mcp se na /api/mcp přepisuje ještě před touto kontrolou.
   "/api/mcp",
+  // Inbound bank bridge authenticates exclusively with a company Bearer API key.
+  "/api/bank/inbound",
 ];
 
 function isPublicPath(pathname: string): boolean {
@@ -43,7 +45,7 @@ function isPublicPath(pathname: string): boolean {
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 // /api/auth má vlastní kontrolu originu (Better Auth), /api/mcp se ověřuje Bearer klíčem bez cookies
 // (/mcp mimo /api/ kontrolou neprochází vůbec).
-const CSRF_EXEMPT_PREFIXES = ["/api/auth", "/api/mcp"];
+const CSRF_EXEMPT_PREFIXES = ["/api/auth", "/api/mcp", "/api/bank/inbound"];
 const EXTRA_TRUSTED_ORIGINS = ["https://app.manymi.cz", "https://manymi.cz", "https://www.manymi.cz"];
 
 /**

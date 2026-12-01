@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import { normalizeBankAccount, suggestBankMatch, type MatchDocument } from "../bank-matching";
+import { parseCsasEmail } from "../csas-email";
+import { parseBankCsvStatement } from "../bank-and-inbox";
+
+const document: MatchDocument = {
+  id: "advance", companyId: "sro", status: "issued", docType: "proforma", currency: "CZK",
+  totalMinor: 35_000_000, paidMinor: 0, variableSymbol: "920260001", counterpartyAccount: "123456789/0800",
+};
+const movement = {
+  companyId: "sro", direction: "credit", currency: "CZK", amountMinor: 35_000_000,
+  variableSymbol: "920260001", counterpartyAccount: "123456789/0800",
+};
+export const csasSample = {
+  from: "Česká spořitelna <ceskasporitelna@csas.cz>", subject: "Přišla platba", messageId: "synthetic-payment-1",
+  text: `Dobrý den,
+Přišla Vám platba na účet.
+Částka: 350 000,00 Kč
+Na účet: 6755832339/0800
+Datum připsání: 1. 12. 2026
+Z účtu: 123456789/0800
+Plátce: Lubomír Halamík
+Variabilní symbol: 920260001
+Zpráva pro příjemce: Úhrada zálohy Z920260001
+Děkujeme, Česká spořitelna`,
+};
+
+describe("account identity and company/currency boundaries", () => {
+  it.each([
+    ["6755832339/0800", "CZ6608000000006755832339"],
+    ["2217426263/0800", "CZ3108000000002217426263"],
+    ["19-2000145399/0800", "CZ6508000000192000145399"],
+  ])("normalizes %s to %s", (domestic, iban) => {
+    expect(normalizeBankAccount(domestic)).toBe(iban);
+    expect(normalizeBankAccount(iban.match(/.{1,4}/g)!.join(" "))).toBe(iban);
+  });
+  it("rejects malformed or invalid-checksum accounts", () => {
+    expect(normalizeBankAccount("CZ0008000000006755832339")).toBe("");
+    expect(normalizeBankAccount("text 123/0800")).toBe("");
+  });
+  it("matches the synthetic Z920260001 advance, never another company or currency", () => {
+    expect(suggestBankMatch(movement, [document]).invoiceId).toBe("advance");
+    expect(suggestBankMatch(movement, [{ ...document, companyId: "osvc" }]).invoiceId).toBeNull();
+    expect(suggestBankMatch(movement, [{ ...document, currency: "EUR" }]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, currency: "EUR" }, [{ ...document, currency: "EUR" }]).invoiceId).toBe("advance");
+  });
+});
+
+describe("ranking and manual fallback", () => {
+  it("allows partial and excess payments for a unique VS", () => {
+    for (const amountMinor of [100, 40_000_000]) expect(suggestBankMatch({ ...movement, amountMinor }, [document]).invoiceId).toBe("advance");
+  });
+  it("prioritizes VS over an unrelated exact amount", () => {
+    expect(suggestBankMatch({ ...movement, amountMinor: 100 }, [document, { ...document, id: "other", variableSymbol: "123", totalMinor: 100 }]).invoiceId).toBe("advance");
+  });
+  it("uses remaining amount, then equivalent counterparty IBAN to break duplicate VS ties", () => {
+    const docs = [document, { ...document, id: "other", paidMinor: 10 }];
+    expect(suggestBankMatch(movement, docs).invoiceId).toBe("advance");
+    const iban = normalizeBankAccount(movement.counterpartyAccount);
+    expect(suggestBankMatch({ ...movement, counterpartyAccount: iban }, [document, { ...document, id: "other", counterpartyAccount: "999999/0800" }]).invoiceId).toBe("advance");
+  });
+  it("retains ambiguity and does not choose by array order", () => {
+    const decision = suggestBankMatch(movement, [document, { ...document, id: "other" }]);
+    expect(decision.invoiceId).toBeNull();
+    expect(decision.suggestions).toHaveLength(2);
+  });
+  it("uses a unique exact amount without VS but never falls back from a conflicting VS", () => {
+    expect(suggestBankMatch({ ...movement, variableSymbol: "" }, [document]).invoiceId).toBe("advance");
+    expect(suggestBankMatch({ ...movement, variableSymbol: "123" }, [document]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, variableSymbol: "0920260001" }, [document]).invoiceId).toBe("advance");
+  });
+  it.each(["draft", "cancelled"])("excludes %s documents", (status) => {
+    expect(suggestBankMatch(movement, [{ ...document, status }]).invoiceId).toBeNull();
+  });
+  it.each(["quote", "tax_document", "credit_note"])("excludes %s", (docType) => {
+    expect(suggestBankMatch(movement, [{ ...document, docType }]).invoiceId).toBeNull();
+  });
+  it("excludes paid documents and outgoing payments", () => {
+    expect(suggestBankMatch(movement, [{ ...document, paidMinor: document.totalMinor }]).invoiceId).toBeNull();
+    expect(suggestBankMatch({ ...movement, direction: "debit" }, [document]).invoiceId).toBeNull();
+  });
+});
+
+describe("ČS notification parser (synthetic realistic templates)", () => {
+  it("extracts credited account, amount, VS, date, sender account and message", () => {
+    expect(parseCsasEmail(csasSample)).toMatchObject({
+      creditedAccount: "CZ6608000000006755832339", amountMinor: 35_000_000,
+      currency: "CZK", variableSymbol: "920260001", bookedAt: "2026-12-01",
+      counterpartyAccount: "123456789/0800", counterpartyName: "Lubomír Halamík",
+      note: "Úhrada zálohy Z920260001",
+    });
+  });
+  it("handles EUR, NBSP, IBANs, alternate labels, CRLF and absent optional fields", () => {
+    const email = { ...csasSample, text: "Částka: 1\u00a0234,56 EUR\r\nÚčet příjemce: CZ31 0800 0000 0022 1742 6263\r\nDatum zaúčtování: 2026-12-01\r\nÚčet plátce: DE89370400440532013000" };
+    expect(parseCsasEmail(email)).toMatchObject({ amountMinor: 123456, currency: "EUR", creditedAccount: "CZ3108000000002217426263", variableSymbol: "" });
+  });
+  it.each([
+    { from: "attacker@example.com" }, { subject: "Odešla platba" },
+    { text: csasSample.text.replace("1. 12. 2026", "31. 11. 2026") },
+    { text: csasSample.text.replace("Částka: 350 000,00 Kč", "Zůstatek: 350 000,00 Kč") },
+    { text: csasSample.text.replace("Na účet: 6755832339/0800", "") },
+    { text: csasSample.text.replace("920260001\n", "ABC123\n") },
+  ])("rejects untrusted or incomplete input %j", (change) => {
+    expect(() => parseCsasEmail({ ...csasSample, ...change })).toThrow();
+  });
+});
+
+describe("strict CSV fallback", () => {
+  it("reads quoted delimiters, multiline messages and escaped quotes", () => {
+    const [row] = parseBankCsvStatement('Datum;Částka;Měna;VS;Protiúčet;Název protiúčtu;Poznámka\n1.12.2026;1234,56;EUR;;2217426263/0800;"Firma; s.r.o.";"První řádek\nDruhý ""citát"""');
+    expect(row).toMatchObject({ amountMinor: 123456, currency: "EUR", counterpartyName: "Firma; s.r.o.", note: 'První řádek\nDruhý "citát"' });
+  });
+  it.each([
+    "Datum;Částka;Měna\n31.11.2026;100;CZK",
+    'Datum;Částka;Měna\n1.12.2026;100;"CZK',
+    "Datum;Částka;Měna\n1.12.2026;100xx;CZK",
+    "Datum;Částka\n1.12.2026;100",
+  ])("rejects bad rows instead of guessing %s", (text) => expect(() => parseBankCsvStatement(text)).toThrow());
+});

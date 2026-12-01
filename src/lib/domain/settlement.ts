@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { db } from "@/db";
 import { bankTransactions, invoices, paymentAllocations, payments } from "@/db/schema";
+import { auditBank } from "@/lib/bank-audit";
 import { isRealIsoDate } from "./czech";
 import { formatCzk } from "./money";
 
@@ -338,6 +339,13 @@ export async function reverseInvoicePayment(
       : [];
   if (locked.some((inv) => inv.companyId !== companyId)) {
     throw new SettlementError("Úhrada je alokována k dokladu jiné firmy.", 409);
+  }
+
+  const bankMovements = await tx.select().from(bankTransactions).where(and(
+    eq(bankTransactions.paymentId, paymentId), eq(bankTransactions.companyId, companyId),
+  ));
+  for (const movement of bankMovements) {
+    await auditBank(tx, companyId, movement.id, "payment_reversed", "settlement", { payment, allocations: allocs });
   }
 
   await tx

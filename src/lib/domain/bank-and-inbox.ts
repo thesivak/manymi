@@ -5,6 +5,7 @@
 
 import { parseCzechAmountToMinor } from "./money";
 import { validateIco } from "./czech";
+import { parseBankDate } from "./bank-matching";
 
 export interface ParsedBankRow {
   bookedAt: string;
@@ -22,52 +23,56 @@ export interface ParsedBankRow {
  * Očekávané sloupce (flexibilní dle hlavičky): Datum;Částka;Měna;VS;Protiúčet;Název protiúčtu;Poznámka
  */
 export function parseBankCsvStatement(csvText: string): ParsedBankRow[] {
-  const lines = csvText
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return [];
+  const records = parseCsvRecords(csvText.replace(/^\uFEFF/, ""));
+  if (records.length < 2) return [];
+  const headers = records[0].map((h) => h.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+  const column = (pattern: RegExp) => headers.findIndex((h) => pattern.test(h));
+  const date = column(/datum|date/);
+  const amount = column(/castka|amount|objem/);
+  const currency = column(/mena|currency/);
+  const vs = column(/^(vs|variabilni symbol)$/);
+  const account = column(/^(protiucet|cislo protiuctu|counterparty account)$/);
+  const name = column(/nazev|partner|jmeno/);
+  const note = column(/poznam|zprava|note/);
+  if (date < 0 || amount < 0 || currency < 0) throw new Error("CSV musí obsahovat datum, částku a měnu.");
+  return records.slice(1).map((cols, index) => {
+    if (cols.length !== headers.length) throw new Error(`CSV řádek ${index + 2}: nesouhlasí počet sloupců.`);
+    const raw = cols[amount].replace(/[\s\u00a0\u202f]/g, "");
+    if (!/^[+-]?\d+(?:[.,]\d{1,2})?$/.test(raw)) throw new Error(`CSV řádek ${index + 2}: neplatná částka.`);
+    const signed = parseCzechAmountToMinor(raw);
+    if (!Number.isSafeInteger(signed) || !signed) throw new Error("CSV obsahuje nulovou nebo neplatnou částku.");
+    const cc = cols[currency].trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(cc)) throw new Error("CSV obsahuje neplatnou měnu.");
+    const symbol = cols[vs]?.trim() ?? "";
+    if (symbol && !/^\d{1,10}$/.test(symbol)) throw new Error("CSV obsahuje neplatný VS.");
+    return {
+      bookedAt: parseBankDate(cols[date]), direction: signed > 0 ? "credit" : "debit",
+      amountMinor: Math.abs(signed), currency: cc, variableSymbol: symbol,
+      counterpartyAccount: cols[account]?.trim() ?? "", counterpartyName: cols[name]?.trim() ?? "",
+      note: cols[note]?.trim() ?? "",
+    };
+  });
+}
 
-  const sep = lines[0].includes(";") ? ";" : ",";
-  const headers = lines[0].split(sep).map((h) => h.replace(/^"|"$/g, "").trim().toLowerCase());
-
-  const idxDate = headers.findIndex((h) => h.includes("datum") || h.includes("date"));
-  const idxAmount = headers.findIndex((h) => h.includes("částka") || h.includes("castka") || h.includes("amount") || h.includes("objem"));
-  const idxCurrency = headers.findIndex((h) => h.includes("měna") || h.includes("mena") || h.includes("currency"));
-  const idxVs = headers.findIndex((h) => h === "vs" || h.includes("variabil"));
-  const idxAcc = headers.findIndex((h) => h.includes("protiúčet") || h.includes("protiucet") || h.includes("účet") || h.includes("account"));
-  const idxName = headers.findIndex((h) => h.includes("název") || h.includes("nazev") || h.includes("partner") || h.includes("jméno"));
-  const idxNote = headers.findIndex((h) => h.includes("poznám") || h.includes("poznam") || h.includes("zpráva") || h.includes("note"));
-
-  const rows: ParsedBankRow[] = [];
-  for (const line of lines.slice(1)) {
-    const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, "").trim());
-    const rawAmount = cols[idxAmount >= 0 ? idxAmount : 1] ?? "";
-    const signedMinor = parseCzechAmountToMinor(rawAmount);
-    if (signedMinor === 0) continue;
-
-    const rawDate = cols[idxDate >= 0 ? idxDate : 0] ?? "";
-    let bookedAt = new Date().toISOString().slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}/.test(rawDate)) {
-      bookedAt = rawDate.slice(0, 10);
-    } else if (/^\d{1,2}\.\s*\d{1,2}\.\s*\d{4}/.test(rawDate)) {
-      const m = rawDate.match(/^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
-      if (m) bookedAt = `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-    }
-
-    rows.push({
-      bookedAt,
-      direction: signedMinor > 0 ? "credit" : "debit",
-      amountMinor: Math.abs(signedMinor),
-      currency: (cols[idxCurrency >= 0 ? idxCurrency : 2] || "CZK").toUpperCase(),
-      variableSymbol: (cols[idxVs >= 0 ? idxVs : 3] ?? "").replace(/\D/g, "").slice(0, 10),
-      counterpartyAccount: cols[idxAcc >= 0 ? idxAcc : 4] ?? "",
-      counterpartyName: cols[idxName >= 0 ? idxName : 5] ?? "",
-      note: cols[idxNote >= 0 ? idxNote : 6] ?? "",
-    });
+/** Quoted delimiters, escaped quotes and multiline cells; reject truncated input. */
+function parseCsvRecords(text: string): string[][] {
+  const sep = text.split(/\r?\n/, 1)[0].includes(";") ? ";" : ",";
+  const records: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      if (quoted && text[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && (c === sep || c === "\n")) {
+      row.push(cell.replace(/\r$/, "")); cell = "";
+      if (c === "\n") { if (row.some((v) => v.trim())) records.push(row); row = []; }
+    } else cell += c;
   }
-  return rows;
+  if (quoted) throw new Error("CSV obsahuje neuzavřené uvozovky.");
+  row.push(cell.replace(/\r$/, ""));
+  if (row.some((v) => v.trim())) records.push(row);
+  return records;
 }
 
 export interface InboxExtractedData {
