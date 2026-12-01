@@ -361,18 +361,23 @@ export function InvoicesClient({
         <div className="actions">
           {isDocumentSection && (
             <>
-              <Button asChild variant="ghost" size="sm">
-                <a href="/api/exports?format=csv">
-                  <Download className="size-3.5" />
-                  Export CSV
-                </a>
-              </Button>
-              <Button asChild variant="ghost" size="sm">
-                <a href="/api/exports?format=pohoda">
-                  <Download className="size-3.5" />
-                  Pohoda XML
-                </a>
-              </Button>
+              <details className="list-export">
+                <summary>Exportovat</summary>
+                <div>
+                  <Button asChild variant="ghost" size="sm">
+                    <a href="/api/exports?format=csv">
+                      <Download className="size-3.5" />
+                      Export CSV
+                    </a>
+                  </Button>
+                  <Button asChild variant="ghost" size="sm">
+                    <a href="/api/exports?format=pohoda">
+                      <Download className="size-3.5" />
+                      Pohoda XML
+                    </a>
+                  </Button>
+                </div>
+              </details>
               {section !== "invoice" && (
                 <Button asChild variant="outline" size="sm">
                   <Link href={`/faktury/nova?docType=${section}`}>
@@ -387,7 +392,7 @@ export function InvoicesClient({
       </div>
 
       {/* Primary module tabs (all iDoklad sales submodules) */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="list-toolbar mb-5 flex flex-wrap items-center justify-between gap-4">
         <Tabs
           value={section}
           onValueChange={(v) => {
@@ -407,7 +412,7 @@ export function InvoicesClient({
         </Tabs>
 
         {isDocumentSection && (
-          <div className="relative w-full sm:w-72">
+          <div className="list-search relative w-full sm:w-72">
             <Input
               ref={searchRef}
               type="search"
@@ -421,6 +426,22 @@ export function InvoicesClient({
                 /
               </span>
             )}
+            <label className="list-sort">
+              <span className="sr-only">Řadit podle</span>
+              <select aria-label="Řadit doklady" value={`${sortBy}:${sortDir}`}
+                onChange={(event) => {
+                  const [column, direction] = event.target.value.split(":");
+                  setSortBy(column as typeof sortBy);
+                  setSortDir(direction as typeof sortDir);
+                }}>
+                <option value="issueDate:desc">Vystaveno · nejnovější</option>
+                <option value="issueDate:asc">Vystaveno · nejstarší</option>
+                <option value="dueDate:asc">Splatnost · nejbližší</option>
+                <option value="dueDate:desc">Splatnost · nejpozdější</option>
+                <option value="totalMinor:desc">Částka · nejvyšší</option>
+                <option value="totalMinor:asc">Částka · nejnižší</option>
+              </select>
+            </label>
           </div>
         )}
       </div>
@@ -511,7 +532,7 @@ export function InvoicesClient({
       {isDocumentSection && (
         <>
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap gap-4">
+            <div className="status-filters flex gap-4">
               {STATUS_FILTERS.map((f) => (
                 <button
                   key={f.key}
@@ -521,6 +542,7 @@ export function InvoicesClient({
                       ? "font-semibold text-foreground underline underline-offset-4"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
+                  aria-pressed={filter === f.key}
                   onClick={() => setFilter(f.key)}
                 >
                   {f.label} <span className="text-muted-foreground num">({statusCounts[f.key]})</span>
@@ -529,7 +551,7 @@ export function InvoicesClient({
             </div>
 
             {selectedIds.size > 0 && (
-              <div className="flex items-center gap-3">
+              <div className="list-bulk-actions flex flex-wrap items-center gap-3">
                 <span className="text-xs font-semibold num">Vybráno: {selectedIds.size}</span>
                 <Button
                   type="button"
@@ -553,6 +575,12 @@ export function InvoicesClient({
           </div>
 
           <div className="summary-strip num">
+            <label className="list-select-all">
+              <input type="checkbox" aria-label="Vybrat všechny doklady"
+                checked={filtered.length > 0 && filtered.every((row) => selectedIds.has(row.id))}
+                onChange={(event) => setSelectedIds(event.target.checked ? new Set(filtered.map((row) => row.id)) : new Set())} />
+              Vybrat vše
+            </label>
             <span>
               Zobrazeno <strong>{filtered.length}</strong> dokladů
             </span>
@@ -601,7 +629,7 @@ export function InvoicesClient({
               </Button>
             </Card>
           ) : (
-            <Table>
+            <Table className="sales-table">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-9 pr-0">
@@ -617,7 +645,7 @@ export function InvoicesClient({
                   </TableHead>
                   <TableHead>Číslo</TableHead>
                   <TableHead>Odběratel</TableHead>
-                  <TableHead>
+                  <TableHead aria-label="Vystaveno" aria-sort={sortBy === "issueDate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
                     <button
                       type="button"
                       onClick={() => toggleSort("issueDate")}
@@ -626,7 +654,7 @@ export function InvoicesClient({
                       Vystaveno {sortBy === "issueDate" ? (sortDir === "asc" ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-label={section === "quote" ? "Platnost do" : "Splatnost"} aria-sort={sortBy === "dueDate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
                     <button
                       type="button"
                       onClick={() => toggleSort("dueDate")}
@@ -636,7 +664,7 @@ export function InvoicesClient({
                       {sortBy === "dueDate" ? (sortDir === "asc" ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead className="text-right">
+                  <TableHead className="text-right" aria-label="Částka" aria-sort={sortBy === "totalMinor" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
                     <button
                       type="button"
                       onClick={() => toggleSort("totalMinor")}
@@ -671,15 +699,16 @@ export function InvoicesClient({
                     <TableCell>
                       <Link
                         href={`/faktury/${row.id}`}
-                        className="block font-semibold hover:underline"
+                        className="customer-link hover:underline"
+                        title={row.customerName}
                       >
-                        {row.customerName}
-                      </Link>
-                      <span className="block text-xs text-muted-foreground num">
+                        <span className="customer-name block font-semibold">{row.customerName}</span>
+                        <span className="customer-description block text-xs font-normal text-muted-foreground num" title={row.description}>
                         {[row.customerIco ? `IČO ${row.customerIco}` : null, row.description]
                           .filter(Boolean)
                           .join(" · ")}
-                      </span>
+                        </span>
+                      </Link>
                     </TableCell>
                     <TableCell className="num whitespace-nowrap">
                       {formatDateCz(row.issueDate)}

@@ -475,7 +475,7 @@ export function InvoiceEditorClient({
 
   return (
     <div
-      className="container"
+      className="container invoice-editor"
       onInput={() => {
         dirtyRef.current = true;
       }}
@@ -500,8 +500,8 @@ export function InvoiceEditorClient({
               : `Upravit ${number}`}
           </h1>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button type="button" variant="ghost" size="sm" onClick={() => window.print()}>
+        <div className="editor-actions flex flex-wrap items-center gap-2.5">
+          <Button className="editor-print" type="button" variant="ghost" size="sm" onClick={() => window.print()}>
             <Printer className="size-3.5" />
             Tisk náhledu
           </Button>

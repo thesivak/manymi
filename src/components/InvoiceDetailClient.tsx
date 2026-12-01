@@ -354,7 +354,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
         : 0;
 
   return (
-    <div className="container">
+    <div className="container invoice-detail">
       <div className="page-head no-print">
         <div>
           <p className="eyebrow">
@@ -372,26 +372,31 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={invoice.status === "cancelled" ? "" : "text-muted-foreground hover:text-destructive"}
-            disabled={busy}
-            onClick={toggleCancel}
-          >
-            {invoice.status === "cancelled" ? "Obnovit" : "Stornovat"}
-          </Button>
-          <Button asChild variant="ghost" size="sm">
-            <a href={`/api/invoices/${invoice.id}/isdoc`}>
-              <FileCode2 className="size-3.5" />
-              ISDOC XML
-            </a>
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={printPdf}>
-            <Printer className="size-3.5" />
-            Tisk
-          </Button>
+          <details className="list-export">
+            <summary>Další akce</summary>
+            <div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={invoice.status === "cancelled" ? "" : "text-muted-foreground hover:text-destructive"}
+                disabled={busy}
+                onClick={toggleCancel}
+              >
+                {invoice.status === "cancelled" ? "Obnovit" : "Stornovat"}
+              </Button>
+              <Button asChild variant="ghost" size="sm">
+                <a href={`/api/invoices/${invoice.id}/isdoc`}>
+                  <FileCode2 className="size-3.5" />
+                  ISDOC XML
+                </a>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={printPdf}>
+                <Printer className="size-3.5" />
+                Tisk
+              </Button>
+            </div>
+          </details>
           <Button asChild>
             <a href={`/api/invoices/${invoice.id}/pdf?download=1`}>
               <Download className="size-4" />
@@ -402,7 +407,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
       </div>
 
       {/* Workflow actions bar matching iDoklad */}
-      <div className="mb-7 flex flex-wrap gap-2.5 border-y border-border py-3.5 no-print">
+      <div className="workflow-actions mb-7 flex flex-wrap gap-2.5 border-y border-border py-3.5 no-print">
         <Button
           type="button"
           variant="outline"

@@ -1,0 +1,412 @@
+[
+  {
+    "view": "sales",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "sales",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "sales",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "sales",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "sales",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "detail",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "detail",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "detail",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "detail",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "detail",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "form",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "form",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "form",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "form",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "form",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "purchases",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [],
+    "scrollWidth": 382
+  },
+  {
+    "view": "purchases",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [],
+    "scrollWidth": 594
+  },
+  {
+    "view": "purchases",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [],
+    "scrollWidth": 385
+  },
+  {
+    "view": "purchases",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [],
+    "scrollWidth": 669
+  },
+  {
+    "view": "purchases",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [],
+    "scrollWidth": 951
+  },
+  {
+    "view": "finance",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "finance",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "finance",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "finance",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "finance",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "contacts",
+    "width": 382,
+    "height": 580,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "contacts",
+    "width": 594,
+    "height": 368,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "contacts",
+    "width": 385,
+    "height": 571,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 57,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "contacts",
+    "width": 669,
+    "height": 867,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "contacts",
+    "width": 951,
+    "height": 585,
+    "headerBackground": "rgb(255, 255, 255)",
+    "headerHeight": 105,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "contact-form",
+    "width": 382,
+    "height": 580,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "contact-form",
+    "width": 594,
+    "height": 368,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "contact-form",
+    "width": 385,
+    "height": 571,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "contact-form",
+    "width": 669,
+    "height": 867,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "contact-form",
+    "width": 951,
+    "height": 585,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  },
+  {
+    "view": "purchase-form",
+    "width": 382,
+    "height": 580,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 382
+  },
+  {
+    "view": "purchase-form",
+    "width": 594,
+    "height": 368,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 594
+  },
+  {
+    "view": "purchase-form",
+    "width": 385,
+    "height": 571,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 385
+  },
+  {
+    "view": "purchase-form",
+    "width": 669,
+    "height": 867,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 669
+  },
+  {
+    "view": "purchase-form",
+    "width": 951,
+    "height": 585,
+    "inputSizes": [
+      "16px"
+    ],
+    "scrollWidth": 951
+  }
+]

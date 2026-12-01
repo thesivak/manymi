@@ -494,8 +494,8 @@ export function PurchasesClient({
                     )}
                   </TableCell>
                   <TableCell>
-                    <span className="block font-semibold">{p.supplierName}</span>
-                    <span className="block text-xs text-muted-foreground">{p.description}</span>
+                    <span className="party-name block font-semibold" title={p.supplierName}>{p.supplierName}</span>
+                    <span className="party-description block text-xs text-muted-foreground" title={p.description}>{p.description}</span>
                   </TableCell>
                   <TableCell className="num whitespace-nowrap">{formatDateCz(p.issueDate)}</TableCell>
                   <TableCell className="num whitespace-nowrap">{formatDateCz(p.dueDate)}</TableCell>

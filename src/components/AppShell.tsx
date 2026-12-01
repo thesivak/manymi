@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { IntentLink } from "@/components/IntentLink";
 import { usePathname, useRouter } from "next/navigation";
-import { Building2, Plus } from "lucide-react";
-import { useState, useTransition } from "react";
+import { Building2, Menu, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { BrandMark, BrandWord } from "@/components/Brand";
 import { LegalFooter } from "@/components/LegalFooter";
 import { UserMenu, type UserMenuUser } from "@/components/auth/UserMenu";
@@ -46,6 +46,23 @@ export function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuRef.current?.querySelector<HTMLAnchorElement>("a")?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
+
   const [switching, setSwitching] = useState(false);
   const [, startTransition] = useTransition();
 
@@ -92,8 +109,8 @@ export function AppShell({
     (pathname.startsWith("/faktury/") && pathname !== "/faktury");
 
   return (
-    <>
-      <header className="sticky top-0 z-40 border-b border-border bg-card/95 backdrop-blur-xs no-print">
+    <div className="app-shell">
+      <header className="app-header sticky top-0 z-40 border-b border-border bg-card no-print">
         <div className="container appbar__in flex min-h-16 items-center justify-between gap-6">
           <Link
             href="/"
@@ -116,11 +133,11 @@ export function AppShell({
             ))}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="app-header__actions flex items-center gap-3 shrink-0">
             <IntentLink
               href="/nastaveni"
               className={cn(
-                "text-sm font-medium no-underline transition-colors",
+                "app-settings text-sm font-medium no-underline transition-colors",
                 isActive("/nastaveni")
                   ? "text-foreground font-semibold"
                   : "text-muted-foreground hover:text-foreground",
@@ -134,7 +151,7 @@ export function AppShell({
                 asChild
                 variant={hasOwnPrimaryCta ? "outline" : "default"}
                 size="sm"
-                className="h-9 px-3.5"
+                className="app-invoice-action h-11 px-3.5"
               >
                 <IntentLink href="/faktury/nova" aria-label="Nová faktura">
                   <Plus className="size-3.5" />
@@ -143,11 +160,35 @@ export function AppShell({
               </Button>
             )}
             <UserMenu user={user} />
+            <Button
+              ref={menuButton}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="app-menu-toggle"
+              aria-label={menuOpen ? "Zavřít navigaci" : "Otevřít navigaci"}
+              aria-expanded={menuOpen}
+              aria-controls="mobile-navigation"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? <X /> : <Menu />}
+            </Button>
           </div>
         </div>
+        {menuOpen && (
+          <nav ref={menuRef} id="mobile-navigation" className="app-mobile-nav" aria-label="Mobilní navigace">
+            {[...NAV_ITEMS, { href: "/nastaveni", label: "Nastavení" }].map((item) => (
+              <IntentLink key={item.href} href={item.href}
+                aria-current={isActive(item.href) ? "page" : undefined}
+                onClick={() => setMenuOpen(false)}>
+                {item.label}
+              </IntentLink>
+            ))}
+          </nav>
+        )}
       </header>
 
-      <div className="border-b border-border bg-background no-print">
+      <div className="app-context border-b border-border bg-background no-print">
         <div className="container flex min-h-11 flex-wrap items-center justify-between gap-3 py-2 text-[13.5px]">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 text-foreground">
@@ -197,6 +238,11 @@ export function AppShell({
       <main key={activeCompany.id}>{children}</main>
 
       <LegalFooter />
-    </>
+      {!isNewInvoicePage && !isOnboardingDashboard && (
+        <Button asChild variant={hasOwnPrimaryCta ? "outline" : "default"} className="app-thumb-action no-print">
+          <IntentLink href="/faktury/nova"><Plus />Nová faktura</IntentLink>
+        </Button>
+      )}
+    </div>
   );
 }
