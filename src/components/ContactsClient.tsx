@@ -385,7 +385,7 @@ export function ContactsClient({
         </Card>
       )}
 
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="list-toolbar mb-5 flex flex-wrap items-center justify-between gap-4">
         <Tabs value={vatFilter} onValueChange={(v) => setVatFilter(v as typeof vatFilter)}>
           <TabsList>
             <TabsTrigger value="all">
@@ -403,10 +403,11 @@ export function ContactsClient({
           </TabsList>
         </Tabs>
 
-        <div className="w-full sm:w-72">
+        <div className="list-search w-full sm:w-72">
           <Input
             type="search"
             placeholder="Hledat firmu, IČO, město…"
+            aria-label="Hledat kontakty"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -480,7 +481,7 @@ export function ContactsClient({
           </Button>
         </Card>
       ) : (
-        <Table>
+        <Table responsive>
           <TableHeader>
             <TableRow>
               <TableHead>Odběratel</TableHead>
@@ -495,7 +496,7 @@ export function ContactsClient({
             {filtered.map((c) => (
               <TableRow key={c.id}>
                 <TableCell>
-                  <span className="block font-semibold">{c.name}</span>
+                  <span className="party-name block font-semibold" title={c.name}>{c.name}</span>
                   {c.email && <span className="block text-xs text-muted-foreground">{c.email}</span>}
                 </TableCell>
                 <TableCell className="num whitespace-nowrap">

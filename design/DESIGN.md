@@ -296,3 +296,9 @@ Věcně, česky, s čísly. Uživateli se vyká a mluví se k němu v činné v�
 
 - `design/DESIGN.md`: tento dokument.
 - `design/mockup.html`: samostatný interaktivní návrh (HTML/CSS/JS bez knihoven; písma Archivo a Inter z Google Fonts se záložními systémovými písmy). Pohledy se přepínají přes hash (`#prehled`, `#faktury`, `#nova`, `#design`). Funkční je filtrování, hledání a řazení faktur, označení faktury jako zaplacené, simulace ARES s validací IČO, živý přepočet položek a DPH, výpočet IBAN a SPAYD, tisk A4 a vystavení faktury do seznamu. Všechna data jsou smyšlená.
+
+### 9.1 Pružný přihlášený workspace
+
+Sdílené seznamy mají do 560 px řádky ve formě karet s popisky sloupců; do 1100 px používají kompaktní mřížku. Prodej má vlastní rozvržení s dostatečnou šířkou odběratele a jednořádkovým popisem s výpustkou. Toto rozšíření nahrazuje původní minimum 760 px u sdílených seznamů (§ 4.5). Husté tabulky bez hlaviček zůstávají posuvné uvnitř rámu.
+
+Do 640 px se hlavní navigace otevírá tlačítkem v neprůhledné hlavičce a tvorba faktury je dostupná palcem dole. V editoru toto místo obsadí uložení konceptu a vystavení. Při výšce do 450 px hlavička odscrolluje, aby zbyl prostor pro práci. Hledání zůstává přilepené, záložky a filtry jsou vodorovně posuvné. Dotykové cíle mají alespoň 44 px, vstupy 16 px. Ověření a ukázky: [docs/ux/iphone-duo](../docs/ux/iphone-duo/README.md).

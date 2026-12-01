@@ -289,7 +289,7 @@ export function FinanceClient({
             <CardContent>
               <form
                 onSubmit={addManualTx}
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-[130px_140px_130px_1fr_145px_auto] items-center"
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[130px_140px_130px_minmax(0,1fr)_145px_auto] items-center"
               >
                 <Select
                   className="h-9"
@@ -333,7 +333,7 @@ export function FinanceClient({
             </CardContent>
           </Card>
 
-          <Table>
+          <Table responsive>
             <TableHeader>
               <TableRow>
                 <TableHead>Datum</TableHead>
@@ -356,10 +356,10 @@ export function FinanceClient({
                   <TableRow key={tx.id}>
                     <TableCell className="num whitespace-nowrap">{formatDateCz(tx.bookedAt)}</TableCell>
                     <TableCell>
-                      <span className="block font-semibold">
+                      <span className="party-name block font-semibold" title={tx.counterpartyName}>
                         {tx.counterpartyName || "Bankovní pohyb"}
                       </span>
-                      {tx.note && <span className="block text-xs text-muted-foreground">{tx.note}</span>}
+                      {tx.note && <span className="party-description block text-xs text-muted-foreground" title={tx.note}>{tx.note}</span>}
                     </TableCell>
                     <TableCell className="num">{tx.variableSymbol || "—"}</TableCell>
                     <TableCell className="text-right font-bold num whitespace-nowrap">

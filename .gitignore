@@ -11,3 +11,6 @@ data/*.db-wal
 next-env.d.ts
 qa/
 .vercel
+
+# Generated development-only UX fixture routes
+src/app/site/ux-preview/

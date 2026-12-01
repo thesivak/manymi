@@ -180,7 +180,20 @@ export function InvoiceEditorClient({
   const [aresLoading, setAresLoading] = useState(false);
   const [aresStatus, setAresStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [aresFlash, setAresFlash] = useState(false);
-  const [formError, setFormError] = useState("");
+  const [formError, updateFormError] = useState("");
+  function setFormError(message: string) {
+    updateFormError(message);
+    if (message) requestAnimationFrame(() => {
+      errorRef.current?.focus();
+      errorRef.current?.scrollIntoView({ block: "center" });
+    });
+  }
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!formError) return;
+    errorRef.current?.focus();
+    errorRef.current?.scrollIntoView({ block: "center" });
+  }, [formError]);
   const [submitting, setSubmitting] = useState<"draft" | "issue" | null>(null);
 
   // Rozepsaný doklad: před zavřením nebo obnovením stránky se zeptáme, ať se změny neztratí.
@@ -475,7 +488,7 @@ export function InvoiceEditorClient({
 
   return (
     <div
-      className="container"
+      className="container invoice-editor"
       onInput={() => {
         dirtyRef.current = true;
       }}
@@ -500,8 +513,8 @@ export function InvoiceEditorClient({
               : `Upravit ${number}`}
           </h1>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button type="button" variant="ghost" size="sm" onClick={() => window.print()}>
+        <div className="editor-actions flex flex-wrap items-center gap-2.5">
+          <Button className="editor-print" type="button" variant="ghost" size="sm" onClick={() => window.print()}>
             <Printer className="size-3.5" />
             Tisk náhledu
           </Button>
@@ -524,7 +537,7 @@ export function InvoiceEditorClient({
       </div>
 
       {formError && (
-        <Alert variant="destructive" className="mb-6 no-print">
+        <Alert ref={errorRef} tabIndex={-1} role="alert" variant="destructive" className="editor-error mb-6 no-print">
           <AlertTitle>Fakturu nelze vystavit</AlertTitle>
           <AlertDescription>{formError}</AlertDescription>
         </Alert>
