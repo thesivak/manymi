@@ -29,10 +29,9 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
-import { AiConnections } from "@/components/AiConnections";
+import { McpConnectGuide } from "@/components/McpConnectGuide";
 import type { BankAccount, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
-import { APP_URL } from "@/lib/site-urls";
 
 interface ApiKeySummary {
   id: string;
@@ -1316,9 +1315,9 @@ export function SettingsClient({
               <h2 className="h3">MCP server pro AI agenty</h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
                 AI asistenti mohou přes MCP číst přehled, vyhledávat v ARES, vystavovat faktury a
-                zapisovat úhrady. Claude, ChatGPT a další se připojí přes OAuth, viz vpravo, bez
-                klíče. API klíč potřebujete jen pro ruční konfiguraci nástrojů, které OAuth
-                neumí (např. skripty, Codex, Cursor, T3 Code).
+                zapisovat úhrady. Připojují se API klíčem firmy: vygenerujte ho zde a vložte do
+                konfigurace klienta (Codex, Claude Code, Claude Desktop, Cursor, T3 Code…), viz
+                vpravo.
               </p>
 
               {!isOwner && <OwnerOnlyNote />}
@@ -1392,21 +1391,7 @@ export function SettingsClient({
             </div>
 
             <div className="space-y-5">
-              <AiConnections onToast={showToast} />
-
-              <div>
-                <h3 className="mb-2.5 text-sm font-bold">Ruční konfigurace s API klíčem</h3>
-                <pre className="mono text-xs rounded-[3px] border border-border bg-card p-4 overflow-x-auto leading-relaxed">{`{
-  "mcpServers": {
-    "manymi": {
-      "url": "${APP_URL}/api/mcp",
-      "headers": {
-        "Authorization": "Bearer ${createdRawKey ?? "mnm_live_..."}"
-      }
-    }
-  }
-}`}</pre>
-              </div>
+              <McpConnectGuide onToast={showToast} />
 
               <div>
                 <h3 className="mb-2.5 text-sm font-bold">

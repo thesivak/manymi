@@ -2,6 +2,7 @@ import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { AUTH_COOKIE_PREFIX } from "@/lib/auth-constants";
 import { resolveHostRoute } from "@/lib/host-routing";
+import { MCP_API_PATH, MCP_PATH } from "@/lib/mcp/connect";
 import { APP_URL, SITE_URL } from "@/lib/site-urls";
 
 // Rychlá (optimistická) kontrola existence session cookie. Skutečné ověření
@@ -24,19 +25,24 @@ const PUBLIC_PATHS = [
   "/robots.txt",
   "/sitemap.xml",
   "/api/waitlist",
-  // OAuth discovery pro AI asistenty (MCP)
+  // /.well-known zůstává veřejné, aby dotazy klientů skončily čistou 404, ne přesměrováním
+  // na přihlášení (OAuth discovery pro MCP záměrně neexistuje).
   "/.well-known",
   "/api/auth",
   "/api/health",
+  // MCP server (API klíč, bez cookies); veřejné /mcp se na /api/mcp přepisuje ještě před touto kontrolou.
   "/api/mcp",
 ];
 
 function isPublicPath(pathname: string): boolean {
+  // Discovery sondy (i vložené za cestu, např. /mcp/.well-known/…) končí 404, ne přihlášením.
+  if (pathname.includes("/.well-known/")) return true;
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-// /api/auth má vlastní kontrolu originu (Better Auth), /api/mcp se ověřuje Bearer klíčem bez cookies.
+// /api/auth má vlastní kontrolu originu (Better Auth), /api/mcp se ověřuje Bearer klíčem bez cookies
+// (/mcp mimo /api/ kontrolou neprochází vůbec).
 const CSRF_EXEMPT_PREFIXES = ["/api/auth", "/api/mcp"];
 const EXTRA_TRUSTED_ORIGINS = ["https://app.manymi.cz", "https://manymi.cz", "https://www.manymi.cz"];
 
@@ -117,6 +123,14 @@ export default function middleware(request: NextRequest) {
   const forwarded = new Headers(request.headers);
   forwarded.set("x-manymi-method", request.method);
   const next = () => NextResponse.next({ request: { headers: forwarded } });
+
+  // Veřejná adresa MCP serveru: interní rewrite (ne redirect, ten MCP klienti nesnesou)
+  // na route handler /api/mcp. Na přihlášení ji nikdy nepošleme, ověřuje se API klíčem.
+  if (pathname === MCP_PATH) {
+    const url = request.nextUrl.clone();
+    url.pathname = MCP_API_PATH;
+    return NextResponse.rewrite(url, { request: { headers: forwarded } });
+  }
 
   if (isPublicPath(pathname)) {
     return next();

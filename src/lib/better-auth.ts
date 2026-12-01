@@ -264,8 +264,8 @@ export const auth = betterAuth({
       bannedUserMessage: "Účet je zablokovaný. Kontaktujte podporu na podpora@manymi.cz.",
     }),
     jwt({ disableSettingJwtHeader: true }),
-    // OAuth 2.1 server pro MCP: AI asistenti (Claude, ChatGPT, Grok…) se připojí tlačítkem
-    // „Připojit“ — discovery (RFC 9728/8414), registrace klienta (DCR nebo CIMD), PKCE.
+    // OAuth 2.1 server (dříve připojení AI asistentů k MCP). MCP ho od přechodu na API klíče
+    // nepoužívá a discovery pod /api/auth/.well-known blokuje route handler; viz src/lib/oauth-mcp.ts.
     mcp({
       resource: MCP_RESOURCE,
       loginPage: "/sign-in",

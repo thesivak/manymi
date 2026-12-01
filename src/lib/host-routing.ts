@@ -12,7 +12,10 @@ const SITE_PASSTHROUGH = [
   /^\/waitlist(\/|$)/,
   LEGAL_PATHS,
   /^\/api(\/|$)/,
-  /^\/\.well-known\//,
+  // MCP server (middleware ho přepisuje na /api/mcp); klienti nesnesou přesměrování.
+  /^\/mcp$/,
+  // Discovery sondy i vložené za cestu (/mcp/.well-known/…): 404 na místě, ne přesměrování.
+  /\/\.well-known\//,
   /^\/(robots\.txt|sitemap\.xml)$/,
 ];
 

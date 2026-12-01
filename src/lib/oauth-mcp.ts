@@ -1,13 +1,18 @@
 import { APP_URL } from "@/lib/site-urls";
 
 /**
- * OAuth 2.1 pro připojení AI asistentů (Claude, ChatGPT, Grok…) k MCP serveru Manymi.
+ * Konfigurace OAuth 2.1 serveru Better Auth (plugin `mcp`, stránky /oauth/*).
  *
- * Token je vázaný na jednu firmu, kterou uživatel vybere při autorizaci
- * (stejně jako API klíč) a na MCP endpoint jako audience (RFC 8707).
+ * MCP endpoint (/mcp, /api/mcp) ji od přechodu na API klíče nepoužívá: OAuth discovery
+ * (/.well-known/oauth-*) jsme odstranili a MCP přijímá jen API klíč. Plugin zatím zůstává,
+ * aby se neměnilo schéma DB a správa dřívějších připojení; odstranění je samostatný krok.
  */
 
-/** Kanonická adresa MCP serveru = audience přístupových tokenů. */
+/**
+ * Audience tokenů OAuth serveru Better Auth (plugin `mcp`). MCP endpoint OAuth tokeny
+ * nepřijímá ani neinzeruje (jen API klíč, viz `src/lib/mcp/connect.ts`); hodnota zůstává
+ * jen kvůli konfiguraci pluginu.
+ */
 export const MCP_RESOURCE = `${APP_URL}/api/mcp`;
 
 /** Claim v přístupovém tokenu s ID firmy, ke které uživatel přístup povolil. */
@@ -56,28 +61,3 @@ export const SCOPE_LABELS: Record<string, string> = {
 /** Stránky OAuth toku v aplikaci. */
 export const OAUTH_COMPANY_PAGE = "/oauth/firma";
 export const OAUTH_CONSENT_PAGE = "/oauth/souhlas";
-
-/**
- * Text pro tlačítko „Zkopírovat prompt“ v Nastavení → MCP & API: uživatel ho vloží
- * svému AI asistentovi, který se podle něj připojí a bude dodržovat bezpečná pravidla.
- */
-export const MCP_CONNECT_PROMPT = `Chci, abys mi pomáhal s fakturací v Manymi (česká online fakturace) přes jeho MCP server.
-
-1. Připoj si MCP server Manymi:
-   - adresa: ${MCP_RESOURCE}
-   - přenos: Streamable HTTP, přihlášení přes OAuth (žádný API klíč)
-   Pokud konektor neumíš přidat sám, napiš mi přesně, kde to udělám:
-   - Claude (web/desktop): Nastavení → Konektory → Přidat vlastní konektor
-   - ChatGPT: Nastavení → Aplikace a konektory → vlastní konektor (vývojářský režim)
-   - Claude Code: claude mcp add --transport http manymi ${MCP_RESOURCE}
-2. Při připojení mě Manymi požádá o přihlášení, výběr firmy a povolení přístupu. Pracuješ jen s firmou, kterou vyberu.
-
-Co umíš: přehled fakturace a pohledávek (get_dashboard_summary), seznam a detail faktur (list_invoices, get_invoice), vystavení faktury (create_invoice), zápis úhrady (record_payment), kontakty (list_contacts) a vyhledání firmy v ARES podle IČO (lookup_ares).
-
-Pravidla:
-- Než vystavíš fakturu nebo zapíšeš úhradu, ukaž mi návrh (odběratel, položky, ceny bez DPH, sazba DPH, splatnost) a počkej, až ho potvrdím.
-- Odběratele s IČO nejdřív ověř v ARES.
-- Částky piš v Kč s mezerami (68 970 Kč), data česky (14. 12. 2026).
-- Když si něčím nejsi jistý, zeptej se mě, nehádej.
-
-Až budeš připojený, napiš mi krátce, s jakou firmou pracuješ a co pro mě můžeš udělat.`;

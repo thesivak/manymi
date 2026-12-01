@@ -12,7 +12,7 @@ Plnohodnotná clean-room online fakturační aplikace pro české OSVČ a malé 
 - **Finance (`/finance`)** — Bankovní pohyby s **importem CSV výpisu**, **automatickým párováním** podle VS a částky i ručním párováním, **Pokladna** (PPD / VPD se zůstatkem) a centrální přehled všech úhrad.
 - **Kontakty (`/kontakty`)** — Adresář odběratelů s živým MFČR ARES (validace IČO mod 11), přehled obratu a **Historie e-mailů**.
 - **Nastavení (`/nastaveni`)** — Firma a fakturace, Bankovní účty (automatický ISO 13616 IBAN), Číselné řady, Export & import (Pohoda XML, CSV, import kontaktů), Uživatelé & pozvánky pro účetní + multi-company přepínač, **MCP & API**.
-- **Vestavěný MCP server (`/api/mcp`)** — Streamable HTTP JSON-RPC 2.0 endpoint chráněný firemními Bearer API klíči (SHA-256 hash) se 7 nástroji pro AI agenty.
+- **Vestavěný MCP server (`https://app.manymi.cz/mcp`)** — Streamable HTTP JSON-RPC 2.0 endpoint chráněný firemními Bearer API klíči (SHA-256 hash) se 7 nástroji pro AI agenty.
 
 > Poznámka: Aplikace záměrně **negeneruje daňová přiznání** (ani daň z příjmů FO ani přiznání k DPH).
 
@@ -37,17 +37,36 @@ pnpm build && pnpm start     # produkční build a spuštění
 - **app.manymi.cz:** samotná aplikace. Lokálně a na Vercel preview běží aplikace na `/` a landing page na `/site`.
 - **Uzavřená beta:** přihlášky z waitlistu se ukládají do tabulky `waitlist_entries` a upozornění chodí na `podpora@manymi.cz`. Pozvání: **Superadmin → Waitlist** (`/admin`, jen pro superadmina mirek@sivak.ai, napevno v `src/lib/superadmin-config.ts`). Pošle e-mail s odkazem na registraci a pozvaný smí rovnou do aplikace, bez úpravy `ALLOWED_EMAILS`.
 
-## AI asistenti (MCP) a OAuth
+## AI asistenti (MCP)
 
-- **MCP server:** `https://app.manymi.cz/api/mcp`.
-- **Přístup přes OAuth 2.1 (doporučeno):** v Claudovi nebo ChatGPT se přidá vlastní konektor s touto adresou.
-  - Klient si najde server přes `/.well-known/oauth-protected-resource` (RFC 9728) a `/.well-known/oauth-authorization-server` (RFC 8414).
-  - Zaregistruje se sám, přes DCR nebo CIMD.
-  - Uživatel se přihlásí, vybere firmu (`/oauth/firma`) a potvrdí souhlas (`/oauth/souhlas`).
-  - Přístupový token je JWT s audience MCP serveru a claimem `manymi_company_id`. Implementace: `@better-auth/mcp` a `src/lib/mcp/oauth-auth.ts`.
-- **Scopes:** `manymi:read` (čtení) a `manymi:write` (vystavení faktury, zápis úhrady).
-- **Odpojení:** asistenta lze odpojit v Nastavení → MCP & API. MCP endpoint u každého požadavku ověřuje platný souhlas, takže odpojení platí okamžitě.
-- **API klíč (ruční konfigurace):** firemní API klíč `mnm_live_…` dál funguje s plným přístupem.
+- **MCP server:** `https://app.manymi.cz/mcp` (Streamable HTTP, 7 nástrojů). Middleware ho interně přepisuje (rewrite, ne redirect) na route handler `/api/mcp`, který zůstává dostupný pro stávající klienty.
+- **Přístup jen přes API klíč:** firemní klíč `mnm_live_…` (Nastavení → MCP & API) v hlavičce `Authorization: Bearer …`.
+  - OAuth na MCP záměrně neinzerujeme: žádné `/.well-known/oauth-protected-resource` ani `/.well-known/oauth-authorization-server` a 401 nese jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Codex ani mcp-remote proto nespouští OAuth s callbackem na localhost (na serveru bez prohlížeče selže).
+  - Přihlašování do webové aplikace (Better Auth pod `/api/auth`) se nemění.
+- **Codex** (`~/.codex/config.toml`):
+
+  ```toml
+  [mcp_servers.manymi]
+  url = "https://app.manymi.cz/mcp"
+  bearer_token_env_var = "MANYMI_API_KEY"
+  ```
+
+- **Claude Code:** `claude mcp add --transport http manymi https://app.manymi.cz/mcp --header "Authorization: Bearer $MANYMI_API_KEY"`
+- **Obecně přes mcp-remote** (Claude Desktop apod.):
+
+  ```json
+  {
+    "mcpServers": {
+      "manymi": {
+        "command": "npx",
+        "args": ["-y", "mcp-remote", "https://app.manymi.cz/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+        "env": { "AUTH_HEADER": "Bearer mnm_live_..." }
+      }
+    }
+  }
+  ```
+
+- Snippety v Nastavení se skládají v `src/lib/mcp/connect.ts`.
 
 ## Nasazování a CI
 
