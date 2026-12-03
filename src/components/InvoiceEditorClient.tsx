@@ -708,10 +708,9 @@ export function InvoiceEditorClient({
                       onChange={(e) => {
                         const nextType = e.target.value as SalesDocType;
                         setDocType(nextType);
-                        const prefix = DOC_TYPE_LABELS[nextType].prefix;
-                        const yr = issueDate.slice(0, 4);
                         if (nextType !== "invoice") {
-                          setNumber(`${prefix}${yr}-0001`);
+                          // Prázdné číslo = přidělí se z řady daného typu při uložení.
+                          setNumber("");
                           setSequenceId("");
                         } else if (sequences[0]) {
                           setNumber(sequences[0].nextFormatted);
@@ -769,6 +768,7 @@ export function InvoiceEditorClient({
                     id="inv-num"
                     className="num"
                     value={number}
+                    placeholder="Přidělí se automaticky"
                     onChange={(e) => setNumber(e.target.value)}
                   />
                 </div>

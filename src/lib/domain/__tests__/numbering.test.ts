@@ -10,8 +10,9 @@ import {
   pickDefaultSequence,
   pickTemplateSequence,
   previewNextNumber,
+  hasLeakedTemplateSyntax,
 } from "../numbering";
-import { isRealIsoDate } from "../czech";
+import { extractVariableSymbol, formatInvoiceNumber, isRealIsoDate } from "../czech";
 
 type Seq = Parameters<typeof pickDefaultSequence>[0][number];
 
@@ -87,11 +88,52 @@ describe("číslování dokladů — výběr řady", () => {
     });
   });
 
-  it("bez vzoru použije výchozí prefix typu dokladu", () => {
+  it("bez vzoru použije výchozí prefix typu dokladu a formát RRRRNNNN bez pomlčky", () => {
     const values = buildNewSequenceValues(null, { ...scope, docType: "proforma" }, "id", "now");
-    expect(values.prefix).toBe("Z-");
+    expect(values.prefix).toBe("Z");
     expect(values.padding).toBe(4);
-    expect(values.separator).toBe("-");
+    expect(values.separator).toBe("");
+  });
+
+  it("výchozí řada daňových dokladů k platbě má tvar DD20260001", () => {
+    const taxScope = { ...scope, docType: "tax_document" as const };
+    const values = buildNewSequenceValues(null, taxScope, "id", "now");
+    expect(values).toMatchObject({ prefix: "DD", separator: "", padding: 4 });
+    expect(previewNextNumber([], taxScope).number).toBe("DD20260001");
+    expect(previewNextNumber([], scope).number).toBe("20260001");
+  });
+
+  it("poškozenou importovanou řadu (nerozvinutá maska) nekopíruje do nového roku", () => {
+    const broken = seq({ id: "b", year: 2025, isDefault: true, prefix: "B{", separator: "}{" });
+    const values = buildNewSequenceValues(broken, { ...scope, docType: "tax_document" }, "id", "now");
+    expect(values.prefix).toBe("DD");
+    expect(values.separator).toBe("");
+  });
+});
+
+describe("číslování dokladů — nerozvinutá maska v řadě (B{2026}{0003)", () => {
+  // Import ze 30. 11. 2026 (před opravou parseru) uložil masku iDokladu „B{RRRR}{CCCC}“
+  // jako prefix „B{“ a oddělovač „}{“ — a z toho vzniklo číslo „B{2026}{0003“.
+  const broken = { prefix: "B{", separator: "}{", year: 2026, padding: 4 };
+
+  it("reprodukuje chybné číslo ze zachycených hodnot řady", () => {
+    expect(formatInvoiceNumber(broken.prefix, 2026, 3, 4, broken.separator)).toBe("B{2026}{0003");
+  });
+
+  it("řadu se složenými závorkami pozná jako poškozenou", () => {
+    expect(hasLeakedTemplateSyntax(broken)).toBe(true);
+    expect(hasLeakedTemplateSyntax({ prefix: "{", separator: "}{" })).toBe(true);
+    expect(hasLeakedTemplateSyntax({ prefix: "B", separator: "" })).toBe(false);
+    expect(hasLeakedTemplateSyntax({ prefix: "", separator: "-" })).toBe(false);
+  });
+
+  it("opravená řada vydá B20260003 se stejným VS 20260003", () => {
+    const fixed = { prefix: "B", separator: "", year: 2026, padding: 4 };
+    const number = formatInvoiceNumber(fixed.prefix, 2026, 3, fixed.padding, fixed.separator);
+    expect(number).toBe("B20260003");
+    expect(extractVariableSymbol(number)).toBe("20260003");
+    expect(extractVariableSymbol("B{2026}{0003")).toBe("20260003");
+    expect(parseSeriesNumber(fixed, "B20260003")).toBe(3);
   });
 });
 
@@ -146,7 +188,7 @@ describe("číslování dokladů — rozpoznání čísla z řady", () => {
       sequence: null,
       number: "FV2027-0001",
     });
-    expect(previewNextNumber([], { ...scope, docType: "credit_note" }).number).toBe("D-2026-0001");
+    expect(previewNextNumber([], { ...scope, docType: "credit_note" }).number).toBe("D20260001");
   });
 });
 

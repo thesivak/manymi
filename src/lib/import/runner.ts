@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   bankAccounts,
@@ -19,7 +19,12 @@ import {
   recurringInvoices,
   userPreferences,
 } from "@/db/schema";
-import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
+import {
+  buildSpayd,
+  czechAccountToIban,
+  DEFAULT_SEQUENCE_SEPARATOR,
+  extractVariableSymbol,
+} from "@/lib/domain/czech";
 import {
   deterministicImportUuid,
   type ImportCompany,
@@ -279,7 +284,11 @@ export async function executeImportBundle(params: {
         "sequence",
         `${seq.docType}:${seq.prefix}:${seq.year}`,
       );
-      const inserted = await db
+      // Řada se stejným prefixem už ve firmě může být (typicky výchozí „Vydané faktury“ založená
+      // při registraci). Dřív se import tiše přeskočil a nové doklady dál brala stará řada s jiným
+      // formátem (2026-0001 místo 20260002). Nepoužitá řada proto převezme formát z importu
+      // a čítač se posune za importované doklady.
+      const [row] = await db
         .insert(numberSequences)
         .values({
           id,
@@ -294,10 +303,23 @@ export async function executeImportBundle(params: {
           isDefault: seq.isDefault,
           createdAt: now,
         })
-        .onConflictDoNothing()
-        .returning({ id: numberSequences.id });
-      seqIdMap.set(seq.externalId, id);
-      if (inserted.length > 0) report.imported.sequences += 1;
+        .onConflictDoUpdate({
+          target: [
+            numberSequences.companyId,
+            numberSequences.docType,
+            numberSequences.prefix,
+            numberSequences.year,
+          ],
+          set: {
+            separator: sql`CASE WHEN ${numberSequences.nextNumber} <= 1 THEN excluded.separator ELSE ${numberSequences.separator} END`,
+            padding: sql`CASE WHEN ${numberSequences.nextNumber} <= 1 THEN excluded.padding ELSE ${numberSequences.padding} END`,
+            nextNumber: sql`GREATEST(${numberSequences.nextNumber}, excluded.next_number)`,
+            isDefault: sql`${numberSequences.isDefault} OR excluded.is_default`,
+          },
+        })
+        .returning({ id: numberSequences.id, inserted: sql<boolean>`(xmax = 0)` });
+      seqIdMap.set(seq.externalId, row?.id ?? id);
+      if (row?.inserted) report.imported.sequences += 1;
     }
   } else if (createdNewCompany) {
     // Always ensure at least one default invoice sequence exists on a newly created company
@@ -310,7 +332,7 @@ export async function executeImportBundle(params: {
         docType: "invoice",
         name: "Vydané faktury",
         prefix: "",
-        separator: "-",
+        separator: DEFAULT_SEQUENCE_SEPARATOR,
         year,
         nextNumber: 1,
         padding: 4,

@@ -146,6 +146,12 @@ export function buildSpayd(input: SpaydInput): string {
   return parts.join("*");
 }
 
+/**
+ * Výchozí oddělovač roku a pořadového čísla v nových řadách. Konvence českých účetních
+ * programů (iDoklad) je RRRRNNNN bez pomlčky — např. faktura 20260001, daňový doklad DD20260001.
+ */
+export const DEFAULT_SEQUENCE_SEPARATOR = "";
+
 export function formatInvoiceNumber(
   prefix: string,
   year: number,

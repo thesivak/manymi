@@ -109,6 +109,7 @@ const PDF_LABELS = {
     base: "Základ",
     rounding: "Zaokrouhlení",
     totalDue: "Celkem k úhradě",
+    totalPaid: "Celkem uhrazeno",
     issuedBy: "Vystaveno v aplikaci Manymi",
   },
   en: {
@@ -137,9 +138,19 @@ const PDF_LABELS = {
     base: "Base",
     rounding: "Rounding",
     totalDue: "Total due",
+    totalPaid: "Total paid",
     issuedBy: "Issued with Manymi",
   },
 };
+
+/**
+ * Popisek celkové částky. Daňový doklad k přijaté platbě potvrzuje už přijatou úhradu —
+ * nesmí vyzývat k platbě („Celkem k úhradě“).
+ */
+export function pdfTotalLabel(docType: SalesDocType, lang: "cs" | "en"): string {
+  const t = PDF_LABELS[lang];
+  return docType === "tax_document" ? t.totalPaid : t.totalDue;
+}
 
 const INK = "#0B1220";
 const TEXT2 = "#4B5563";
@@ -520,7 +531,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     doc.strokeColor(INK).lineWidth(1.5).moveTo(sumX, sy).lineTo(right, sy).stroke();
     sy += 10;
 
-    doc.font("Inter-Semi").fontSize(9).fillColor(MUTED).text(t.totalDue, sumX, sy + 5);
+    doc.font("Inter-Semi").fontSize(9).fillColor(MUTED).text(pdfTotalLabel(docType, lang), sumX, sy + 5);
     doc
       .font("Archivo")
       .fontSize(20)

@@ -98,6 +98,8 @@ interface InvoiceDetailProps {
     bank: BankSnapshot;
     items: InvoicePdfItem[];
     payments: RecordedPayment[];
+    /** Úhrady patří zdrojové záloze (daňový doklad k platbě, vyúčtování) — jen ke čtení. */
+    paymentsFrom: { id: string; number: string } | null;
     attachments: AttachmentRow[];
     emails: EmailRow[];
     derived: InvoiceStatusInfo;
@@ -644,6 +646,15 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               <h3 className="mb-2.5 text-sm font-bold">
                 Historie plateb ({invoice.payments.length})
               </h3>
+              {invoice.paymentsFrom && (
+                <p className="mb-2 text-xs text-muted-foreground">
+                  Úhrada je zapsaná u zálohové faktury{" "}
+                  <Link href={`/faktury/${invoice.paymentsFrom.id}`} className="num underline underline-offset-4">
+                    {invoice.paymentsFrom.number}
+                  </Link>
+                  .
+                </p>
+              )}
               {invoice.payments.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   K tomuto dokladu zatím není zapsána žádná úhrada.
@@ -667,14 +678,16 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                           {formatCzk(p.amountMinor, { currency: invoice.currency })}
                         </TableCell>
                         <TableCell className="text-right">
-                          <button
-                            type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                            disabled={busy}
-                            onClick={() => deletePayment(p.paymentId)}
-                          >
-                            Odebrat
-                          </button>
+                          {invoice.paymentsFrom ? null : (
+                            <button
+                              type="button"
+                              className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                              disabled={busy}
+                              onClick={() => deletePayment(p.paymentId)}
+                            >
+                              Odebrat
+                            </button>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}

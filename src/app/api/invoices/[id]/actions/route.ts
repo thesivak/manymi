@@ -31,6 +31,11 @@ import {
 } from "@/lib/domain/numbering";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import {
+  derivedDocumentHasPaymentQr,
+  derivedNoteBefore,
+  taxDocumentPaidAt,
+} from "@/lib/domain/derived-document";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
@@ -314,7 +319,7 @@ export async function POST(
       const vs = extractVariableSymbol(number);
 
       const spayd =
-        bank.iban && totals.totalMinor > 0 && targetDocType !== "credit_note" && targetDocType !== "quote"
+        bank.iban && totals.totalMinor > 0 && derivedDocumentHasPaymentQr(targetDocType)
           ? buildSpayd({
               iban: bank.iban,
               amountMinor: totals.totalMinor,
@@ -355,13 +360,13 @@ export async function POST(
         priceType: src.priceType,
         vatMode: src.vatMode,
         roundToWhole: src.roundToWhole,
-        showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
-        noteBefore:
-          input.action === "credit_note"
-            ? `Opravný daňový doklad k původní faktuře č. ${src.number}. ${input.reason}`
-            : proformaDeductionMinor > 0
-              ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zaplacené zálohy ${formatCzk(proformaDeductionMinor, { currency: src.currency })}).`
-              : src.noteBefore,
+        showQr: derivedDocumentHasPaymentQr(targetDocType),
+        noteBefore: derivedNoteBefore({
+          action: input.action,
+          source: src,
+          proformaDeductionMinor,
+          reason: input.action === "credit_note" ? input.reason : undefined,
+        }),
         noteAfter: src.noteAfter,
         tagsJson: src.tagsJson,
         relatedDocumentId: input.action === "duplicate" ? null : src.id,
@@ -376,7 +381,7 @@ export async function POST(
         paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
         spaydString: spayd,
         issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? today : null,
+        paidAt: targetDocType === "tax_document" ? taxDocumentPaidAt(src, today) : null,
         createdAt: now,
         updatedAt: now,
       });

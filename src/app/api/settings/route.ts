@@ -60,7 +60,11 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
     kind: z.literal("upsert_sequence"),
     id: z.string().optional(),
     name: z.string().trim().min(1),
-    prefix: z.string().trim().default(""),
+    prefix: z
+      .string()
+      .trim()
+      .refine((v) => !/[{}]/.test(v), "Prefix řady nesmí obsahovat složené závorky { }.")
+      .default(""),
     year: z.number().int().min(2000).max(2100),
     nextNumber: z.number().int().min(1),
     padding: z.number().int().min(2).max(6).default(4),

@@ -30,7 +30,7 @@ export const invoice: ComponentProps<typeof InvoiceDetailClient>["invoice"] = {
   noteBefore: "Záloha na realizaci zákaznického portálu.", noteAfter: "Děkujeme za spolupráci.",
   supplier, customer, bank,
   items: [{ description: "Návrh a realizace portálu", quantityMilli: 1000, unit: "ks", unitPriceMinor: 5662149, vatRate: 21 }],
-  payments: [], attachments: [], emails: [],
+  payments: [], paymentsFrom: null, attachments: [], emails: [],
 };
 export const editor: InvoiceEditorProps = {
   mode: "create", supplier, contacts: [], bankAccounts: [],

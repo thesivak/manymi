@@ -15,8 +15,10 @@ import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import { invoices, numberSequences, type NumberSequence } from "@/db/schema";
-import { formatInvoiceNumber, isRealIsoDate } from "./czech";
+import { DEFAULT_SEQUENCE_SEPARATOR, formatInvoiceNumber, isRealIsoDate } from "./czech";
 import { DOC_TYPE_LABELS, type SalesDocType } from "./money";
+
+export { DEFAULT_SEQUENCE_SEPARATOR };
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -127,6 +129,16 @@ export function parseSeriesNumber(
   return n;
 }
 
+/**
+ * Prefix nebo oddělovač obsahuje složené závorky — pozůstatek nerozvinuté masky z importu
+ * (např. „B{“ + „}{“ z masky „B{RRRR}{CCCC}“), který by vydal číslo „B{2026}{0003“.
+ */
+export function hasLeakedTemplateSyntax(
+  seq: Pick<SequenceLike, "prefix" | "separator">,
+): boolean {
+  return /[{}]/.test(seq.prefix) || /[{}]/.test(seq.separator);
+}
+
 /** Hodnoty nové řady pro rok, s převzetím formátu ze vzorové řady stejného typu. */
 export function buildNewSequenceValues(
   template: Pick<SequenceLike, "name" | "prefix" | "separator" | "padding"> | null,
@@ -134,13 +146,15 @@ export function buildNewSequenceValues(
   id: string,
   now: string,
 ): typeof numberSequences.$inferInsert {
+  // Poškozenou řadu (nerozvinutá maska) nikdy nekopírujeme do nového roku.
+  if (template && hasLeakedTemplateSyntax(template)) template = null;
   return {
     id,
     companyId: scope.companyId,
     docType: scope.docType,
     name: template?.name ?? DOC_TYPE_LABELS[scope.docType].short,
     prefix: template?.prefix ?? DOC_TYPE_LABELS[scope.docType].prefix,
-    separator: template?.separator ?? "-",
+    separator: template?.separator ?? DEFAULT_SEQUENCE_SEPARATOR,
     year: scope.year,
     nextNumber: 1,
     padding: template?.padding ?? 4,
@@ -172,7 +186,13 @@ export function previewNextNumber<T extends SequenceLike>(
   const tpl = buildNewSequenceValues(pickTemplateSequence(rows, scope), scope, "", "");
   return {
     sequence: null,
-    number: formatInvoiceNumber(tpl.prefix ?? "", scope.year, 1, tpl.padding ?? 4, tpl.separator ?? "-"),
+    number: formatInvoiceNumber(
+      tpl.prefix ?? "",
+      scope.year,
+      1,
+      tpl.padding ?? 4,
+      tpl.separator ?? DEFAULT_SEQUENCE_SEPARATOR,
+    ),
   };
 }
 
@@ -269,6 +289,12 @@ export async function allocateDocumentNumber(
   const year = issueYearFromDate(input.issueDate);
   const scope: SequenceScope = { companyId: input.companyId, docType: input.docType, year };
   const seq = await resolveSequence(tx, scope, input.sequenceId);
+  if (hasLeakedTemplateSyntax(seq)) {
+    throw new NumberingError(
+      `Číselná řada „${seq.name}“ má poškozený formát (prefix „${seq.prefix}“, oddělovač „${seq.separator}“). Opravte ji v Nastavení → Číselné řady.`,
+      409,
+    );
+  }
 
   const requested = input.requestedNumber?.trim() ?? "";
   const requestedN = requested ? parseSeriesNumber(seq, requested) : null;
