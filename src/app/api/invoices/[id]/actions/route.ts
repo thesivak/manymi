@@ -8,6 +8,8 @@ import {
   invoiceItems,
   invoices,
   invoiceTemplates,
+  paymentAllocations,
+  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
@@ -32,7 +34,7 @@ import {
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 import { lockInvoice } from "@/lib/domain/settlement";
-import { AdvanceInvoiceError, advanceDerivationAmount, advancePaymentTotals } from "@/lib/domain/advance-invoices";
+import { AdvanceInvoiceError, advanceDerivationAmount, advancePaymentTotals, advancePaymentDate } from "@/lib/domain/advance-invoices";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
@@ -79,11 +81,11 @@ export async function POST(
     );
   }
 
-  const items = await db
+  const items = parsed.data.action === "save_template" || parsed.data.action === "send_email" ? await db
     .select()
     .from(invoiceItems)
     .where(eq(invoiceItems.invoiceId, src.id))
-    .orderBy(asc(invoiceItems.position));
+    .orderBy(asc(invoiceItems.position)) : [];
 
   const today = todayIso();
   const now = new Date().toISOString();
@@ -322,6 +324,13 @@ export async function POST(
       });
 
       const isTaxDocument = input.action === "tax_document";
+      let documentDate = today;
+      if (isTaxDocument) {
+        const allocations = await tx.select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+          .from(paymentAllocations).innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .where(and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)));
+        documentDate = advancePaymentDate(src, allocations, related);
+      }
       if (isTaxDocument) {
         const payment = advancePaymentTotals(totals.vatBreakdown, deductionOrPayment, src.vatMode as VatMode);
         derivedItems = payment.items;
@@ -331,7 +340,7 @@ export async function POST(
       const allocated = await allocateDocumentNumber(tx, {
         companyId: ctx.activeCompany.id,
         docType: targetDocType,
-        issueDate: today,
+        issueDate: documentDate,
       });
       const { sequenceId, number } = allocated;
       const vs = extractVariableSymbol(number);
@@ -364,8 +373,8 @@ export async function POST(
             : input.action === "tax_document"
               ? `Daňový doklad k záloze ${src.number}`
               : src.description,
-        issueDate: today,
-        duzp: today,
+        issueDate: documentDate,
+        duzp: documentDate,
         dueDate,
         paymentMethod: src.paymentMethod,
         variableSymbol: vs,
@@ -399,7 +408,7 @@ export async function POST(
         paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
         spaydString: spayd,
         issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? today : null,
+        paidAt: targetDocType === "tax_document" ? documentDate : null,
         createdAt: now,
         updatedAt: now,
       });

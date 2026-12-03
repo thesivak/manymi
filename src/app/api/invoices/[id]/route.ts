@@ -160,6 +160,15 @@ export async function PATCH(
       if (action === "restore" && inv.status !== "cancelled") {
         return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
       }
+      if (action === "restore" && inv.docType === "invoice" && inv.relatedDocumentId) {
+        const source = await lockInvoice(tx, ctx.activeCompany.id, inv.relatedDocumentId);
+        if (source?.docType === "proforma") {
+          const related = await tx.select().from(invoices).where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.relatedDocumentId, source.id)));
+          if (related.some((doc) => doc.id !== inv.id && doc.docType === "invoice" && doc.status !== "cancelled")) {
+            return { status: 409 as const, error: "K této záloze již existuje vyúčtovací faktura nebo její koncept. Obnovení by vytvořilo duplicitní vyúčtování." };
+          }
+        }
+      }
       const nextStatus = action === "cancel" ? "cancelled" : "issued";
       await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
       return { status: 200 as const, nextStatus };

@@ -54,8 +54,8 @@ describe("saved variable symbol in editor", () => {
     expect(editor("edit", "00099")).not.toContain('value="20260001"');
   });
 
-  it("preserves saved empty VS and initializes new documents automatically", () => {
-    expect(editor("edit", "")).not.toContain('value="20260001"');
+  it("derives empty and number-derived saved VS automatically", () => {
+    expect(editor("edit", "")).toContain('value="20260001"');
     expect(editor("create", "")).toContain('value="20260001"');
     expect(editor("create", "00099")).toContain('value="00099"');
   });
@@ -96,4 +96,12 @@ it("shows the source advance when editing a derived draft", () => {
   }));
   expect(html).toContain('href="/faktury/source-advance"');
   expect(html).toContain("Zdrojová záloha");
+});
+
+
+it("sanitizes legacy VS and shows overdue payment deadlines", () => {
+  expect(editor("edit", "abc00099-x")).toContain('value="00099"');
+  const html = renderToStaticMarkup(h(InvoiceDocumentChain, { documents: [], showPaymentHint: true, paymentDeadline: "2020-01-16" }));
+  expect(html).toContain("Lhůta již uplynula");
+  expect(html).toContain("text-destructive");
 });

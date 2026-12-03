@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { companies, invoiceItems, invoices, type Company } from "@/db/schema";
+import { companies, invoiceItems, invoices, payments, paymentAllocations, type Company } from "@/db/schema";
 import { POST as derive } from "@/app/api/invoices/[id]/actions/route";
 import { POST as create } from "@/app/api/invoices/route";
 import { PATCH as patch } from "@/app/api/invoices/[id]/route";
@@ -49,7 +49,7 @@ describe.skipIf(!testUrl)("advance flow against isolated PostgreSQL", () => {
     const now = new Date().toISOString();
     const [row] = await db.insert(invoices).values({
       id, companyId, number: `Z-${id}`, docType: "proforma", status: "issued", totalMinor: 12100,
-      paidMinor: 12100, subtotalMinor: 10000, vatTotalMinor: 2100, vatMode: "standard",
+      paidMinor: 12100, paidAt: "2026-12-01", subtotalMinor: 10000, vatTotalMinor: 2100, vatMode: "standard",
       issueDate: "2026-12-01", duzp: "2026-12-01", dueDate: "2026-12-15",
       variableSymbol: "00099", supplierSnapshotJson: '{"name":"Test","vatPayer":true}',
       customerSnapshotJson: '{"name":"Customer"}', bankSnapshotJson: "{}",
@@ -67,6 +67,31 @@ describe.skipIf(!testUrl)("advance flow against isolated PostgreSQL", () => {
     const result = await response.json();
     return { response, result };
   }
+
+  it("uses allocated payment dates, rejects multiple uncovered dates, and reissues cancelled DDKPs", async () => {
+    const co = await company();
+    const src = await document(co.id, { paidMinor: 5000, paidAt: null });
+    async function payment(amountMinor: number, paidAt: string) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await db.insert(payments).values({ id, companyId: co.id, amountMinor, paidAt, createdAt: now });
+      await db.insert(paymentAllocations).values({ id: crypto.randomUUID(), paymentId: id, invoiceId: src.id, amountMinor, createdAt: now });
+    }
+    await payment(5000, "2026-10-01");
+    const first = await derivedDocument(src.id, "tax_document");
+    expect(first.response.status).toBe(201);
+    const [dd] = await db.select().from(invoices).where(eq(invoices.id, first.result.id));
+    expect(dd.issueDate).toBe("2026-10-01");
+    expect(dd.duzp).toBe("2026-10-01");
+    await db.update(invoices).set({ status: "cancelled" }).where(eq(invoices.id, dd.id));
+    expect((await derivedDocument(src.id, "tax_document")).response.status).toBe(201);
+    await payment(3000, "2026-10-02");
+    await payment(1000, "2026-10-03");
+    await db.update(invoices).set({ paidMinor: 9000 }).where(eq(invoices.id, src.id));
+    const ambiguous = await derivedDocument(src.id, "tax_document");
+    expect(ambiguous.response.status).toBe(400);
+    expect(ambiguous.result.error).toMatch(/více dat/);
+  });
 
   it("rejects wrong-source, unpaid and non-VAT-payer DDKPs without writing", async () => {
     const co = await company();
@@ -124,6 +149,7 @@ describe.skipIf(!testUrl)("advance flow against isolated PostgreSQL", () => {
       expect((await derivedDocument(src.id, "convert_to_invoice")).response.status).toBe(409);
       await db.update(invoices).set({ status: "cancelled" }).where(eq(invoices.id, final.id));
       expect((await derivedDocument(src.id, "convert_to_invoice")).response.status).toBe(201);
+      expect((await patch(request({ action: "restore" }, "PATCH"), params(final.id))).status).toBe(409);
     }
   });
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { advanceDerivationAmount, advancePaymentTotals, type RelatedInvoice } from "../advance-invoices";
+import { advanceDerivationAmount, advancePaymentTotals, advancePaymentDate, type RelatedInvoice } from "../advance-invoices";
 import { calculateInvoiceTotals } from "../money";
 import { deriveInvoiceStatus } from "../invoice-status";
 import { extractVariableSymbol } from "../czech";
 import { hasCustomVariableSymbol, variableSymbolSchema } from "../variable-symbol";
 
-const source = { docType: "proforma", paidMinor: 12100 };
+const source = { status: "issued", vatMode: "standard", docType: "proforma", paidMinor: 12100 };
 const dd: RelatedInvoice = { id: "dd", number: "DD-2026-0001", docType: "tax_document", status: "issued", totalMinor: 5000 };
 
 describe("advance derivation", () => {
@@ -23,7 +23,7 @@ describe("advance derivation", () => {
       expect(() => advanceDerivationAmount("tax_document", source, true, [{ ...dd, totalMinor }])).toThrow(/plně pokryta/);
     }
     // Historical records remain counted, including cancelled DDKPs.
-    expect(advanceDerivationAmount("tax_document", source, true, [{ ...dd, status: "cancelled" }])).toBe(7100);
+    expect(advanceDerivationAmount("tax_document", source, true, [{ ...dd, status: "cancelled" }])).toBe(12100);
   });
 
   it("blocks another active settlement but permits replacing a cancelled one", () => {
@@ -78,4 +78,19 @@ describe("variable symbol", () => {
   it("documents the current cross-series VS collision without changing historical values", () => {
     expect(["2026-0001", "Z-2026-0001", "DD-2026-0001"].map(extractVariableSymbol)).toEqual(["20260001", "20260001", "20260001"]);
   });
+});
+
+
+it("uses the uncovered payment date and rejects ambiguous or missing dates", () => {
+  const source = { paidMinor: 300, paidAt: null };
+  const payments = [{ amountMinor: 100, paidAt: "2026-11-01" }, { amountMinor: 200, paidAt: "2026-11-02" }];
+  expect(() => advancePaymentDate(source, payments, [])).toThrow(/více dat/);
+  expect(advancePaymentDate(source, payments, [{ ...dd, totalMinor: 100, duzp: "2026-11-01" }])).toBe("2026-11-02");
+  expect(() => advancePaymentDate(source, [], [])).toThrow(/datum/);
+});
+
+it("rejects non-issued advances and nonstandard VAT, and cancelled conversion", () => {
+  for (const status of ["draft", "cancelled"]) expect(() => advanceDerivationAmount("tax_document", { ...source, status }, true, [])).toThrow(/vystavené/);
+  expect(() => advanceDerivationAmount("tax_document", { ...source, vatMode: "reverse_charge" }, true, [])).toThrow(/běžný režim/);
+  expect(() => advanceDerivationAmount("convert_to_invoice", { ...source, status: "cancelled" }, true, [])).toThrow(/Stornovaný/);
 });

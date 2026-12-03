@@ -10,3 +10,7 @@ export const variableSymbolSchema = z.string().trim().regex(
 export function hasCustomVariableSymbol(number: string, variableSymbol: string): boolean {
   return variableSymbol !== "" && variableSymbol !== extractVariableSymbol(number);
 }
+
+export function sanitizeVariableSymbol(value: string): string {
+  return value.replace(/\D/g, "").slice(0, 10);
+}

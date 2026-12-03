@@ -31,7 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { hasCustomVariableSymbol } from "@/lib/domain/variable-symbol";
+import { hasCustomVariableSymbol, sanitizeVariableSymbol } from "@/lib/domain/variable-symbol";
 import type { RelatedInvoice } from "@/lib/domain/advance-invoices";
 import { InvoiceDocumentChain } from "./InvoiceDocumentChain";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
@@ -170,9 +170,9 @@ export function InvoiceEditorClient({
   const [bankSwift, setBankSwift] = useState(initialData.bankSwift);
   // U uloženého konceptu zachováme VS i po změně čísla dokladu.
   const [vsTouched, setVsTouched] = useState(
-    () => mode === "edit" || hasCustomVariableSymbol(initialData.number, initialData.variableSymbol),
+    () => hasCustomVariableSymbol(initialData.number, sanitizeVariableSymbol(initialData.variableSymbol)),
   );
-  const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
+  const [variableSymbol, setVariableSymbol] = useState(sanitizeVariableSymbol(initialData.variableSymbol));
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
   const [orderNumber, setOrderNumber] = useState(initialData.orderNumber);
   const [discountPercent, setDiscountPercent] = useState(initialData.discountPercent);

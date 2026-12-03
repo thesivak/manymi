@@ -17,8 +17,8 @@ import { getAuthContext } from "@/lib/auth";
 import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
-import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
+import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 
 export const dynamic = "force-dynamic";
 
@@ -91,12 +91,13 @@ export default async function InvoiceDetailPage({
   ]);
 
   // Odkazy pouze v aktivní firmě; žádná změna historických dokladů.
-  const relatedDocuments = await db.select({
+  const relatedDocuments = ["proforma", "tax_document", "invoice"].includes(inv.docType) ? await db.select({
     id: invoices.id,
     number: invoices.number,
     docType: invoices.docType,
     status: invoices.status,
     totalMinor: invoices.totalMinor,
+    duzp: invoices.duzp,
   }).from(invoices).where(and(
     eq(invoices.companyId, ctx.activeCompany.id),
     inv.docType === "proforma"
@@ -105,7 +106,7 @@ export default async function InvoiceDetailPage({
           eq(invoices.id, ["invoice", "tax_document"].includes(inv.docType) ? inv.relatedDocumentId ?? "" : ""),
           eq(invoices.docType, "proforma"),
         ),
-  )).orderBy(asc(invoices.createdAt), asc(invoices.number));
+  )).orderBy(asc(invoices.createdAt), asc(invoices.number)) : [];
 
   const supplier = JSON.parse(inv.supplierSnapshotJson);
   const customer = JSON.parse(inv.customerSnapshotJson);
@@ -228,6 +229,7 @@ export default async function InvoiceDetailPage({
         noteAfter: inv.noteAfter,
         totalMinor: inv.totalMinor,
         paidMinor: inv.paidMinor,
+        paidAt: inv.paidAt,
         supplier,
         customer,
         bank,
