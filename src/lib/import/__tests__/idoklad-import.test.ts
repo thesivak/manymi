@@ -600,80 +600,65 @@ describe("iDoklad import — API v3 mapper", () => {
       "numericSequences", "priceListItems", "issuedInvoices", "issuedTaxDocuments", "creditNotes",
       "salesOrders", "salesReceipts", "recurringInvoices", "issuedPayments", "receivedInvoices",
       "receivedReceipts", "bankStatements", "cashRegisters", "cashVouchers"];
+    const doc = (Id: number, PartnerId: number | undefined, PartnerAddress: Record<string, unknown>) => ({
+      Id,
+      DocumentNumber: `Z9${Id}`,
+      DateOfIssue: "2026-01-10",
+      PartnerId,
+      PartnerAddress,
+      Prices: { TotalWithVat: 100 },
+      Items: [],
+    });
     const bundle = mapIdokladApiDataToBundle({
       ...Object.fromEntries(empty.map((k) => [k, []])),
-      agenda: { Id: 1, Name: "sivak.ai s.r.o." },
+      agenda: { Id: 1, Name: "Dodavatel s.r.o." },
       contacts: [
         {
           Id: 200,
-          CompanyName: "PROFIL Team s.r.o.",
-          Firstname: "Lubomír",
-          Surname: "Halamík",
-          IdentificationNumber: "26905701",
-          VatIdentificationNumber: "CZ26905701",
-          Street: "Bílanská 3320/16b",
-          City: "Kroměříž",
-          PostalCode: "767 01",
-          Email: "l.halamik@profilteam.cz",
+          CompanyName: "Testovací Firma s.r.o.",
+          Firstname: "Jan",
+          Surname: "Testovací",
+          IdentificationNumber: "00000019",
+          Street: "Ukázková 1",
+          City: "Praha",
+          PostalCode: "110 00",
         },
-        { Id: 201, Firstname: "Tomáš", Surname: "Reli", IdentificationNumber: "12345678" },
+        // Nameless contact: its name is the generated "Kontakt #201" placeholder.
+        { Id: 201, IdentificationNumber: "00000027" },
       ],
       proformaInvoices: [
-        {
-          Id: 1,
-          DocumentNumber: "Z920260001",
-          DateOfIssue: "2026-11-25",
-          PartnerId: 200,
-          // iDoklad document address: contact person filled in, no CompanyName.
-          PartnerAddress: {
-            Firstname: "Lubomír",
-            Surname: "Halamík",
-            IdentificationNumber: "26905701",
-            VatIdentificationNumber: "CZ26905701",
-            Street: "Bílanská 3320/16b",
-            City: "Kroměříž",
-            PostalCode: "767 01",
-          },
-          Prices: { TotalWithoutVat: 350000, TotalVat: 0, TotalWithVat: 350000 },
-          Items: [],
-        },
-        {
-          Id: 2,
-          DocumentNumber: "Z920260002",
-          DateOfIssue: "2026-11-26",
-          PartnerId: 200,
-          // A company name printed on the document itself is kept as issued.
-          PartnerAddress: { CompanyName: "PROFIL Team s.r.o. (pobočka)", Firstname: "Lubomír", Surname: "Halamík" },
-          Prices: { TotalWithVat: 1 },
-          Items: [],
-        },
-        {
-          Id: 3,
-          DocumentNumber: "Z920260003",
-          DateOfIssue: "2026-11-27",
-          // Without a partner in the address book the person on the address is the only name there is.
-          PartnerAddress: { Firstname: "Jana", Surname: "Nováková" },
-          Prices: { TotalWithVat: 1 },
-          Items: [],
-        },
+        // Document address carries the contact person, no CompanyName → address-book company name.
+        doc(1, 200, { Firstname: "Jan", Surname: "Testovací", IdentificationNumber: "00000019" }),
+        // Whitespace-only CompanyName/Name do not block the fallback.
+        doc(2, 200, { CompanyName: "  ", Name: " ", Firstname: "Jan", Surname: "Testovací" }),
+        // A company name printed on the document itself is kept as issued.
+        doc(3, 200, { CompanyName: "Testovací Firma s.r.o. (pobočka)", Firstname: "Jan", Surname: "Testovací" }),
+        // Without a partner in the address book the person on the address is the only name there is.
+        doc(4, undefined, { Firstname: "Eva", Surname: "Ukázková" }),
+        // A real person name beats the generated placeholder of a nameless linked contact…
+        doc(5, 201, { Firstname: "Petr", Surname: "Vzorový" }),
+        // …and the placeholder is still the last resort when nothing else is known.
+        doc(6, 201, {}),
       ],
     } as unknown as Parameters<typeof mapIdokladApiDataToBundle>[0]);
 
-    const byNumber = (n: string) => bundle.invoices.find((i) => i.number === n)!;
-    expect(bundle.contacts.find((c) => c.ico === "26905701")).toMatchObject({
-      name: "PROFIL Team s.r.o.",
-      contactPerson: "Lubomír Halamík",
+    const nameOf = (id: number) => bundle.invoices.find((i) => i.number === `Z9${id}`)!.customer.name;
+    expect(bundle.contacts.find((c) => c.ico === "00000019")).toMatchObject({
+      name: "Testovací Firma s.r.o.",
+      contactPerson: "Jan Testovací",
     });
-    expect(byNumber("Z920260001").customer).toMatchObject({
-      name: "PROFIL Team s.r.o.",
-      ico: "26905701",
-      dic: "CZ26905701",
-      street: "Bílanská 3320/16b",
-      city: "Kroměříž",
-      zip: "767 01",
+    expect(bundle.invoices.find((i) => i.number === "Z91")!.customer).toMatchObject({
+      name: "Testovací Firma s.r.o.",
+      ico: "00000019",
+      street: "Ukázková 1",
+      city: "Praha",
+      zip: "110 00",
     });
-    expect(byNumber("Z920260002").customer.name).toBe("PROFIL Team s.r.o. (pobočka)");
-    expect(byNumber("Z920260003").customer.name).toBe("Jana Nováková");
+    expect(nameOf(2)).toBe("Testovací Firma s.r.o.");
+    expect(nameOf(3)).toBe("Testovací Firma s.r.o. (pobočka)");
+    expect(nameOf(4)).toBe("Eva Ukázková");
+    expect(nameOf(5)).toBe("Petr Vzorový");
+    expect(nameOf(6)).toBe("Kontakt #201");
   });
 });
 

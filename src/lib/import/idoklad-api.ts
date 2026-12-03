@@ -340,6 +340,9 @@ function mapIdokladDuzpMode(raw: unknown): ImportRecurringInvoice["duzpMode"] {
   return num(raw, 0) === 1 ? "last_day_of_month" : "issue_date";
 }
 
+// Address-book contacts whose name is only the generated "Kontakt #<id>" placeholder.
+const placeholderNamedContacts = new WeakSet<object>();
+
 function mapIdokladAddressToParty(
   addr: Rec,
   countriesById: Map<number, string>,
@@ -350,9 +353,17 @@ function mapIdokladAddressToParty(
   // The document address can carry the contact person (Firstname/Surname) without a CompanyName.
   // The partner's name from the address book must win over that person, otherwise a company
   // customer (e.g. "PROFIL Team s.r.o.") ends up named after its contact person on the document.
+  // A generated "Kontakt #<id>" placeholder is a last resort only, below the person.
   const personName = `${str(addr.Firstname)} ${str(addr.Surname)}`.trim();
+  const fallbackName = str(fallback?.name);
+  const isPlaceholder = fallback != null && placeholderNamedContacts.has(fallback);
   return {
-    name: str(addr.CompanyName || addr.Name || fallback?.name || personName),
+    name:
+      str(addr.CompanyName) ||
+      str(addr.Name) ||
+      (isPlaceholder ? "" : fallbackName) ||
+      personName ||
+      fallbackName,
     ico: str(addr.IdentificationNumber || fallback?.ico),
     dic,
     vatPayer: Boolean(dic) || Boolean(fallback?.vatPayer),
@@ -624,6 +635,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       defaultDiscountPercent: Math.max(0, Math.min(100, Math.round(num(c.DiscountPercentage, 0)))),
       note: str(c.Note),
     };
+    if (!str(c.CompanyName) && personParts.length === 0) placeholderNamedContacts.add(contact);
     contactsById.set(id, contact);
     return contact;
   });
