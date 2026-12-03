@@ -31,6 +31,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { hasCustomVariableSymbol, sanitizeVariableSymbol } from "@/lib/domain/variable-symbol";
+import type { RelatedInvoice } from "@/lib/domain/advance-invoices";
+import { InvoiceDocumentChain } from "./InvoiceDocumentChain";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
@@ -85,6 +88,7 @@ interface EditableItem {
 }
 
 export interface InvoiceEditorProps {
+  relatedDocuments?: RelatedInvoice[];
   mode: "create" | "edit";
   invoiceId?: string;
   supplier: PartySnapshot;
@@ -127,6 +131,7 @@ export interface InvoiceEditorProps {
 const DUE_PRESETS = [7, 14, 30, 60];
 
 export function InvoiceEditorClient({
+  relatedDocuments = [],
   mode,
   invoiceId,
   supplier,
@@ -163,8 +168,11 @@ export function InvoiceEditorClient({
   const [bankAccountNumber, setBankAccountNumber] = useState(initialData.bankAccountNumber);
   const [bankIban, setBankIban] = useState(initialData.bankIban);
   const [bankSwift, setBankSwift] = useState(initialData.bankSwift);
-  const [vsTouched, setVsTouched] = useState(false);
-  const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
+  // U uloženého konceptu zachováme VS i po změně čísla dokladu.
+  const [vsTouched, setVsTouched] = useState(
+    () => hasCustomVariableSymbol(initialData.number, sanitizeVariableSymbol(initialData.variableSymbol)),
+  );
+  const [variableSymbol, setVariableSymbol] = useState(sanitizeVariableSymbol(initialData.variableSymbol));
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
   const [orderNumber, setOrderNumber] = useState(initialData.orderNumber);
   const [discountPercent, setDiscountPercent] = useState(initialData.discountPercent);
@@ -535,6 +543,8 @@ export function InvoiceEditorClient({
           </Button>
         </div>
       </div>
+
+      <InvoiceDocumentChain documents={relatedDocuments} />
 
       {formError && (
         <Alert ref={errorRef} tabIndex={-1} role="alert" variant="destructive" className="editor-error mb-6 no-print">

@@ -14,6 +14,7 @@ import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/dom
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
 import { isUniqueViolation } from "@/lib/domain/numbering";
 import { lockInvoice } from "@/lib/domain/settlement";
+import { variableSymbolSchema } from "@/lib/domain/variable-symbol";
 
 class InvoiceConflict extends Error {}
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
@@ -54,7 +55,7 @@ const patchSchema = z.object({
   bankAccountNumber: z.string().trim().optional(),
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
-  variableSymbol: z.string().trim().optional(),
+  variableSymbol: variableSymbolSchema.optional(),
   constantSymbol: z.string().trim().optional(),
   orderNumber: z.string().trim().optional(),
   discountPercent: z.number().int().min(0).max(100).optional(),
@@ -158,6 +159,15 @@ export async function PATCH(
       }
       if (action === "restore" && inv.status !== "cancelled") {
         return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
+      }
+      if (action === "restore" && inv.docType === "invoice" && inv.relatedDocumentId) {
+        const source = await lockInvoice(tx, ctx.activeCompany.id, inv.relatedDocumentId);
+        if (source?.docType === "proforma") {
+          const related = await tx.select().from(invoices).where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.relatedDocumentId, source.id)));
+          if (related.some((doc) => doc.id !== inv.id && doc.docType === "invoice" && doc.status !== "cancelled")) {
+            return { status: 409 as const, error: "K této záloze již existuje vyúčtovací faktura nebo její koncept. Obnovení by vytvořilo duplicitní vyúčtování." };
+          }
+        }
       }
       const nextStatus = action === "cancel" ? "cancelled" : "issued";
       await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));

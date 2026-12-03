@@ -8,6 +8,8 @@ import {
   invoiceItems,
   invoices,
   invoiceTemplates,
+  paymentAllocations,
+  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
@@ -31,6 +33,8 @@ import {
 } from "@/lib/domain/numbering";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { lockInvoice } from "@/lib/domain/settlement";
+import { AdvanceInvoiceError, advanceDerivationAmount, advancePaymentTotals, advancePaymentDate } from "@/lib/domain/advance-invoices";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
@@ -77,11 +81,11 @@ export async function POST(
     );
   }
 
-  const items = await db
+  const items = parsed.data.action === "save_template" || parsed.data.action === "send_email" ? await db
     .select()
     .from(invoiceItems)
     .where(eq(invoiceItems.invoiceId, src.id))
-    .orderBy(asc(invoiceItems.position));
+    .orderBy(asc(invoiceItems.position)) : [];
 
   const today = todayIso();
   const now = new Date().toISOString();
@@ -273,31 +277,7 @@ export async function POST(
 
   const newId = crypto.randomUUID();
   const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
-  const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
-
-  const derivedItems = items.map((it) => ({
-    description: it.description,
-    quantityMilli: it.quantityMilli,
-    unit: it.unit,
-    unitPriceMinor: input.action === "credit_note" ? -Math.abs(it.unitPriceMinor) : it.unitPriceMinor,
-    priceType: (it.priceType as PriceType) ?? "without_vat",
-    vatRate: it.vatRate,
-    catalogItemId: it.catalogItemId,
-  }));
-
-  const proformaDeductionMinor =
-    input.action === "convert_to_invoice" && src.docType === "proforma" && src.paidMinor > 0
-      ? src.paidMinor
-      : 0;
-
-  const totals = calculateInvoiceTotals({
-    items: derivedItems,
-    vatMode: src.vatMode as VatMode,
-    roundToWhole: src.roundToWhole,
-    discountPercent: src.discountPercent,
-    priceType: (src.priceType as PriceType) ?? "without_vat",
-    proformaDeductionMinor,
-  });
+  const sourceId = src.id;
 
   const newStatus = input.action === "duplicate" ? "draft" : "issued";
 
@@ -305,10 +285,62 @@ export async function POST(
   try {
     // Číslo, hlavička, položky a změna zdroje v jedné transakci (N01/E04).
     newNumber = await db.transaction(async (tx) => {
+      // Stejný zámek jako u úhrad: souběžné odvození nesmí přečerpat zálohu.
+      const src = await lockInvoice(tx, ctx.activeCompany.id, sourceId);
+      if (!src) throw new AdvanceInvoiceError("Doklad nenalezen.", 404);
+      const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
+      const sourceItems = await tx.select().from(invoiceItems)
+        .where(eq(invoiceItems.invoiceId, src.id)).orderBy(asc(invoiceItems.position));
+      const related = await tx.select().from(invoices).where(and(
+        eq(invoices.companyId, ctx.activeCompany.id),
+        eq(invoices.relatedDocumentId, src.id),
+      ));
+      const deductionOrPayment = input.action === "tax_document" || input.action === "convert_to_invoice"
+        ? advanceDerivationAmount(input.action, src, ctx.activeCompany.vatPayer, related)
+        : 0;
+
+      let derivedItems = sourceItems.map((it) => ({
+        description: it.description,
+        quantityMilli: it.quantityMilli,
+        unit: it.unit,
+        unitPriceMinor: input.action === "credit_note" ? -Math.abs(it.unitPriceMinor) : it.unitPriceMinor,
+        priceType: (it.priceType as PriceType) ?? "without_vat",
+        vatRate: it.vatRate,
+        catalogItemId: it.catalogItemId,
+      }));
+
+      const proformaDeductionMinor =
+        input.action === "convert_to_invoice" && src.docType === "proforma" && deductionOrPayment > 0
+          ? deductionOrPayment
+          : 0;
+
+      let totals = calculateInvoiceTotals({
+        items: derivedItems,
+        vatMode: src.vatMode as VatMode,
+        roundToWhole: src.roundToWhole,
+        discountPercent: src.discountPercent,
+        priceType: (src.priceType as PriceType) ?? "without_vat",
+        proformaDeductionMinor,
+      });
+
+      const isTaxDocument = input.action === "tax_document";
+      let documentDate = today;
+      if (isTaxDocument) {
+        const allocations = await tx.select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+          .from(paymentAllocations).innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .where(and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)));
+        documentDate = advancePaymentDate(src, allocations, related);
+      }
+      if (isTaxDocument) {
+        const payment = advancePaymentTotals(totals.vatBreakdown, deductionOrPayment, src.vatMode as VatMode);
+        derivedItems = payment.items;
+        totals = payment.totals;
+      }
+
       const allocated = await allocateDocumentNumber(tx, {
         companyId: ctx.activeCompany.id,
         docType: targetDocType,
-        issueDate: today,
+        issueDate: documentDate,
       });
       const { sequenceId, number } = allocated;
       const vs = extractVariableSymbol(number);
@@ -341,20 +373,20 @@ export async function POST(
             : input.action === "tax_document"
               ? `Daňový doklad k záloze ${src.number}`
               : src.description,
-        issueDate: today,
-        duzp: today,
+        issueDate: documentDate,
+        duzp: documentDate,
         dueDate,
         paymentMethod: src.paymentMethod,
         variableSymbol: vs,
         constantSymbol: src.constantSymbol,
         orderNumber: src.orderNumber,
-        discountPercent: src.discountPercent,
+        discountPercent: isTaxDocument ? 0 : src.discountPercent,
         currency: src.currency,
         exchangeRateMilli: src.exchangeRateMilli,
         printLanguage: src.printLanguage,
         priceType: src.priceType,
         vatMode: src.vatMode,
-        roundToWhole: src.roundToWhole,
+        roundToWhole: isTaxDocument ? false : src.roundToWhole,
         showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
         noteBefore:
           input.action === "credit_note"
@@ -376,7 +408,7 @@ export async function POST(
         paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
         spaydString: spayd,
         issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? today : null,
+        paidAt: targetDocType === "tax_document" ? documentDate : null,
         createdAt: now,
         updatedAt: now,
       });
@@ -414,6 +446,9 @@ export async function POST(
       return number;
     });
   } catch (err) {
+    if (err instanceof AdvanceInvoiceError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     if (err instanceof NumberingError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }

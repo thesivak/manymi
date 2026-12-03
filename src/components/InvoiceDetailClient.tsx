@@ -25,7 +25,7 @@ import {
   type VatMode,
 } from "@/lib/domain/money";
 import type { InvoiceStatusInfo } from "@/lib/domain/invoice-status";
-import { todayIso } from "@/lib/domain/czech";
+import { todayIso, addDaysIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -40,6 +40,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { StatusBadge } from "./StatusBadge";
+import { InvoiceDocumentChain } from "./InvoiceDocumentChain";
+import { advancePaymentDate, type RelatedInvoice } from "@/lib/domain/advance-invoices";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, InvoicePdfItem, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
@@ -68,6 +70,8 @@ interface EmailRow {
 }
 
 interface InvoiceDetailProps {
+  relatedDocuments?: RelatedInvoice[];
+  vatPayer?: boolean;
   invoice: {
     id: string;
     docType: SalesDocType;
@@ -93,6 +97,7 @@ interface InvoiceDetailProps {
     noteAfter: string;
     totalMinor: number;
     paidMinor: number;
+    paidAt?: string | null;
     supplier: PartySnapshot;
     customer: PartySnapshot;
     bank: BankSnapshot;
@@ -104,7 +109,7 @@ interface InvoiceDetailProps {
   };
 }
 
-export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
+export function InvoiceDetailClient({ invoice, relatedDocuments = [], vatPayer = invoice.supplier.vatPayer }: InvoiceDetailProps) {
   const router = useRouter();
 
   // Changes whenever anything printed on the PDF changes, so the preview refetches
@@ -353,6 +358,11 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
         ? 100
         : 0;
 
+  const uncoveredAdvanceMinor = invoice.paidMinor - relatedDocuments
+    .filter((doc) => doc.docType === "tax_document" && doc.status !== "cancelled")
+    .reduce((sum, doc) => sum + doc.totalMinor, 0);
+  const canCreateTaxDocument = invoice.docType === "proforma" && invoice.status === "issued" && vatPayer && uncoveredAdvanceMinor > 0;
+
   return (
     <div className="container invoice-detail">
       <div className="page-head no-print">
@@ -405,6 +415,16 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           </Button>
         </div>
       </div>
+
+      <InvoiceDocumentChain
+        documents={relatedDocuments}
+        showPaymentHint={canCreateTaxDocument}
+        paymentDeadline={(() => {
+          try {
+            return addDaysIso(advancePaymentDate({ paidMinor: invoice.paidMinor, paidAt: invoice.paidAt ?? null }, invoice.payments, relatedDocuments), 15);
+          } catch { return undefined; }
+        })()}
+      />
 
       {/* Workflow actions bar matching iDoklad */}
       <div className="workflow-actions mb-7 flex flex-wrap gap-2.5 border-y border-border py-3.5 no-print">
@@ -466,7 +486,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               : "Převést na fakturu"}
           </Button>
         )}
-        {invoice.docType === "proforma" && invoice.paidMinor > 0 && (
+        {canCreateTaxDocument && (
           <Button
             type="button"
             variant="outline"
