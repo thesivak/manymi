@@ -160,9 +160,10 @@ export function pdfTotalLabel(
 ): string {
   const t = PDF_LABELS[lang];
   if (docType !== "tax_document") return t.totalDue;
-  // „Uhrazeno“ jen tehdy, když zapsaná přijatá částka odpovídá celkové částce dokladu.
-  if (receipt && receipt.paidMinor !== receipt.totalMinor) return t.total;
-  return t.totalPaid;
+  // „Uhrazeno“ jen tehdy, když je zapsaná kladná přijatá částka rovná celkové částce dokladu.
+  // Chybějící údaje o úhradě (např. náhled bez paidMinor) nikdy netvrdí, že je zaplaceno.
+  const paid = receipt?.paidMinor;
+  return paid !== undefined && paid > 0 && paid === receipt?.totalMinor ? t.totalPaid : t.total;
 }
 
 /**
@@ -563,7 +564,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       pdfTotalLabel(
         docType,
         lang,
-        data.paidMinor === undefined ? undefined : { paidMinor: data.paidMinor, totalMinor: totals.totalMinor },
+        { paidMinor: data.paidMinor, totalMinor: totals.totalMinor },
       ),
       sumX,
       sy + 5,

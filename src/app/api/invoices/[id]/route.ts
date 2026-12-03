@@ -168,6 +168,21 @@ export async function PATCH(
       if (action === "restore" && inv.status !== "cancelled") {
         return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
       }
+      // Obnovení je přechod do „vystaveno“ — stejná pravidla jako vystavení konceptu.
+      if (action === "restore") {
+        const problem =
+          documentNumberProblem(inv.number) ??
+          (inv.docType === "tax_document"
+            ? taxDocumentReceiptProblem({
+                status: "issued",
+                totalMinor: inv.totalMinor,
+                receivedMinor: inv.paidMinor,
+                receivedAt: inv.paidAt,
+                today: todayIso(),
+              })
+            : null);
+        if (problem) return { status: 409 as const, error: problem };
+      }
       const nextStatus = action === "cancel" ? "cancelled" : "issued";
       await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
       return { status: 200 as const, nextStatus };
@@ -305,7 +320,10 @@ export async function PATCH(
       throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
     }
     // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
-    if (locked.paidMinor !== 0 && Math.abs(totals.totalMinor) < Math.abs(locked.paidMinor)) {
+    // U daňového dokladu je úhradou zapsaná přijatá platba, kterou tento požadavek může nahradit
+    // (ověřeno výše); jinde jde o alokované úhrady, které se úpravou nemění.
+    const effectivePaid = taxReceipt ? taxReceipt.paidMinor : locked.paidMinor;
+    if (effectivePaid !== 0 && Math.abs(totals.totalMinor) < Math.abs(effectivePaid)) {
       throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
     }
     await tx

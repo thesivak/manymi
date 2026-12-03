@@ -48,8 +48,12 @@ describe("text dokladu: daňový doklad k přijaté platbě vs. zálohová faktu
   });
 
   it("PDF daňového dokladu nevyzývá k úhradě, záloha ano", () => {
-    expect(pdfTotalLabel("tax_document", "cs")).toBe("Celkem uhrazeno");
-    expect(pdfTotalLabel("tax_document", "en")).toBe("Total paid");
+    expect(pdfTotalLabel("tax_document", "cs", { paidMinor: 35_000_000, totalMinor: 35_000_000 })).toBe("Celkem uhrazeno");
+    expect(pdfTotalLabel("tax_document", "en", { paidMinor: 35_000_000, totalMinor: 35_000_000 })).toBe("Total paid");
+    // Chybějící údaje o úhradě (náhled bez paidMinor) nikdy netvrdí „uhrazeno“.
+    expect(pdfTotalLabel("tax_document", "cs")).toBe("Celkem");
+    expect(pdfTotalLabel("tax_document", "en", { totalMinor: 35_000_000 })).toBe("Total");
+    expect(pdfTotalLabel("tax_document", "cs", { paidMinor: 0, totalMinor: 0 })).toBe("Celkem");
     expect(pdfTotalLabel("proforma", "cs")).toBe("Celkem k úhradě");
     expect(pdfTotalLabel("invoice", "cs")).toBe("Celkem k úhradě");
     // Bez zapsané přijaté platby celé částky netvrdí „uhrazeno“.
@@ -126,6 +130,8 @@ describe("úhrada daňového dokladu k platbě", () => {
     expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 30_000, receivedAt: "2026-12-02" })).toMatch(/odpovídat/);
     expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: "2026-12-04" })).toMatch(/budoucnosti/);
     expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: "2026-12-02" })).toBeNull();
+    // Neexistující kalendářní datum (Date.parse by je „normalizoval“).
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: "2026-02-30" })).toMatch(/datum přijetí/);
     // Koncept bez platby je v pořádku, s neúplnou platbou ne.
     expect(taxDocumentReceiptProblem({ ...base, status: "draft", receivedMinor: 0, receivedAt: null })).toBeNull();
     expect(taxDocumentReceiptProblem({ ...base, status: "draft", receivedMinor: 0, receivedAt: "2026-12-02" })).not.toBeNull();
@@ -136,6 +142,7 @@ describe("úhrada daňového dokladu k platbě", () => {
     expect(planTaxDocument({ ...pf, status: "draft" }, [{ amountMinor: 100_000, paidAt: "2026-12-02" }]).ok).toBe(false);
     expect(planTaxDocument({ ...pf, docType: "invoice" }, [{ amountMinor: 100_000, paidAt: "2026-12-02" }]).ok).toBe(false);
     expect(planTaxDocument(pf, [{ amountMinor: 100_000, paidAt: "" }]).ok).toBe(false);
+    expect(planTaxDocument(pf, [{ amountMinor: 100_000, paidAt: "2026-02-30" }]).ok).toBe(false);
   });
 
   it("historie plateb daňového dokladu a vyúčtování ukazuje úhrady zdrojové zálohy", () => {

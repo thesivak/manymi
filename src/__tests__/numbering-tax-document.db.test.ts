@@ -20,7 +20,7 @@ const env = vi.hoisted(() => {
 
 vi.mock("@/lib/auth", () => ({ getAuthContext: async () => env.ctx.current }));
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   companies,
@@ -61,6 +61,33 @@ function req(body: unknown) {
 }
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
+
+/** Počká, až jiná transakce v této databázi čeká na zámek řádku (místo pevného zpoždění). */
+async function waitForLockWaiter(timeoutMs = 10_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const rows = await db.execute<{ n: number }>(
+      sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    if (Number(rows[0]?.n ?? 0) > 0) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("Vystavení nikdy nečekalo na zámek zálohy.");
+}
+
+/** Spustí transakci, která zamkne a změní zálohu a drží zámek až do release(). */
+function holdLockedChange(change: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>) {
+  let release!: () => void;
+  const hold = new Promise<void>((r) => (release = r));
+  let changed!: () => void;
+  const changedSignal = new Promise<void>((r) => (changed = r));
+  const done = db.transaction(async (tx) => {
+    await change(tx);
+    changed();
+    await hold;
+  });
+  return { changed: changedSignal, release: () => release(), done };
+}
 
 async function insertDoc(values: Partial<typeof invoices.$inferInsert> & { number: string }) {
   const id = uid("inv");
@@ -331,24 +358,52 @@ suite("MAN-9 regrese nad databází", () => {
       const pf = await insertDoc({ number: "Z920269104", docType: "proforma", totalMinor: 100000 });
       const paymentId = await pay(pf, 100000, "2026-12-02");
 
-      let release!: () => void;
-      const hold = new Promise<void>((r) => (release = r));
-      let reversed!: () => void;
-      const reversedSignal = new Promise<void>((r) => (reversed = r));
-      const reversal = db.transaction(async (tx) => {
+      const reversal = holdLockedChange(async (tx) => {
         await reverseInvoicePayment(tx, company.id, paymentId);
-        reversed();
-        await hold; // drží zámek zálohy, dokud transakci nepotvrdíme
       });
-      await reversedSignal;
+      await reversal.changed;
 
       const action = invoiceAction(req({ action: "tax_document" }), params(pf));
-      await new Promise((r) => setTimeout(r, 300));
-      release();
-      await reversal;
+      await waitForLockWaiter(); // vystavení skutečně čeká na zámek zálohy
+      reversal.release();
+      await reversal.done;
 
       const res = await action;
       expect(res.status).toBe(409);
+      const created = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.relatedDocumentId, pf), eq(invoices.docType, "tax_document")));
+      expect(created).toHaveLength(0);
+    });
+
+    it("souběžná úprava položek zálohy (stejná celková částka): vystavení nepřevezme staré položky", async () => {
+      const pf = await insertDoc({ number: "Z920269105", docType: "proforma", totalMinor: 100000 });
+      await pay(pf, 100000, "2026-12-02");
+
+      // Souběžná úprava rozdělí položku na dvě se stejným součtem (jako PATCH: položky + updatedAt).
+      const edit = holdLockedChange(async (tx) => {
+        await tx.select().from(invoices).where(eq(invoices.id, pf)).for("update");
+        await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, pf));
+        for (const [i, part] of [60000, 40000].entries()) {
+          await tx.insert(invoiceItems).values({
+            id: uid("item"), invoiceId: pf, position: i, description: `Část ${i + 1}`,
+            quantityMilli: 1000, unit: "ks", unitPriceMinor: part, vatRate: 0,
+            subtotalMinor: part, vatMinor: 0, totalMinor: part,
+          });
+        }
+        await tx.update(invoices).set({ updatedAt: new Date().toISOString() }).where(eq(invoices.id, pf));
+      });
+      await edit.changed;
+
+      const action = invoiceAction(req({ action: "tax_document" }), params(pf));
+      await waitForLockWaiter();
+      edit.release();
+      await edit.done;
+
+      const res = await action;
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toMatch(/mezitím změnila/);
       const created = await db
         .select()
         .from(invoices)
@@ -389,6 +444,40 @@ suite("MAN-9 regrese nad databází", () => {
       const { id } = await res.json();
       const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
       expect(doc).toMatchObject({ status: "issued", paidMinor: 50000, paidAt: "2026-12-02", spaydString: "" });
+    });
+
+    it("stornovaný koncept bez platby nelze obnovit do stavu vystaveno", async () => {
+      const res = await createInvoice(req(body({ action: "draft" })));
+      const { id } = await res.json();
+      expect((await patchInvoice(req({ action: "cancel" }), params(id))).status).toBe(200);
+      const restore = await patchInvoice(req({ action: "restore" }), params(id));
+      expect(restore.status).toBe(409);
+      expect((await restore.json()).error).toMatch(/datum přijetí platby/);
+      const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(doc.status).toBe("cancelled");
+    });
+
+    it("nemožné datum přijetí (30. 2.) odmítne", async () => {
+      const res = await createInvoice(req(body({ receivedAt: "2026-02-30", receivedAmountMinor: 50000 })));
+      expect(res.status).toBe(400);
+    });
+
+    it("koncept se zapsanou platbou jde opravit na nižší částku i přijatou platbu", async () => {
+      const res = await createInvoice(
+        req(body({ action: "draft", receivedAt: "2026-12-02", receivedAmountMinor: 50000 })),
+      );
+      expect(res.status).toBe(201);
+      const { id } = await res.json();
+      const fix = await patchInvoice(
+        req({
+          items: [{ description: "Záloha", quantityMilli: 1000, unitPriceMinor: 30000, vatRate: 0 }],
+          receivedAmountMinor: 30000,
+        }),
+        params(id),
+      );
+      expect(fix.status).toBe(200);
+      const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(doc).toMatchObject({ status: "draft", totalMinor: 30000, paidMinor: 30000, paidAt: "2026-12-02" });
     });
 
     it("koncept bez platby lze uložit, ale vystavit až s datem přijetí", async () => {

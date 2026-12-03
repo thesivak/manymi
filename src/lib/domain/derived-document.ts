@@ -2,6 +2,7 @@
  * Pravidla pro doklady odvozené z jiného dokladu (daňový doklad k přijaté platbě, vyúčtování
  * zálohy, dobropis). Čisté funkce — sdílí je API akce, detail dokladu i testy.
  */
+import { isRealIsoDate } from "./czech";
 import { formatCzk } from "./money";
 
 export type DerivationAction = "duplicate" | "credit_note" | "convert_to_invoice" | "tax_document";
@@ -69,7 +70,7 @@ export function planTaxDocument(
     };
   }
   const dates = receivedPayments.map((p) => p.paidAt.slice(0, 10));
-  if (dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+  if (dates.some((d) => !isRealIsoDate(d))) {
     return { ok: false, status: 409, error: "Úhrada zálohy nemá platné datum přijetí." };
   }
   return { ok: true, paidMinor: received, paidAt: dates.sort().at(-1)! };
@@ -116,7 +117,7 @@ export function taxDocumentReceiptProblem(input: {
   const receivedMinor = input.receivedMinor ?? 0;
   const hasReceipt = receivedAt !== null || receivedMinor !== 0;
   if (input.status !== "issued" && !hasReceipt) return null;
-  if (!receivedAt || !/^\d{4}-\d{2}-\d{2}$/.test(receivedAt) || Number.isNaN(Date.parse(receivedAt))) {
+  if (!receivedAt || !isRealIsoDate(receivedAt)) {
     return "Daňový doklad k přijaté platbě musí mít datum přijetí platby.";
   }
   if (receivedAt > input.today) {

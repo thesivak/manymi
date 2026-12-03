@@ -334,6 +334,14 @@ export async function POST(
       if (input.action === "tax_document") {
         const locked = await lockInvoice(tx, ctx.activeCompany.id, src.id);
         if (!locked) throw new DerivationRejected("Doklad nenalezen.", 404);
+        // Položky a součty jsme sestavili z načtené verze zálohy. Pokud se mezitím změnila
+        // (úprava položek, DPH, úhrada…), nepřebíráme zastaralé údaje.
+        if (locked.updatedAt !== src.updatedAt) {
+          throw new DerivationRejected(
+            "Zálohová faktura se mezitím změnila. Načtěte ji prosím znovu a akci opakujte.",
+            409,
+          );
+        }
         const received = await tx
           .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
           .from(paymentAllocations)
