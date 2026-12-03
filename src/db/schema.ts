@@ -858,6 +858,11 @@ export const bankTransactions = pgTable(
     counterpartyAccount: text("counterparty_account").notNull().default(""),
     variableSymbol: text("variable_symbol").notNull().default(""),
     note: text("note").notNull().default(""),
+    manualOnly: boolean("manual_only").notNull().default(false),
+    possibleDuplicate: boolean("possible_duplicate").notNull().default(false),
+    importKey: text("import_key"),
+    sourceKey: text("source_key"),
+    source: text("source").notNull().default("manual"),
     matchStatus: text("match_status").notNull().default("unmatched"), // unmatched | matched | ignored
     matchedInvoiceId: text("matched_invoice_id").references(() => invoices.id, {
       onDelete: "set null",
@@ -870,8 +875,38 @@ export const bankTransactions = pgTable(
     }),
     createdAt: text("created_at").notNull(),
   },
-  (table) => [index("bank_transactions_company_idx").on(table.companyId)],
+  (table) => [
+    index("bank_transactions_company_idx").on(table.companyId),
+    uniqueIndex("bank_transactions_import_idx").on(table.companyId, table.importKey),
+    uniqueIndex("bank_transactions_source_idx").on(table.companyId, table.sourceKey),
+  ],
 );
+
+/** Ingestion identities survive transaction deletion, preventing replay after cleanup. */
+export const bankImportReceipts = pgTable("bank_import_receipts", {
+  id: text("id").primaryKey(),
+  companyId: text("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  identityKey: text("identity_key").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  coreKey: text("core_key").notNull(),
+  counterpartyAccount: text("counterparty_account").notNull(),
+  transactionId: text("transaction_id").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("bank_import_receipts_identity_idx").on(table.companyId, table.identityKey),
+  index("bank_import_receipts_core_idx").on(table.companyId, table.coreKey),
+]);
+
+/** Immutable snapshots survive unlinking/deleting a movement or payment. */
+export const bankAuditEvents = pgTable("bank_audit_events", {
+  id: text("id").primaryKey(),
+  companyId: text("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  transactionId: text("transaction_id").notNull(),
+  action: text("action").notNull(),
+  actor: text("actor").notNull(),
+  detailJson: text("detail_json").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [index("bank_audit_company_idx").on(table.companyId)]);
 
 export const cashRegisters = pgTable(
   "cash_registers",
