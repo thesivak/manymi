@@ -30,6 +30,7 @@ import {
   isUniqueViolation,
   NumberingError,
 } from "@/lib/domain/numbering";
+import { variableSymbolSchema } from "@/lib/domain/variable-symbol";
 
 const itemSchema = z.object({
   description: z.string().trim().min(1, "Vyplňte popis položky."),
@@ -74,7 +75,7 @@ const createInvoiceSchema = z.object({
   bankAccountNumber: z.string().trim().optional().default(""),
   bankIban: z.string().trim().optional().default(""),
   bankSwift: z.string().trim().optional().default(""),
-  variableSymbol: z.string().trim().optional().default(""),
+  variableSymbol: variableSymbolSchema.optional().default(""),
   constantSymbol: z.string().trim().optional().default(""),
   orderNumber: z.string().trim().optional().default(""),
   discountPercent: z.number().int().min(0).max(100).default(0),

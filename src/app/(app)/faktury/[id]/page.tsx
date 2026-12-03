@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   bankAccounts,
@@ -17,8 +17,8 @@ import { getAuthContext } from "@/lib/auth";
 import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
-import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
+import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 
 export const dynamic = "force-dynamic";
 
@@ -90,6 +90,23 @@ export default async function InvoiceDetailPage({
       .orderBy(desc(emailLogs.sentAt)),
   ]);
 
+  // Odkazy pouze v aktivní firmě; žádná změna historických dokladů.
+  const relatedDocuments = await db.select({
+    id: invoices.id,
+    number: invoices.number,
+    docType: invoices.docType,
+    status: invoices.status,
+    totalMinor: invoices.totalMinor,
+  }).from(invoices).where(and(
+    eq(invoices.companyId, ctx.activeCompany.id),
+    inv.docType === "proforma"
+      ? and(eq(invoices.relatedDocumentId, inv.id), inArray(invoices.docType, ["tax_document", "invoice"]))
+      : and(
+          eq(invoices.id, ["invoice", "tax_document"].includes(inv.docType) ? inv.relatedDocumentId ?? "" : ""),
+          eq(invoices.docType, "proforma"),
+        ),
+  )).orderBy(asc(invoices.createdAt), asc(invoices.number));
+
   const supplier = JSON.parse(inv.supplierSnapshotJson);
   const customer = JSON.parse(inv.customerSnapshotJson);
   const bank = JSON.parse(inv.bankSnapshotJson);
@@ -120,6 +137,7 @@ export default async function InvoiceDetailPage({
 
     return (
       <InvoiceEditorClient
+        relatedDocuments={relatedDocuments}
         mode="edit"
         invoiceId={inv.id}
         supplier={supplier}
@@ -183,6 +201,8 @@ export default async function InvoiceDetailPage({
 
   return (
     <InvoiceDetailClient
+      relatedDocuments={relatedDocuments}
+      vatPayer={ctx.activeCompany.vatPayer}
       invoice={{
         id: inv.id,
         docType: (inv.docType as SalesDocType) || "invoice",
