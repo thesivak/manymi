@@ -17,8 +17,9 @@ export function parseCsasEmail(email: BankEmail): ParsedBankRow & { creditedAcco
   }
   const text = email.text.replace(/\u00a0|\u202f/g, " ").replace(/\r/g, "");
   const field = (label: string) => text.match(new RegExp(`^(?:${label})\\s*:\\s*(.+)$`, "im"))?.[1]?.trim() ?? "";
-  const amountText = field("Částka|Připsaná částka|Příchozí platba") ||
-    text.match(/(?:připsán[ao]|přišla)\s+(?:částka|platba)\s+([\d ,.]+\s*(?:CZK|Kč|EUR|USD|GBP))/i)?.[1] || "";
+  const amountText = field("Částka v měně účtu") || field("Částka v měně transakce") ||
+    field("Částka|Připsaná částka|Příchozí platba") ||
+    text.match(/(?:(?:připsán[ao]|přišla)\s+(?:částka|platba)|dorazila\s+platba\s+ve\s+výši)\s+([\d ,.]+\s*(?:CZK|Kč|EUR|USD|GBP))/i)?.[1] || "";
   const amountMatch = amountText.match(/^([\d ]+(?:[,.]\d{2})?)\s*(CZK|Kč|[A-Z]{3})$/i);
   if (!amountMatch) throw new Error("V oznámení chybí jednoznačná částka a měna.");
   const amountMinor = parseCzechAmountToMinor(amountMatch[1]);
@@ -27,11 +28,11 @@ export function parseCsasEmail(email: BankEmail): ParsedBankRow & { creditedAcco
     text.match(/na (?:váš )?účet\s+((?:[A-Z]{2}\d{2}[\d ]{20,30})|(?:\d{1,6}-)?\d{1,10}\/\d{4})/i)?.[1] || "";
   const creditedAccount = normalizeBankAccount(rawAccount);
   if (!creditedAccount) throw new Error("V oznámení chybí platný účet příjemce.");
-  const rawDate = field("Datum připsání|Datum zaúčtování|Datum platby|Datum") ||
+  const rawDate = field("Datum připsání|Datum zaúčtování|Datum a čas platby|Datum platby|Datum") ||
     text.match(/\bdne\s+(\d{1,2}\.\s*\d{1,2}\.\s*\d{4})/i)?.[1] || "";
   const variableSymbol = field("Variabilní symbol|VS");
   if (variableSymbol && !/^\d{1,10}$/.test(variableSymbol)) throw new Error("Neplatný variabilní symbol.");
-  const counterpartyAccount = field("Z účtu|Z účtu plátce|Účet plátce|Protiúčet|Číslo protiúčtu");
+  const counterpartyAccount = field("Z účtu|Z účtu plátce|Účet plátce|Protiúčet|Číslo protiúčtu|Číslo účtu protistrany");
   if (counterpartyAccount && !normalizeBankAccount(counterpartyAccount)) throw new Error("Neplatný účet plátce.");
   return {
     bookedAt: parseBankDate(rawDate), direction: "credit", amountMinor,

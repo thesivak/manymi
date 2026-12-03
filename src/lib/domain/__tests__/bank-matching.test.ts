@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeBankAccount, suggestBankMatch, type MatchDocument } from "../bank-matching";
 import { parseCsasEmail } from "../csas-email";
+import { csasLiveEmail } from "./fixtures/csas-live-email";
 import { parseBankCsvStatement } from "../bank-and-inbox";
 
 const document: MatchDocument = {
@@ -81,7 +82,34 @@ describe("ranking and manual fallback", () => {
   });
 });
 
-describe("ČS notification parser (synthetic realistic templates)", () => {
+describe("ČS notification parser (synthetic and redacted live templates)", () => {
+  it("parses the verified live ČS notification format", () => {
+    expect(parseCsasEmail(csasLiveEmail)).toMatchObject({
+      creditedAccount: "CZ6608000000006755832339", amountMinor: 35_000_000,
+      currency: "CZK", bookedAt: "2026-12-01", variableSymbol: "920260001",
+      counterpartyAccount: "123456789/0800", note: "Úhrada zálohy",
+    });
+  });
+  it("prefers the account-currency amount over transaction and legacy amounts", () => {
+    const text = csasLiveEmail.text.replace("Částka v měně transakce: 350 000,00 Kč", "Částka: 100,00 USD\nČástka v měně transakce: 200,00 EUR");
+    expect(parseCsasEmail({ ...csasLiveEmail, text })).toMatchObject({ amountMinor: 35_000_000, currency: "CZK" });
+  });
+  it.each([
+    ["Částka v měně transakce: 200,00 EUR", 20_000, "EUR"],
+    ["Částka: 100,00 USD", 10_000, "USD"],
+    ["", 35_000_000, "CZK"],
+  ])("falls back to %s before the narrative amount", (amount, amountMinor, currency) => {
+    const text = csasLiveEmail.text.replace(/^Částka v měně .*$/gm, "") + `\n${amount}`;
+    expect(parseCsasEmail({ ...csasLiveEmail, text })).toMatchObject({ amountMinor, currency });
+  });
+  it.each([
+    { text: csasLiveEmail.text.replace("Částka v měně účtu: 350 000,00 Kč", "Částka v měně účtu: neplatná") },
+    { text: csasLiveEmail.text.replace("1. 12. 2026 06:59", "31. 11. 2026 06:59") },
+    { text: csasLiveEmail.text.replace("Číslo účtu protistrany: 123456789/0800", "Číslo účtu protistrany: neplatný") },
+    { text: csasLiveEmail.text.replace("Číslo účtu: 6755832339/0800", "").replace("na účet  6755832339/0800", "") },
+  ])("rejects malformed or incomplete live fields %j", (change) => {
+    expect(() => parseCsasEmail({ ...csasLiveEmail, ...change })).toThrow();
+  });
   it("extracts credited account, amount, VS, date, sender account and message", () => {
     expect(parseCsasEmail(csasSample)).toMatchObject({
       creditedAccount: "CZ6608000000006755832339", amountMinor: 35_000_000,
