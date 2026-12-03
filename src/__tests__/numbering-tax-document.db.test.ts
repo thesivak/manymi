@@ -62,12 +62,16 @@ function req(body: unknown) {
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
-/** Počká, až jiná transakce v této databázi čeká na zámek řádku (místo pevného zpoždění). */
-async function waitForLockWaiter(timeoutMs = 10_000) {
+/**
+ * Počká, až na transakci s daným backend PID čeká jiná transakce (pg_blocking_pids) —
+ * cílí přesně na blokující transakci testu, ne na libovolné čekání ve sdílené DB.
+ */
+async function waitUntilBlockedBy(blockerPid: number, timeoutMs = 10_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const rows = await db.execute<{ n: number }>(
-      sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+      sql`select count(*)::int as n from pg_stat_activity
+          where datname = current_database() and ${blockerPid}::int = any(pg_blocking_pids(pid))`,
     );
     if (Number(rows[0]?.n ?? 0) > 0) return;
     await new Promise((r) => setTimeout(r, 10));
@@ -75,18 +79,39 @@ async function waitForLockWaiter(timeoutMs = 10_000) {
   throw new Error("Vystavení nikdy nečekalo na zámek zálohy.");
 }
 
-/** Spustí transakci, která zamkne a změní zálohu a drží zámek až do release(). */
-function holdLockedChange(change: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>) {
+/**
+ * Spustí transakci, která zamkne a změní zálohu a drží zámek, dokud neskončí `whileHeld`.
+ * Zámek se uvolní ve `finally`, takže selhání ani timeout ho nenechají viset.
+ */
+async function whileHoldingLockedChange(
+  change: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>,
+  whileHeld: (blockerPid: number) => Promise<void>,
+) {
   let release!: () => void;
   const hold = new Promise<void>((r) => (release = r));
-  let changed!: () => void;
-  const changedSignal = new Promise<void>((r) => (changed = r));
-  const done = db.transaction(async (tx) => {
-    await change(tx);
-    changed();
-    await hold;
+  let changed!: (pid: number) => void;
+  let failed!: (err: unknown) => void;
+  const changedSignal = new Promise<number>((res, rej) => {
+    changed = res;
+    failed = rej;
   });
-  return { changed: changedSignal, release: () => release(), done };
+  const done = db
+    .transaction(async (tx) => {
+      const [{ pid }] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid()::int as pid`);
+      await change(tx);
+      changed(Number(pid));
+      await hold;
+    })
+    .catch((err) => {
+      failed(err);
+      throw err;
+    });
+  try {
+    await whileHeld(await changedSignal);
+  } finally {
+    release();
+    await done;
+  }
 }
 
 async function insertDoc(values: Partial<typeof invoices.$inferInsert> & { number: string }) {
@@ -282,10 +307,33 @@ suite("MAN-9 regrese nad databází", () => {
         isDefault: true,
         createdAt: NOW,
       });
-      const id = await insertDoc({ number: "Z920260002", status: "draft", docType: "proforma", sequenceId: seqId, totalMinor: 10000 });
+      const id = await insertDoc({ number: "Z920260002", status: "draft", docType: "proforma", sequenceId: seqId, totalMinor: 10000, issuedAt: null });
       const res = await patchInvoice(req({ action: "issue" }), params(id));
       expect(res.status).toBe(409);
       expect((await res.json()).error).toMatch(/poškozený formát/);
+
+      // Ani obejití přes storno: obnovení ani „issue“ na stornovaném konceptu neprojde.
+      expect((await patchInvoice(req({ action: "cancel" }), params(id))).status).toBe(200);
+      const restore = await patchInvoice(req({ action: "restore" }), params(id));
+      expect(restore.status).toBe(409);
+      expect((await restore.json()).error).toMatch(/poškozený formát/);
+      const issueCancelled = await patchInvoice(req({ action: "issue" }), params(id));
+      expect(issueCancelled.status).toBe(409);
+      expect((await issueCancelled.json()).error).toMatch(/poškozený formát/);
+      const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(doc).toMatchObject({ status: "cancelled", issuedAt: null });
+    });
+
+    it("dříve vystavený a stornovaný doklad z později poškozené řady jde obnovit", async () => {
+      const seqId = uid("seq");
+      await db.insert(numberSequences).values({
+        id: seqId, companyId: company.id, docType: "quote", name: "Řada N", prefix: "N{", separator: "}{",
+        year: 2026, nextNumber: 2, padding: 4, createdAt: NOW,
+      });
+      const id = await insertDoc({
+        number: "N20260001", status: "cancelled", docType: "quote", sequenceId: seqId, totalMinor: 10000, issuedAt: NOW,
+      });
+      expect((await patchInvoice(req({ action: "restore" }), params(id))).status).toBe(200);
     });
 
     it("číslo se složenými závorkami nelze nastavit ani úpravou", async () => {
@@ -358,15 +406,16 @@ suite("MAN-9 regrese nad databází", () => {
       const pf = await insertDoc({ number: "Z920269104", docType: "proforma", totalMinor: 100000 });
       const paymentId = await pay(pf, 100000, "2026-12-02");
 
-      const reversal = holdLockedChange(async (tx) => {
-        await reverseInvoicePayment(tx, company.id, paymentId);
-      });
-      await reversal.changed;
-
-      const action = invoiceAction(req({ action: "tax_document" }), params(pf));
-      await waitForLockWaiter(); // vystavení skutečně čeká na zámek zálohy
-      reversal.release();
-      await reversal.done;
+      let action!: Promise<Response>;
+      await whileHoldingLockedChange(
+        async (tx) => {
+          await reverseInvoicePayment(tx, company.id, paymentId);
+        },
+        async (blockerPid) => {
+          action = invoiceAction(req({ action: "tax_document" }), params(pf));
+          await waitUntilBlockedBy(blockerPid); // vystavení skutečně čeká na zámek zálohy
+        },
+      );
 
       const res = await action;
       expect(res.status).toBe(409);
@@ -382,7 +431,8 @@ suite("MAN-9 regrese nad databází", () => {
       await pay(pf, 100000, "2026-12-02");
 
       // Souběžná úprava rozdělí položku na dvě se stejným součtem (jako PATCH: položky + updatedAt).
-      const edit = holdLockedChange(async (tx) => {
+      let action!: Promise<Response>;
+      await whileHoldingLockedChange(async (tx) => {
         await tx.select().from(invoices).where(eq(invoices.id, pf)).for("update");
         await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, pf));
         for (const [i, part] of [60000, 40000].entries()) {
@@ -393,13 +443,10 @@ suite("MAN-9 regrese nad databází", () => {
           });
         }
         await tx.update(invoices).set({ updatedAt: new Date().toISOString() }).where(eq(invoices.id, pf));
+      }, async (blockerPid) => {
+        action = invoiceAction(req({ action: "tax_document" }), params(pf));
+        await waitUntilBlockedBy(blockerPid);
       });
-      await edit.changed;
-
-      const action = invoiceAction(req({ action: "tax_document" }), params(pf));
-      await waitForLockWaiter();
-      edit.release();
-      await edit.done;
 
       const res = await action;
       expect(res.status).toBe(409);

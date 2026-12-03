@@ -22,6 +22,23 @@ import {
 import { lockInvoice } from "@/lib/domain/settlement";
 
 class InvoiceConflict extends Error {}
+
+/**
+ * Doklad, který ještě nikdy nebyl vystaven, nesmí přejít do „vystaveno“ z poškozené řady
+ * (prefix/oddělovač se složenými závorkami) — ať už vystavením, nebo obnovením po stornu.
+ */
+async function neverIssuedSeriesProblem(
+  q: Pick<typeof db, "select">,
+  companyId: string,
+  inv: { issuedAt: string | null; sequenceId: string | null },
+): Promise<string | null> {
+  if (inv.issuedAt || !inv.sequenceId) return null;
+  const [seq] = await q
+    .select()
+    .from(numberSequences)
+    .where(and(eq(numberSequences.id, inv.sequenceId), eq(numberSequences.companyId, companyId)));
+  return seq ? malformedSequenceProblem(seq) : null;
+}
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 
 const itemSchema = z.object({
@@ -172,6 +189,7 @@ export async function PATCH(
       if (action === "restore") {
         const problem =
           documentNumberProblem(inv.number) ??
+          (await neverIssuedSeriesProblem(tx, ctx.activeCompany.id, inv)) ??
           (inv.docType === "tax_document"
             ? taxDocumentReceiptProblem({
                 status: "issued",
@@ -203,24 +221,15 @@ export async function PATCH(
       : currentBank;
 
   const nextNumber = input.number?.trim() || existing.number;
-  // Vystavení konceptu (a každá změna čísla) ověří konečné číslo i jeho řadu — koncept
-  // založený z poškozené řady nesmí vyjít jako „B{2026}{0003“.
-  const issuingDraft = input.action === "issue" && existing.status === "draft";
-  if (issuingDraft || nextNumber !== existing.number) {
+  // Každý přechod do „vystaveno“ (koncept i stornovaný doklad) a každá změna čísla ověří
+  // konečné číslo; dosud nevystavený doklad i svou řadu — nesmí vyjít jako „B{2026}{0003“.
+  const issuing = input.action === "issue" && existing.status !== "issued";
+  if (issuing || nextNumber !== existing.number) {
     const numberProblem = documentNumberProblem(nextNumber);
     if (numberProblem) return NextResponse.json({ error: numberProblem }, { status: 400 });
   }
-  if (issuingDraft && existing.sequenceId) {
-    const [seq] = await db
-      .select()
-      .from(numberSequences)
-      .where(
-        and(
-          eq(numberSequences.id, existing.sequenceId),
-          eq(numberSequences.companyId, ctx.activeCompany.id),
-        ),
-      );
-    const seqProblem = seq ? malformedSequenceProblem(seq) : null;
+  if (issuing) {
+    const seqProblem = await neverIssuedSeriesProblem(db, ctx.activeCompany.id, existing);
     if (seqProblem) return NextResponse.json({ error: seqProblem }, { status: 409 });
   }
   const nextVatMode = (input.vatMode ?? existing.vatMode) as VatMode;
