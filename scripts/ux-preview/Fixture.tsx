@@ -42,11 +42,13 @@ export default function Fixture() {
         supplierIco: row.customerIco, variableSymbol: "2026001", subtotalMinor: 2000000, vatTotalMinor: 420000,
       }))} />}
       {view === "finance" && <FinanceClient unpaidInvoices={rows.map((row) => ({ ...row, remainingMinor: row.totalMinor, variableSymbol: "2026001" }))}
+        accounts={[]} inboundUrl={`https://app.manymi.cz/api/bank/inbound/${company.id}`} suggestions={{}} audit={[]}
         registers={[]} vouchers={[]} payments={[]} transactions={[{
           id: "fixture-tx", companyId: company.id, bankAccountId: null, direction: "credit", amountMinor: 6851200,
           currency: "CZK", bookedAt: "2026-11-24", counterpartyName: rows[0].customerName, counterpartyAccount: "123456789/0100",
           variableSymbol: "2026001", note: rows[0].description, matchStatus: "unmatched", matchedInvoiceId: null,
           matchedPurchaseId: null, paymentId: null, createdAt: "2026-11-24",
+          source: "manual", manualOnly: false, possibleDuplicate: false, importKey: null, sourceKey: null,
         }]} />}
       {view === "contacts" && <ContactsClient initialContacts={rows.map((row) => ({
         id: row.id, name: row.customerName, ico: row.customerIco, dic: "CZ87654321", vatPayer: true,
