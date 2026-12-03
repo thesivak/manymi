@@ -27,12 +27,24 @@ const TabsList = React.forwardRef<
 ));
 TabsList.displayName = TabsPrimitive.List.displayName;
 
+// `focusVisible` is not yet in TypeScript's DOM lib; browsers without it ignore the option.
+const pointerFocus: FocusOptions & { focusVisible?: boolean } = { focusVisible: false };
+
 const TabsTrigger = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
->(({ className, ...props }, ref) => (
+>(({ className, onMouseDown, ...props }, ref) => (
   <TabsPrimitive.Trigger
     ref={ref}
+    onMouseDown={(event) => {
+      onMouseDown?.(event);
+      // Radix focuses the trigger from script on mousedown, which Chrome treats as
+      // keyboard focus and paints the :focus-visible ring after a plain click.
+      // Focusing first without the ring turns Radix's own focus() into a no-op.
+      if (!event.defaultPrevented && !props.disabled && event.button === 0 && !event.ctrlKey) {
+        event.currentTarget.focus(pointerFocus);
+      }
+    }}
     className={cn(
       "module-tabs__trigger inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 data-[state=active]:border-foreground data-[state=active]:font-semibold data-[state=active]:text-foreground disabled:pointer-events-none disabled:opacity-50 cursor-pointer -mb-px",
       className,
