@@ -1,3 +1,4 @@
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
@@ -284,6 +285,21 @@ export async function executeImportBundle(params: {
         "sequence",
         `${seq.docType}:${seq.prefix}:${seq.year}`,
       );
+      // Opakovaný import: řada s tímto deterministickým id už existuje, i když ji uživatel mezitím
+      // upravil (jiný prefix → složený klíč by nekolidoval a INSERT by spadl na primárním klíči).
+      // Úpravy uživatele i odkazy dokladů na řadu zachováme, jen posuneme čítač za import.
+      const [byId] = await db
+        .select({ id: numberSequences.id })
+        .from(numberSequences)
+        .where(and(eq(numberSequences.id, id), eq(numberSequences.companyId, companyId)));
+      if (byId) {
+        await db
+          .update(numberSequences)
+          .set({ nextNumber: sql`GREATEST(${numberSequences.nextNumber}, ${seq.nextNumber}::integer)` })
+          .where(and(eq(numberSequences.id, id), eq(numberSequences.companyId, companyId)));
+        seqIdMap.set(seq.externalId, id);
+        continue;
+      }
       // Řada se stejným prefixem už ve firmě může být (typicky výchozí „Vydané faktury“ založená
       // při registraci). Dřív se import tiše přeskočil a nové doklady dál brala stará řada s jiným
       // formátem (2026-0001 místo 20260002). Nepoužitá řada proto převezme formát z importu
@@ -597,7 +613,7 @@ export async function executeImportBundle(params: {
       const bankSnap = inv.bank?.accountNumber || inv.bank?.iban ? inv.bank : bankFallback;
       const vs = inv.variableSymbol || extractVariableSymbol(docNumber);
       const spayd =
-        bankSnap.iban && inv.totalMinor > 0
+        bankSnap.iban && inv.totalMinor > 0 && documentHasPaymentQr(inv.docType)
           ? buildSpayd({
               iban: bankSnap.iban,
               amountMinor: inv.totalMinor,
@@ -647,7 +663,7 @@ export async function executeImportBundle(params: {
           priceType: inv.priceType,
           vatMode: inv.vatMode,
           roundToWhole: inv.roundToWhole,
-          showQr: Boolean(bankSnap.iban),
+          showQr: Boolean(bankSnap.iban) && documentHasPaymentQr(inv.docType),
           noteBefore: inv.noteBefore,
           noteAfter: inv.noteAfter,
           tagsJson: JSON.stringify(inv.tags),

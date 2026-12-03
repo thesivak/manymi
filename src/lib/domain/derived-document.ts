@@ -32,17 +32,54 @@ export function derivedNoteBefore(input: {
   return source.noteBefore;
 }
 
+export type TaxDocumentPlan =
+  | { ok: true; paidMinor: number; paidAt: string }
+  | { ok: false; error: string; status: number };
+
 /**
- * Datum úhrady daňového dokladu k přijaté platbě = datum přijetí platby zálohy,
- * ne datum vystavení daňového dokladu.
+ * Daňový doklad k přijaté platbě musí odpovídat skutečně přijaté platbě: částka = součet
+ * zapsaných úhrad zálohy, datum úhrady = datum poslední z nich (nikdy datum vystavení).
+ * Položky se přebírají ze zálohy, takže doklad umíme vystavit věrně jen k plně uhrazené
+ * záloze — částečnou úhradu (nebo zálohu bez zapsané úhrady) odmítneme.
  */
-export function taxDocumentPaidAt(source: { paidAt: string | null }, today: string): string {
-  const paid = source.paidAt?.slice(0, 10);
-  return paid && /^\d{4}-\d{2}-\d{2}$/.test(paid) ? paid : today;
+export function planTaxDocument(
+  source: { docType: string; status: string; totalMinor: number; currency: string },
+  receivedPayments: ReadonlyArray<{ amountMinor: number; paidAt: string }>,
+): TaxDocumentPlan {
+  if (source.docType !== "proforma") {
+    return { ok: false, status: 400, error: "Daňový doklad k přijaté platbě lze vystavit jen k zálohové faktuře." };
+  }
+  if (source.status !== "issued") {
+    return { ok: false, status: 409, error: "Zálohová faktura není vystavená." };
+  }
+  const received = receivedPayments.reduce((sum, p) => sum + p.amountMinor, 0);
+  if (receivedPayments.length === 0 || received <= 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: "K zálohové faktuře není zapsaná žádná přijatá platba. Nejdřív zapište úhradu.",
+    };
+  }
+  if (received !== source.totalMinor) {
+    const fmt = (v: number) => formatCzk(v, { currency: source.currency });
+    return {
+      ok: false,
+      status: 409,
+      error: `Záloha je uhrazena jen z části (${fmt(received)} z ${fmt(source.totalMinor)}). Daňový doklad k přijaté platbě lze vystavit až k plně uhrazené záloze.`,
+    };
+  }
+  const dates = receivedPayments.map((p) => p.paidAt.slice(0, 10));
+  if (dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+    return { ok: false, status: 409, error: "Úhrada zálohy nemá platné datum přijetí." };
+  }
+  return { ok: true, paidMinor: received, paidAt: dates.sort().at(-1)! };
 }
 
-/** Daňový doklad k přijaté platbě je už uhrazen — QR platba by vyzývala k druhé úhradě. */
-export function derivedDocumentHasPaymentQr(docType: string): boolean {
+/**
+ * Smí doklad nést QR platbu? Dobropis a nabídka ne; daňový doklad k přijaté platbě je už
+ * uhrazen — QR by vyzývala k druhé úhradě. Platí pro uložení (SPAYD) i pro vykreslení PDF.
+ */
+export function documentHasPaymentQr(docType: string): boolean {
   return docType !== "credit_note" && docType !== "quote" && docType !== "tax_document";
 }
 

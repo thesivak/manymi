@@ -139,6 +139,40 @@ export function hasLeakedTemplateSyntax(
   return /[{}]/.test(seq.prefix) || /[{}]/.test(seq.separator);
 }
 
+/**
+ * Validace prefixu a oddělovače zadaných v Nastavení. Oddělovač smí být prázdný (RRRRNNNN)
+ * nebo krátký text bez číslic („-“, „/“, „-FV-“); složené závorky nikde.
+ */
+export function sequenceFormatProblem(input: { prefix: string; separator: string }): string | null {
+  if (/[{}]/.test(input.prefix)) return "Prefix řady nesmí obsahovat složené závorky { }.";
+  if (input.prefix.length > 20) return "Prefix řady může mít nejvýše 20 znaků.";
+  if (/[{}]/.test(input.separator)) return "Oddělovač řady nesmí obsahovat složené závorky { }.";
+  if (/\d/.test(input.separator)) return "Oddělovač řady nesmí obsahovat číslice.";
+  if (input.separator.length > 5) return "Oddělovač řady může mít nejvýše 5 znaků.";
+  return null;
+}
+
+/** Poškozenou řadu nelze použít k vystavení dokladu; vrací chybovou hlášku, nebo null. */
+export function malformedSequenceProblem(
+  seq: Pick<SequenceLike, "name" | "prefix" | "separator">,
+): string | null {
+  return hasLeakedTemplateSyntax(seq)
+    ? `Číselná řada „${seq.name}“ má poškozený formát (prefix „${seq.prefix}“, oddělovač „${seq.separator}“). Opravte ji v Nastavení → Číselné řady.`
+    : null;
+}
+
+/**
+ * Ověří konečné číslo dokladu (ruční i z řady). Složené závorky jsou vždy pozůstatek
+ * nerozvinuté masky (např. „B{2026}{0003“) — takové číslo se nesmí vydat.
+ */
+export function documentNumberProblem(number: string): string | null {
+  if (!number.trim()) return "Číslo dokladu nesmí být prázdné.";
+  if (/[{}]/.test(number)) {
+    return `Číslo dokladu „${number}“ obsahuje nerozvinutou masku číselné řady ({ }). Zadejte platné číslo nebo opravte řadu v Nastavení → Číselné řady.`;
+  }
+  return null;
+}
+
 /** Hodnoty nové řady pro rok, s převzetím formátu ze vzorové řady stejného typu. */
 export function buildNewSequenceValues(
   template: Pick<SequenceLike, "name" | "prefix" | "separator" | "padding"> | null,
@@ -289,16 +323,14 @@ export async function allocateDocumentNumber(
   const year = issueYearFromDate(input.issueDate);
   const scope: SequenceScope = { companyId: input.companyId, docType: input.docType, year };
   const seq = await resolveSequence(tx, scope, input.sequenceId);
-  if (hasLeakedTemplateSyntax(seq)) {
-    throw new NumberingError(
-      `Číselná řada „${seq.name}“ má poškozený formát (prefix „${seq.prefix}“, oddělovač „${seq.separator}“). Opravte ji v Nastavení → Číselné řady.`,
-      409,
-    );
-  }
+  const seqProblem = malformedSequenceProblem(seq);
+  if (seqProblem) throw new NumberingError(seqProblem, 409);
 
   const requested = input.requestedNumber?.trim() ?? "";
   const requestedN = requested ? parseSeriesNumber(seq, requested) : null;
   if (requested && requestedN === null) {
+    const numberProblem = documentNumberProblem(requested);
+    if (numberProblem) throw new NumberingError(numberProblem, 400);
     return { sequenceId: seq.id, number: requested, fromSequence: false };
   }
 

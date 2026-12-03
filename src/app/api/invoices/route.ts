@@ -1,3 +1,4 @@
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -325,8 +326,7 @@ export async function POST(req: Request) {
         input.showQr &&
         bankSnapshot.iban &&
         totals.totalMinor > 0 &&
-        docType !== "quote" &&
-        docType !== "credit_note"
+        documentHasPaymentQr(docType)
           ? buildSpayd({
               iban: bankSnapshot.iban,
               amountMinor: totals.totalMinor,

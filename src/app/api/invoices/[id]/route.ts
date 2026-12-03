@@ -1,3 +1,4 @@
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
@@ -6,13 +7,18 @@ import { db } from "@/db";
 import {
   invoiceItems,
   invoices,
+  numberSequences,
   paymentAllocations,
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
-import { isUniqueViolation } from "@/lib/domain/numbering";
+import {
+  documentNumberProblem,
+  isUniqueViolation,
+  malformedSequenceProblem,
+} from "@/lib/domain/numbering";
 import { lockInvoice } from "@/lib/domain/settlement";
 
 class InvoiceConflict extends Error {}
@@ -179,6 +185,26 @@ export async function PATCH(
       : currentBank;
 
   const nextNumber = input.number?.trim() || existing.number;
+  // Vystavení konceptu (a každá změna čísla) ověří konečné číslo i jeho řadu — koncept
+  // založený z poškozené řady nesmí vyjít jako „B{2026}{0003“.
+  const issuingDraft = input.action === "issue" && existing.status === "draft";
+  if (issuingDraft || nextNumber !== existing.number) {
+    const numberProblem = documentNumberProblem(nextNumber);
+    if (numberProblem) return NextResponse.json({ error: numberProblem }, { status: 400 });
+  }
+  if (issuingDraft && existing.sequenceId) {
+    const [seq] = await db
+      .select()
+      .from(numberSequences)
+      .where(
+        and(
+          eq(numberSequences.id, existing.sequenceId),
+          eq(numberSequences.companyId, ctx.activeCompany.id),
+        ),
+      );
+    const seqProblem = seq ? malformedSequenceProblem(seq) : null;
+    if (seqProblem) return NextResponse.json({ error: seqProblem }, { status: 409 });
+  }
   const nextVatMode = (input.vatMode ?? existing.vatMode) as VatMode;
   const nextPaymentMethod = input.paymentMethod ?? existing.paymentMethod;
   const nextRound =
@@ -226,7 +252,7 @@ export async function PATCH(
   });
 
   const spaydString =
-    nextShowQr && nextBank.iban && totals.totalMinor > 0
+    nextShowQr && nextBank.iban && totals.totalMinor > 0 && documentHasPaymentQr(existing.docType)
       ? buildSpayd({
           iban: nextBank.iban,
           amountMinor: totals.totalMinor,

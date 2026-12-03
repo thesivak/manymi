@@ -38,4 +38,5 @@ jobs:
       - run: pnpm test
         env:
           DATABASE_URL: postgresql://postgres@127.0.0.1:5432/manymi_bank_test
+          TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/manymi_bank_test
           BANK_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/manymi_bank_test

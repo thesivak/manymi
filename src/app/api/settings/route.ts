@@ -5,7 +5,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { bankAccounts, companies, numberSequences } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { czechAccountToIban } from "@/lib/domain/czech";
+import { czechAccountToIban, DEFAULT_SEQUENCE_SEPARATOR } from "@/lib/domain/czech";
+import { sequenceFormatProblem } from "@/lib/domain/numbering";
 import { requireOwner } from "@/lib/permissions";
 
 const companyPatchSchema = z.object({
@@ -60,11 +61,9 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
     kind: z.literal("upsert_sequence"),
     id: z.string().optional(),
     name: z.string().trim().min(1),
-    prefix: z
-      .string()
-      .trim()
-      .refine((v) => !/[{}]/.test(v), "Prefix řady nesmí obsahovat složené závorky { }.")
-      .default(""),
+    prefix: z.string().trim().default(""),
+    // Chybí-li, update oddělovač nemění a nová řada dostane výchozí formát bez pomlčky.
+    separator: z.string().trim().optional(),
     year: z.number().int().min(2000).max(2100),
     nextNumber: z.number().int().min(1),
     padding: z.number().int().min(2).max(6).default(4),
@@ -229,12 +228,18 @@ export async function POST(req: Request) {
   }
 
   if (data.kind === "upsert_sequence") {
+    const formatProblem = sequenceFormatProblem({
+      prefix: data.prefix,
+      separator: data.separator ?? DEFAULT_SEQUENCE_SEPARATOR,
+    });
+    if (formatProblem) return NextResponse.json({ error: formatProblem }, { status: 400 });
     if (data.id) {
       await db
         .update(numberSequences)
         .set({
           name: data.name,
           prefix: data.prefix,
+          ...(data.separator !== undefined ? { separator: data.separator } : {}),
           year: data.year,
           nextNumber: data.nextNumber,
           padding: data.padding,
@@ -249,6 +254,7 @@ export async function POST(req: Request) {
       docType: "invoice",
       name: data.name,
       prefix: data.prefix,
+      separator: data.separator ?? DEFAULT_SEQUENCE_SEPARATOR,
       year: data.year,
       nextNumber: data.nextNumber,
       padding: data.padding,

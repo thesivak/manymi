@@ -10,13 +10,11 @@ import {
   invoiceItems,
   invoices,
   numberSequences,
-  paymentAllocations,
-  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
-import { paymentHistorySourceId } from "@/lib/domain/derived-document";
+import { loadPaymentHistory } from "@/lib/payment-history";
 import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
@@ -39,30 +37,13 @@ export default async function InvoiceDetailPage({
 
   if (!inv) notFound();
 
-  // Daňový doklad k platbě / vyúčtování zálohy: úhrada je zapsaná u zdrojové zálohy.
-  const historySourceId = paymentHistorySourceId(inv);
-  const [items, allocs, attachments, emails, historySource] = await Promise.all([
+  const [items, paymentHistory, attachments, emails] = await Promise.all([
     db
       .select()
       .from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, inv.id))
       .orderBy(asc(invoiceItems.position)),
-    db
-      .select({
-        paymentId: payments.id,
-        amountMinor: paymentAllocations.amountMinor,
-        paidAt: payments.paidAt,
-        method: payments.method,
-        note: payments.note,
-      })
-      .from(paymentAllocations)
-      .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-      .where(
-        and(
-          eq(paymentAllocations.invoiceId, historySourceId ?? inv.id),
-          eq(payments.companyId, ctx.activeCompany.id),
-        ),
-      ),
+    loadPaymentHistory(ctx.activeCompany.id, inv),
     db
       .select({
         id: documentAttachments.id,
@@ -96,13 +77,6 @@ export default async function InvoiceDetailPage({
         ),
       )
       .orderBy(desc(emailLogs.sentAt)),
-    historySourceId
-      ? db
-          .select({ id: invoices.id, number: invoices.number })
-          .from(invoices)
-          .where(and(eq(invoices.id, historySourceId), eq(invoices.companyId, ctx.activeCompany.id)))
-          .then((rows) => rows[0] ?? null)
-      : Promise.resolve(null),
   ]);
 
   const supplier = JSON.parse(inv.supplierSnapshotJson);
@@ -227,8 +201,7 @@ export default async function InvoiceDetailPage({
         customer,
         bank,
         items,
-        payments: allocs,
-        paymentsFrom: historySource,
+        paymentHistory,
         attachments,
         emails,
         derived: deriveInvoiceStatus(inv),

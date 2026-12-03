@@ -8,6 +8,8 @@ import {
   invoiceItems,
   invoices,
   invoiceTemplates,
+  paymentAllocations,
+  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
@@ -32,9 +34,10 @@ import {
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 import {
-  derivedDocumentHasPaymentQr,
+  documentHasPaymentQr,
   derivedNoteBefore,
-  taxDocumentPaidAt,
+  planTaxDocument,
+  type TaxDocumentPlan,
 } from "@/lib/domain/derived-document";
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -276,6 +279,21 @@ export async function POST(
           ? "tax_document"
           : "invoice";
 
+  // Daňový doklad k platbě odpovídá skutečně přijaté platbě zálohy (částka i datum).
+  let taxPlan: Extract<TaxDocumentPlan, { ok: true }> | null = null;
+  if (input.action === "tax_document") {
+    const received = await db
+      .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+      .from(paymentAllocations)
+      .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+      .where(
+        and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)),
+      );
+    const plan = planTaxDocument(src, received);
+    if (!plan.ok) return NextResponse.json({ error: plan.error }, { status: plan.status });
+    taxPlan = plan;
+  }
+
   const newId = crypto.randomUUID();
   const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
   const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
@@ -304,6 +322,13 @@ export async function POST(
     proformaDeductionMinor,
   });
 
+  if (taxPlan && totals.totalMinor !== taxPlan.paidMinor) {
+    return NextResponse.json(
+      { error: "Částka daňového dokladu by neodpovídala přijaté platbě. Vystavte jej ručně." },
+      { status: 409 },
+    );
+  }
+
   const newStatus = input.action === "duplicate" ? "draft" : "issued";
 
   let newNumber: string;
@@ -319,7 +344,7 @@ export async function POST(
       const vs = extractVariableSymbol(number);
 
       const spayd =
-        bank.iban && totals.totalMinor > 0 && derivedDocumentHasPaymentQr(targetDocType)
+        bank.iban && totals.totalMinor > 0 && documentHasPaymentQr(targetDocType)
           ? buildSpayd({
               iban: bank.iban,
               amountMinor: totals.totalMinor,
@@ -360,7 +385,7 @@ export async function POST(
         priceType: src.priceType,
         vatMode: src.vatMode,
         roundToWhole: src.roundToWhole,
-        showQr: derivedDocumentHasPaymentQr(targetDocType),
+        showQr: documentHasPaymentQr(targetDocType),
         noteBefore: derivedNoteBefore({
           action: input.action,
           source: src,
@@ -378,10 +403,10 @@ export async function POST(
         vatTotalMinor: totals.vatTotalMinor,
         roundingMinor: totals.roundingMinor,
         totalMinor: totals.totalMinor,
-        paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
+        paidMinor: taxPlan ? taxPlan.paidMinor : 0,
         spaydString: spayd,
         issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? taxDocumentPaidAt(src, today) : null,
+        paidAt: taxPlan ? taxPlan.paidAt : null,
         createdAt: now,
         updatedAt: now,
       });

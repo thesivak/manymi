@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  derivedDocumentHasPaymentQr,
+  documentHasPaymentQr,
   derivedNoteBefore,
   paymentHistorySourceId,
+  planTaxDocument,
   taxDocumentNoteBefore,
-  taxDocumentPaidAt,
 } from "../derived-document";
 import { pdfTotalLabel } from "@/lib/pdf/invoice-pdf";
 
@@ -53,19 +53,46 @@ describe("text dokladu: daňový doklad k přijaté platbě vs. zálohová faktu
   });
 
   it("daňový doklad k platbě nemá QR platbu (je už uhrazen)", () => {
-    expect(derivedDocumentHasPaymentQr("tax_document")).toBe(false);
-    expect(derivedDocumentHasPaymentQr("credit_note")).toBe(false);
-    expect(derivedDocumentHasPaymentQr("quote")).toBe(false);
-    expect(derivedDocumentHasPaymentQr("invoice")).toBe(true);
-    expect(derivedDocumentHasPaymentQr("proforma")).toBe(true);
+    expect(documentHasPaymentQr("tax_document")).toBe(false);
+    expect(documentHasPaymentQr("credit_note")).toBe(false);
+    expect(documentHasPaymentQr("quote")).toBe(false);
+    expect(documentHasPaymentQr("invoice")).toBe(true);
+    expect(documentHasPaymentQr("proforma")).toBe(true);
   });
 });
 
 describe("úhrada daňového dokladu k platbě", () => {
-  it("datum úhrady je datum přijetí platby zálohy, ne datum vystavení", () => {
-    expect(taxDocumentPaidAt({ paidAt: "2026-12-02" }, "2026-12-03")).toBe("2026-12-02");
-    expect(taxDocumentPaidAt({ paidAt: "2026-11-20T00:00:00.000Z" }, "2026-12-03")).toBe("2026-11-20");
-    expect(taxDocumentPaidAt({ paidAt: null }, "2026-12-03")).toBe("2026-12-03");
+  const pf = { docType: "proforma", status: "issued", totalMinor: 100_000, currency: "CZK" };
+
+  it("částka a datum úhrady pocházejí z přijatých plateb, ne z data vystavení", () => {
+    expect(planTaxDocument(pf, [{ amountMinor: 100_000, paidAt: "2026-12-02" }])).toEqual({
+      ok: true,
+      paidMinor: 100_000,
+      paidAt: "2026-12-02",
+    });
+    // Více splátek → datum poslední z nich.
+    expect(
+      planTaxDocument(pf, [
+        { amountMinor: 60_000, paidAt: "2026-12-05T00:00:00.000Z" },
+        { amountMinor: 40_000, paidAt: "2026-11-20" },
+      ]),
+    ).toEqual({ ok: true, paidMinor: 100_000, paidAt: "2026-12-05" });
+  });
+
+  it("částečnou úhradu odmítne — 1 000 Kč záloha s platbou 300 Kč", () => {
+    const plan = planTaxDocument(pf, [{ amountMinor: 30_000, paidAt: "2026-12-02" }]);
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) {
+      expect(plan.status).toBe(409);
+      expect(plan.error).toMatch(/jen z části \(300\sKč z 1\s000\sKč\)/);
+    }
+  });
+
+  it("bez zapsané platby, k nevystavené záloze nebo k jinému dokladu odmítne", () => {
+    expect(planTaxDocument(pf, []).ok).toBe(false);
+    expect(planTaxDocument({ ...pf, status: "draft" }, [{ amountMinor: 100_000, paidAt: "2026-12-02" }]).ok).toBe(false);
+    expect(planTaxDocument({ ...pf, docType: "invoice" }, [{ amountMinor: 100_000, paidAt: "2026-12-02" }]).ok).toBe(false);
+    expect(planTaxDocument(pf, [{ amountMinor: 100_000, paidAt: "" }]).ok).toBe(false);
   });
 
   it("historie plateb daňového dokladu a vyúčtování ukazuje úhrady zdrojové zálohy", () => {
@@ -91,5 +118,40 @@ describe("úhrada daňového dokladu k platbě", () => {
     expect(
       paymentHistorySourceId({ docType: "tax_document", relatedDocumentId: null, proformaDeductionMinor: 0 }),
     ).toBeNull();
+  });
+});
+
+describe("PDF renderer — QR platba podle typu dokladu", () => {
+  const base = {
+    number: "DD20260003",
+    issueDate: "2026-12-03",
+    duzp: "2026-12-03",
+    dueDate: "2026-12-17",
+    paymentMethod: "bank_transfer",
+    variableSymbol: "20260003",
+    constantSymbol: "0308",
+    currency: "CZK",
+    vatMode: "non_vat" as const,
+    roundToWhole: false,
+    showQr: true,
+    spaydString: "SPD*1.0*ACC:CZ6608000000006755832339*AM:350000.00*CC:CZK*X-VS:20260003",
+    noteBefore: "",
+    noteAfter: "",
+    supplier: { name: "Dodavatel" },
+    customer: { name: "Odběratel" },
+    bank: { accountNumber: "6755832339/0800", iban: "CZ6608000000006755832339" },
+    items: [{ description: "Záloha", quantityMilli: 1000, unit: "ks", unitPriceMinor: 35_000_000, vatRate: 0 }],
+  };
+  const imageCount = async (docType: "tax_document" | "proforma") => {
+    const { generateInvoicePdfBuffer } = await import("@/lib/pdf/invoice-pdf");
+    const pdf = (await generateInvoicePdfBuffer({ ...base, docType } as never)).toString("latin1");
+    return (pdf.match(/\/Subtype \/Image/g) ?? []).length;
+  };
+
+  it("daňový doklad nevykreslí QR ani s uloženým showQr + SPAYD (import, ruční založení)", async () => {
+    const proformaImages = await imageCount("proforma");
+    expect(proformaImages).toBeGreaterThan(0);
+    // Jediný obrázek v PDF je QR platba.
+    expect(await imageCount("tax_document")).toBe(0);
   });
 });

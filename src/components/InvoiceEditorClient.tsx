@@ -1,5 +1,6 @@
 "use client";
 
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -249,7 +250,7 @@ export function InvoiceEditorClient({
 
   const spaydString = useMemo(
     () =>
-      showQr && computedIban && totals.totalMinor > 0 && docType !== "quote" && docType !== "credit_note"
+      showQr && computedIban && totals.totalMinor > 0 && documentHasPaymentQr(docType)
         ? buildSpayd({
             iban: computedIban,
             amountMinor: totals.totalMinor,

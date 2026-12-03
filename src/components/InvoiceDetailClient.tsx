@@ -35,21 +35,13 @@ import {
   Table,
   TableBody,
   TableCell,
-  TableHead,
-  TableHeader,
   TableRow,
 } from "@/components/ui/table";
 import { StatusBadge } from "./StatusBadge";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
+import { PaymentHistoryList } from "./PaymentHistoryList";
+import type { PaymentHistory } from "@/lib/payment-history";
 import type { BankSnapshot, InvoicePdfItem, PartySnapshot } from "@/lib/pdf/invoice-pdf";
-
-interface RecordedPayment {
-  paymentId: string;
-  amountMinor: number;
-  paidAt: string;
-  method: string;
-  note: string;
-}
 
 interface AttachmentRow {
   id: string;
@@ -97,9 +89,8 @@ interface InvoiceDetailProps {
     customer: PartySnapshot;
     bank: BankSnapshot;
     items: InvoicePdfItem[];
-    payments: RecordedPayment[];
-    /** Úhrady patří zdrojové záloze (daňový doklad k platbě, vyúčtování) — jen ke čtení. */
-    paymentsFrom: { id: string; number: string } | null;
+    /** Vlastní úhrady + úhrady zdrojové zálohy (daňový doklad k platbě, vyúčtování). */
+    paymentHistory: PaymentHistory;
     attachments: AttachmentRow[];
     emails: EmailRow[];
     derived: InvoiceStatusInfo;
@@ -643,57 +634,12 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                 </Card>
               )}
 
-              <h3 className="mb-2.5 text-sm font-bold">
-                Historie plateb ({invoice.payments.length})
-              </h3>
-              {invoice.paymentsFrom && (
-                <p className="mb-2 text-xs text-muted-foreground">
-                  Úhrada je zapsaná u zálohové faktury{" "}
-                  <Link href={`/faktury/${invoice.paymentsFrom.id}`} className="num underline underline-offset-4">
-                    {invoice.paymentsFrom.number}
-                  </Link>
-                  .
-                </p>
-              )}
-              {invoice.payments.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  K tomuto dokladu zatím není zapsána žádná úhrada.
-                </p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Datum</TableHead>
-                      <TableHead>Poznámka</TableHead>
-                      <TableHead className="text-right">Částka</TableHead>
-                      <TableHead className="text-right">Akce</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {invoice.payments.map((p) => (
-                      <TableRow key={p.paymentId}>
-                        <TableCell className="num whitespace-nowrap">{formatDateCz(p.paidAt)}</TableCell>
-                        <TableCell className="text-muted-foreground">{p.note || "Úhrada"}</TableCell>
-                        <TableCell className="text-right font-bold num whitespace-nowrap">
-                          {formatCzk(p.amountMinor, { currency: invoice.currency })}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {invoice.paymentsFrom ? null : (
-                            <button
-                              type="button"
-                              className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                              disabled={busy}
-                              onClick={() => deletePayment(p.paymentId)}
-                            >
-                              Odebrat
-                            </button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
+              <PaymentHistoryList
+                history={invoice.paymentHistory}
+                currency={invoice.currency}
+                busy={busy}
+                onDelete={deletePayment}
+              />
             </section>
           )}
 

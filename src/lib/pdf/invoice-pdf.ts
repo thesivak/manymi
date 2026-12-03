@@ -1,3 +1,4 @@
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import path from "node:path";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
@@ -177,7 +178,8 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
   const docType: SalesDocType = data.docType ?? "invoice";
 
   let qrPng: Buffer | null = null;
-  if (data.showQr && data.spaydString) {
+  // Pravidlo typu dokladu platí i pro uložené příznaky (import, ruční založení, úpravy).
+  if (data.showQr && data.spaydString && documentHasPaymentQr(docType)) {
     qrPng = await QRCode.toBuffer(data.spaydString, {
       errorCorrectionLevel: "M",
       margin: 0,

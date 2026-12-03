@@ -11,6 +11,9 @@ import {
   pickTemplateSequence,
   previewNextNumber,
   hasLeakedTemplateSyntax,
+  documentNumberProblem,
+  malformedSequenceProblem,
+  sequenceFormatProblem,
 } from "../numbering";
 import { extractVariableSymbol, formatInvoiceNumber, isRealIsoDate } from "../czech";
 
@@ -125,6 +128,24 @@ describe("číslování dokladů — nerozvinutá maska v řadě (B{2026}{0003)"
     expect(hasLeakedTemplateSyntax({ prefix: "{", separator: "}{" })).toBe(true);
     expect(hasLeakedTemplateSyntax({ prefix: "B", separator: "" })).toBe(false);
     expect(hasLeakedTemplateSyntax({ prefix: "", separator: "-" })).toBe(false);
+  });
+
+  it("konečné číslo se složenými závorkami se nesmí vydat", () => {
+    expect(documentNumberProblem("B{2026}{0003")).toMatch(/nerozvinutou masku/);
+    expect(documentNumberProblem("  ")).toMatch(/prázdné/);
+    expect(documentNumberProblem("B20260003")).toBeNull();
+    expect(documentNumberProblem("FV-2026/7")).toBeNull();
+    expect(malformedSequenceProblem({ name: "Řada", ...broken })).toMatch(/poškozený formát/);
+    expect(malformedSequenceProblem({ name: "Řada", prefix: "B", separator: "" })).toBeNull();
+  });
+
+  it("nastavení řady přijme prázdný i textový oddělovač, odmítne závorky a číslice", () => {
+    expect(sequenceFormatProblem({ prefix: "B", separator: "" })).toBeNull();
+    expect(sequenceFormatProblem({ prefix: "FV", separator: "-" })).toBeNull();
+    expect(sequenceFormatProblem({ prefix: "", separator: "-FV-" })).toBeNull();
+    expect(sequenceFormatProblem({ prefix: "B{", separator: "" })).toMatch(/Prefix/);
+    expect(sequenceFormatProblem({ prefix: "B", separator: "}{" })).toMatch(/Oddělovač/);
+    expect(sequenceFormatProblem({ prefix: "B", separator: "9" })).toMatch(/číslice/);
   });
 
   it("opravená řada vydá B20260003 se stejným VS 20260003", () => {
