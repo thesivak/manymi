@@ -347,8 +347,12 @@ function mapIdokladAddressToParty(
 ): ImportPartySnapshot {
   const countryId = num(addr.CountryId, 0);
   const dic = str(addr.VatIdentificationNumber || addr.VatIdentificationNumberSk || fallback?.dic);
+  // The document address can carry the contact person (Firstname/Surname) without a CompanyName.
+  // The partner's name from the address book must win over that person, otherwise a company
+  // customer (e.g. "PROFIL Team s.r.o.") ends up named after its contact person on the document.
+  const personName = `${str(addr.Firstname)} ${str(addr.Surname)}`.trim();
   return {
-    name: str(addr.CompanyName || addr.Name || `${str(addr.Firstname)} ${str(addr.Surname)}`.trim() || fallback?.name),
+    name: str(addr.CompanyName || addr.Name || fallback?.name || personName),
     ico: str(addr.IdentificationNumber || fallback?.ico),
     dic,
     vatPayer: Boolean(dic) || Boolean(fallback?.vatPayer),

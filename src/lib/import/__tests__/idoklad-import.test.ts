@@ -594,6 +594,87 @@ describe("iDoklad import — API v3 mapper", () => {
     expect(summary.currencies).toContain("CZK");
     expect(summary.currencies).toContain("EUR");
   });
+
+  it("odběratel na dokladu nese název firmy z adresáře, ne kontaktní osobu z adresy dokladu", () => {
+    const empty = ["currencies", "banks", "countries", "constantSymbols", "paymentOptions", "bankAccounts",
+      "numericSequences", "priceListItems", "issuedInvoices", "issuedTaxDocuments", "creditNotes",
+      "salesOrders", "salesReceipts", "recurringInvoices", "issuedPayments", "receivedInvoices",
+      "receivedReceipts", "bankStatements", "cashRegisters", "cashVouchers"];
+    const bundle = mapIdokladApiDataToBundle({
+      ...Object.fromEntries(empty.map((k) => [k, []])),
+      agenda: { Id: 1, Name: "sivak.ai s.r.o." },
+      contacts: [
+        {
+          Id: 200,
+          CompanyName: "PROFIL Team s.r.o.",
+          Firstname: "Lubomír",
+          Surname: "Halamík",
+          IdentificationNumber: "26905701",
+          VatIdentificationNumber: "CZ26905701",
+          Street: "Bílanská 3320/16b",
+          City: "Kroměříž",
+          PostalCode: "767 01",
+          Email: "l.halamik@profilteam.cz",
+        },
+        { Id: 201, Firstname: "Tomáš", Surname: "Reli", IdentificationNumber: "12345678" },
+      ],
+      proformaInvoices: [
+        {
+          Id: 1,
+          DocumentNumber: "Z920260001",
+          DateOfIssue: "2026-11-25",
+          PartnerId: 200,
+          // iDoklad document address: contact person filled in, no CompanyName.
+          PartnerAddress: {
+            Firstname: "Lubomír",
+            Surname: "Halamík",
+            IdentificationNumber: "26905701",
+            VatIdentificationNumber: "CZ26905701",
+            Street: "Bílanská 3320/16b",
+            City: "Kroměříž",
+            PostalCode: "767 01",
+          },
+          Prices: { TotalWithoutVat: 350000, TotalVat: 0, TotalWithVat: 350000 },
+          Items: [],
+        },
+        {
+          Id: 2,
+          DocumentNumber: "Z920260002",
+          DateOfIssue: "2026-11-26",
+          PartnerId: 200,
+          // A company name printed on the document itself is kept as issued.
+          PartnerAddress: { CompanyName: "PROFIL Team s.r.o. (pobočka)", Firstname: "Lubomír", Surname: "Halamík" },
+          Prices: { TotalWithVat: 1 },
+          Items: [],
+        },
+        {
+          Id: 3,
+          DocumentNumber: "Z920260003",
+          DateOfIssue: "2026-11-27",
+          // Without a partner in the address book the person on the address is the only name there is.
+          PartnerAddress: { Firstname: "Jana", Surname: "Nováková" },
+          Prices: { TotalWithVat: 1 },
+          Items: [],
+        },
+      ],
+    } as unknown as Parameters<typeof mapIdokladApiDataToBundle>[0]);
+
+    const byNumber = (n: string) => bundle.invoices.find((i) => i.number === n)!;
+    expect(bundle.contacts.find((c) => c.ico === "26905701")).toMatchObject({
+      name: "PROFIL Team s.r.o.",
+      contactPerson: "Lubomír Halamík",
+    });
+    expect(byNumber("Z920260001").customer).toMatchObject({
+      name: "PROFIL Team s.r.o.",
+      ico: "26905701",
+      dic: "CZ26905701",
+      street: "Bílanská 3320/16b",
+      city: "Kroměříž",
+      zip: "767 01",
+    });
+    expect(byNumber("Z920260002").customer.name).toBe("PROFIL Team s.r.o. (pobočka)");
+    expect(byNumber("Z920260003").customer.name).toBe("Jana Nováková");
+  });
 });
 
 describe("iDoklad import — souborový import (pro všechny tarify bez API)", () => {
