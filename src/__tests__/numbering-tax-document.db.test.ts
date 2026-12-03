@@ -324,6 +324,34 @@ suite("MAN-9 regrese nad databází", () => {
       expect(doc).toMatchObject({ status: "cancelled", issuedAt: null });
     });
 
+    it("obnovení stornovaného konceptu zapíše čas vystavení; další storno a obnovení projde i po poškození řady", async () => {
+      const seqId = uid("seq");
+      await db.insert(numberSequences).values({
+        id: seqId, companyId: company.id, docType: "quote", name: "Řada Q", prefix: "Q", separator: "",
+        year: 2026, nextNumber: 2, padding: 4, createdAt: NOW,
+      });
+      const id = await insertDoc({
+        number: "Q20260001", status: "draft", docType: "quote", sequenceId: seqId, totalMinor: 10000, issuedAt: null,
+      });
+
+      // Koncept → storno → obnovení ze zdravé řady = první vystavení.
+      expect((await patchInvoice(req({ action: "cancel" }), params(id))).status).toBe(200);
+      expect((await patchInvoice(req({ action: "restore" }), params(id))).status).toBe(200);
+      const [afterFirst] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(afterFirst.status).toBe("issued");
+      expect(afterFirst.issuedAt).not.toBeNull();
+      const firstIssuedAt = afterFirst.issuedAt;
+
+      // Řada se mezitím poškodí; doklad už vystaven byl, takže další storno a obnovení projde.
+      await db.update(numberSequences).set({ prefix: "Q{", separator: "}{" }).where(eq(numberSequences.id, seqId));
+      expect((await patchInvoice(req({ action: "cancel" }), params(id))).status).toBe(200);
+      expect((await patchInvoice(req({ action: "restore" }), params(id))).status).toBe(200);
+      const [afterSecond] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(afterSecond.status).toBe("issued");
+      // Původní čas vystavení se nepřepíše.
+      expect(afterSecond.issuedAt).toBe(firstIssuedAt);
+    });
+
     it("dříve vystavený a stornovaný doklad z později poškozené řady jde obnovit", async () => {
       const seqId = uid("seq");
       await db.insert(numberSequences).values({

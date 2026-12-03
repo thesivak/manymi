@@ -202,7 +202,16 @@ export async function PATCH(
         if (problem) return { status: 409 as const, error: problem };
       }
       const nextStatus = action === "cancel" ? "cancelled" : "issued";
-      await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
+      await tx
+        .update(invoices)
+        .set({
+          status: nextStatus,
+          // První obnovení stornovaného konceptu je jeho vystavením — zapíšeme čas vystavení,
+          // aby se doklad dál choval jako dříve vystavený; existující čas zachováme.
+          ...(nextStatus === "issued" && !inv.issuedAt ? { issuedAt: now } : {}),
+          updatedAt: now,
+        })
+        .where(eq(invoices.id, inv.id));
       return { status: 200 as const, nextStatus };
     });
     if (result.status !== 200) return NextResponse.json({ error: result.error }, { status: result.status });
