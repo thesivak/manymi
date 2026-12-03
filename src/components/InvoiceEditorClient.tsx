@@ -1,5 +1,6 @@
 "use client";
 
+import { documentHasPaymentQr } from "@/lib/domain/derived-document";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -120,6 +121,8 @@ export interface InvoiceEditorProps {
     showQr: boolean;
     noteBefore: string;
     noteAfter: string;
+    /** Daňový doklad k přijaté platbě: datum přijetí platby (YYYY-MM-DD). */
+    receivedAt?: string;
     items: EditableItem[];
   };
 }
@@ -158,6 +161,7 @@ export function InvoiceEditorClient({
   const [duzp, setDuzp] = useState(initialData.duzp);
   const [dueDays, setDueDays] = useState<number>(initialData.dueDays);
   const [dueDate, setDueDate] = useState(initialData.dueDate);
+  const [receivedAt, setReceivedAt] = useState(initialData.receivedAt ?? "");
   const [paymentMethod, setPaymentMethod] = useState(initialData.paymentMethod);
   const [bankAccountId, setBankAccountId] = useState(initialData.bankAccountId);
   const [bankAccountNumber, setBankAccountNumber] = useState(initialData.bankAccountNumber);
@@ -249,7 +253,7 @@ export function InvoiceEditorClient({
 
   const spaydString = useMemo(
     () =>
-      showQr && computedIban && totals.totalMinor > 0 && docType !== "quote" && docType !== "credit_note"
+      showQr && computedIban && totals.totalMinor > 0 && documentHasPaymentQr(docType)
         ? buildSpayd({
             iban: computedIban,
             amountMinor: totals.totalMinor,
@@ -453,6 +457,10 @@ export function InvoiceEditorClient({
         showQr,
         noteBefore,
         noteAfter,
+        // Daňový doklad k přijaté platbě potvrzuje přijatou úhradu celé částky dokladu.
+        ...(docType === "tax_document"
+          ? { receivedAt: receivedAt || null, receivedAmountMinor: receivedAt ? totals.totalMinor : null }
+          : {}),
         items: validItems,
       };
 
@@ -708,10 +716,9 @@ export function InvoiceEditorClient({
                       onChange={(e) => {
                         const nextType = e.target.value as SalesDocType;
                         setDocType(nextType);
-                        const prefix = DOC_TYPE_LABELS[nextType].prefix;
-                        const yr = issueDate.slice(0, 4);
                         if (nextType !== "invoice") {
-                          setNumber(`${prefix}${yr}-0001`);
+                          // Prázdné číslo = přidělí se z řady daného typu při uložení.
+                          setNumber("");
                           setSequenceId("");
                         } else if (sequences[0]) {
                           setNumber(sequences[0].nextFormatted);
@@ -769,6 +776,7 @@ export function InvoiceEditorClient({
                     id="inv-num"
                     className="num"
                     value={number}
+                    placeholder="Přidělí se automaticky"
                     onChange={(e) => setNumber(e.target.value)}
                   />
                 </div>
@@ -836,6 +844,22 @@ export function InvoiceEditorClient({
                   )}
                 </div>
               </div>
+
+              {docType === "tax_document" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="inv-received">Datum přijetí platby</Label>
+                  <Input
+                    id="inv-received"
+                    type="date"
+                    className="num"
+                    value={receivedAt}
+                    onChange={(e) => setReceivedAt(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Daňový doklad potvrzuje přijetí platby celé částky dokladu. Bez data přijetí jej nelze vystavit.
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <Label>Splatnost</Label>
@@ -1189,6 +1213,9 @@ export function InvoiceEditorClient({
               discountPercent,
               showQr,
               spaydString,
+              ...(docType === "tax_document"
+                ? { paidMinor: receivedAt ? totals.totalMinor : 0, paidAt: receivedAt || null }
+                : {}),
               noteBefore,
               noteAfter,
               supplier,

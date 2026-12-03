@@ -95,6 +95,7 @@ describe("iDoklad import — API v3 mapper", () => {
       ["PP{RRRR}{CCCC}", "sales_receipt", 1, "PP20260001", "PP", "", 4],
       ["Z9{RRRR}{CCCC}", "proforma", 4, "Z920260004", "Z9", "", 4],
       ["DD{RRRR}{CCCC}", "tax_document", 1, "DD20260001", "DD", "", 4],
+      ["B{RRRR}{CCCC}", "tax_document", 3, "B20260003", "B", "", 4],
       ["DF{RRRR}{CCCC}", "received_invoice", 1, "DF20260001", "DF", "", 4],
       // Literal prefixes containing token letters (C, N, R, M) are not read as tokens.
       ["CN{RRRR}{NNNN}", "quote", 2, "CN20260002", "CN", "", 4],
@@ -1012,5 +1013,16 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
     );
     const zipped = zipSync({ "export.xlsx": xlsx });
     expect(() => buildBundleFromFiles([{ name: "balik.zip", bytes: zipped }])).toThrow(/Archiv „balik\.zip“: Excel „export\.xlsx“/);
+  });
+});
+
+describe("import runner — identita řady při opakovaném importu", () => {
+  it("counter-only cestu použije jen při změněné identitě řady", async () => {
+    const { sequenceIdentityMatches } = await import("../runner");
+    const imported = { docType: "proforma", prefix: "F", year: 2026 };
+    expect(sequenceIdentityMatches({ ...imported }, imported)).toBe(true);
+    expect(sequenceIdentityMatches({ ...imported, prefix: "FF" }, imported)).toBe(false);
+    expect(sequenceIdentityMatches({ ...imported, year: 2027 }, imported)).toBe(false);
+    expect(sequenceIdentityMatches({ ...imported, docType: "invoice" }, imported)).toBe(false);
   });
 });

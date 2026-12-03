@@ -11,7 +11,7 @@ import {
   userPreferences,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { czechAccountToIban } from "@/lib/domain/czech";
+import { czechAccountToIban, DEFAULT_SEQUENCE_SEPARATOR } from "@/lib/domain/czech";
 
 const createCompanySchema = z.object({
   name: z.string().trim().min(1, "Zadejte název firmy."),
@@ -131,6 +131,7 @@ export async function POST(req: Request) {
     docType: "invoice",
     name: "Vydané faktury",
     prefix: "",
+    separator: DEFAULT_SEQUENCE_SEPARATOR,
     year,
     nextNumber: 1,
     padding: 4,

@@ -1,3 +1,4 @@
+import { documentHasPaymentQr, taxDocumentReceiptProblem } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
@@ -6,16 +7,38 @@ import { db } from "@/db";
 import {
   invoiceItems,
   invoices,
+  numberSequences,
   paymentAllocations,
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
+import { buildSpayd, czechAccountToIban, extractVariableSymbol, todayIso } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
-import { isUniqueViolation } from "@/lib/domain/numbering";
+import {
+  documentNumberProblem,
+  isUniqueViolation,
+  malformedSequenceProblem,
+} from "@/lib/domain/numbering";
 import { lockInvoice } from "@/lib/domain/settlement";
 
 class InvoiceConflict extends Error {}
+
+/**
+ * Doklad, který ještě nikdy nebyl vystaven, nesmí přejít do „vystaveno“ z poškozené řady
+ * (prefix/oddělovač se složenými závorkami) — ať už vystavením, nebo obnovením po stornu.
+ */
+async function neverIssuedSeriesProblem(
+  q: Pick<typeof db, "select">,
+  companyId: string,
+  inv: { issuedAt: string | null; sequenceId: string | null },
+): Promise<string | null> {
+  if (inv.issuedAt || !inv.sequenceId) return null;
+  const [seq] = await q
+    .select()
+    .from(numberSequences)
+    .where(and(eq(numberSequences.id, inv.sequenceId), eq(numberSequences.companyId, companyId)));
+  return seq ? malformedSequenceProblem(seq) : null;
+}
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 
 const itemSchema = z.object({
@@ -61,6 +84,9 @@ const patchSchema = z.object({
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).optional(),
   roundToWhole: z.boolean().optional(),
   showQr: z.boolean().optional(),
+  /** Daňový doklad k přijaté platbě: přijatá částka a datum přijetí. */
+  receivedAmountMinor: z.number().int().nullable().optional(),
+  receivedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   noteBefore: z.string().optional(),
   noteAfter: z.string().optional(),
   items: z.array(itemSchema).min(1).optional(),
@@ -159,8 +185,33 @@ export async function PATCH(
       if (action === "restore" && inv.status !== "cancelled") {
         return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
       }
+      // Obnovení je přechod do „vystaveno“ — stejná pravidla jako vystavení konceptu.
+      if (action === "restore") {
+        const problem =
+          documentNumberProblem(inv.number) ??
+          (await neverIssuedSeriesProblem(tx, ctx.activeCompany.id, inv)) ??
+          (inv.docType === "tax_document"
+            ? taxDocumentReceiptProblem({
+                status: "issued",
+                totalMinor: inv.totalMinor,
+                receivedMinor: inv.paidMinor,
+                receivedAt: inv.paidAt,
+                today: todayIso(),
+              })
+            : null);
+        if (problem) return { status: 409 as const, error: problem };
+      }
       const nextStatus = action === "cancel" ? "cancelled" : "issued";
-      await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
+      await tx
+        .update(invoices)
+        .set({
+          status: nextStatus,
+          // První obnovení stornovaného konceptu je jeho vystavením — zapíšeme čas vystavení,
+          // aby se doklad dál choval jako dříve vystavený; existující čas zachováme.
+          ...(nextStatus === "issued" && !inv.issuedAt ? { issuedAt: now } : {}),
+          updatedAt: now,
+        })
+        .where(eq(invoices.id, inv.id));
       return { status: 200 as const, nextStatus };
     });
     if (result.status !== 200) return NextResponse.json({ error: result.error }, { status: result.status });
@@ -179,6 +230,17 @@ export async function PATCH(
       : currentBank;
 
   const nextNumber = input.number?.trim() || existing.number;
+  // Každý přechod do „vystaveno“ (koncept i stornovaný doklad) a každá změna čísla ověří
+  // konečné číslo; dosud nevystavený doklad i svou řadu — nesmí vyjít jako „B{2026}{0003“.
+  const issuing = input.action === "issue" && existing.status !== "issued";
+  if (issuing || nextNumber !== existing.number) {
+    const numberProblem = documentNumberProblem(nextNumber);
+    if (numberProblem) return NextResponse.json({ error: numberProblem }, { status: 400 });
+  }
+  if (issuing) {
+    const seqProblem = await neverIssuedSeriesProblem(db, ctx.activeCompany.id, existing);
+    if (seqProblem) return NextResponse.json({ error: seqProblem }, { status: 409 });
+  }
   const nextVatMode = (input.vatMode ?? existing.vatMode) as VatMode;
   const nextPaymentMethod = input.paymentMethod ?? existing.paymentMethod;
   const nextRound =
@@ -226,7 +288,7 @@ export async function PATCH(
   });
 
   const spaydString =
-    nextShowQr && nextBank.iban && totals.totalMinor > 0
+    nextShowQr && nextBank.iban && totals.totalMinor > 0 && documentHasPaymentQr(existing.docType)
       ? buildSpayd({
           iban: nextBank.iban,
           amountMinor: totals.totalMinor,
@@ -241,6 +303,28 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
+  // Daňový doklad k přijaté platbě musí nést zapsanou přijatou platbu celé své částky.
+  // U dokladu odvozeného ze zálohy pochází úhrada ze zálohy — uživatel ji tu nemění.
+  let taxReceipt: { paidMinor: number; paidAt: string | null } | null = null;
+  if (existing.docType === "tax_document") {
+    const derived = Boolean(existing.relatedDocumentId);
+    const paidMinor =
+      !derived && input.receivedAmountMinor !== undefined
+        ? (input.receivedAmountMinor ?? 0)
+        : existing.paidMinor;
+    const paidAt =
+      !derived && input.receivedAt !== undefined ? input.receivedAt : existing.paidAt;
+    const problem = taxDocumentReceiptProblem({
+      status: nextStatus,
+      totalMinor: totals.totalMinor,
+      receivedMinor: paidMinor,
+      receivedAt: paidAt,
+      today: todayIso(),
+    });
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    taxReceipt = { paidMinor, paidAt };
+  }
+
 
 
   // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
@@ -254,7 +338,10 @@ export async function PATCH(
       throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
     }
     // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
-    if (locked.paidMinor !== 0 && Math.abs(totals.totalMinor) < Math.abs(locked.paidMinor)) {
+    // U daňového dokladu je úhradou zapsaná přijatá platba, kterou tento požadavek může nahradit
+    // (ověřeno výše); jinde jde o alokované úhrady, které se úpravou nemění.
+    const effectivePaid = taxReceipt ? taxReceipt.paidMinor : locked.paidMinor;
+    if (effectivePaid !== 0 && Math.abs(totals.totalMinor) < Math.abs(effectivePaid)) {
       throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
     }
     await tx
@@ -285,6 +372,7 @@ export async function PATCH(
         roundingMinor: totals.roundingMinor,
         totalMinor: totals.totalMinor,
         spaydString,
+        ...(taxReceipt ? { paidMinor: taxReceipt.paidMinor, paidAt: taxReceipt.paidAt } : {}),
         issuedAt:
           nextStatus === "issued" && !existing.issuedAt ? now : existing.issuedAt,
         updatedAt: now,

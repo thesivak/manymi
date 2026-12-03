@@ -10,12 +10,11 @@ import {
   invoiceItems,
   invoices,
   numberSequences,
-  paymentAllocations,
-  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
+import { loadPaymentHistory } from "@/lib/payment-history";
 import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
@@ -38,23 +37,13 @@ export default async function InvoiceDetailPage({
 
   if (!inv) notFound();
 
-  const [items, allocs, attachments, emails] = await Promise.all([
+  const [items, paymentHistory, attachments, emails] = await Promise.all([
     db
       .select()
       .from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, inv.id))
       .orderBy(asc(invoiceItems.position)),
-    db
-      .select({
-        paymentId: payments.id,
-        amountMinor: paymentAllocations.amountMinor,
-        paidAt: payments.paidAt,
-        method: payments.method,
-        note: payments.note,
-      })
-      .from(paymentAllocations)
-      .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-      .where(eq(paymentAllocations.invoiceId, inv.id)),
+    loadPaymentHistory(ctx.activeCompany.id, inv),
     db
       .select({
         id: documentAttachments.id,
@@ -166,6 +155,7 @@ export default async function InvoiceDetailPage({
           showQr: inv.showQr,
           noteBefore: inv.noteBefore,
           noteAfter: inv.noteAfter,
+          receivedAt: inv.docType === "tax_document" ? (inv.paidAt?.slice(0, 10) ?? "") : undefined,
           items: items.map((it) => ({
             id: it.id,
             description: it.description,
@@ -212,7 +202,7 @@ export default async function InvoiceDetailPage({
         customer,
         bank,
         items,
-        payments: allocs,
+        paymentHistory,
         attachments,
         emails,
         derived: deriveInvoiceStatus(inv),

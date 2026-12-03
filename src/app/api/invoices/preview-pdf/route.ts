@@ -45,6 +45,8 @@ const previewSchema = z.object({
   roundToWhole: z.boolean().optional().default(false),
   showQr: z.boolean().optional().default(false),
   spaydString: str(2000),
+  paidMinor: z.number().int().optional(),
+  paidAt: z.string().max(32).nullable().optional(),
   noteBefore: str(5000),
   noteAfter: str(5000),
   supplier: partySchema,

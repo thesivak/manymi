@@ -8,6 +8,8 @@ import {
   invoiceItems,
   invoices,
   invoiceTemplates,
+  paymentAllocations,
+  payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
@@ -31,6 +33,24 @@ import {
 } from "@/lib/domain/numbering";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { lockInvoice } from "@/lib/domain/settlement";
+
+/** Odvození dokladu odmítnuté uvnitř transakce (vrací se jako HTTP chyba, vše se odvolá). */
+class DerivationRejected extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "DerivationRejected";
+  }
+}
+import {
+  documentHasPaymentQr,
+  derivedNoteBefore,
+  planTaxDocument,
+  type TaxDocumentPlan,
+} from "@/lib/domain/derived-document";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
@@ -169,6 +189,8 @@ export async function POST(
           roundToWhole: src.roundToWhole,
           showQr: src.showQr,
           spaydString: src.spaydString,
+          paidMinor: src.paidMinor,
+          paidAt: src.paidAt,
           noteBefore: src.noteBefore,
           noteAfter: src.noteAfter,
           supplier: JSON.parse(src.supplierSnapshotJson),
@@ -305,6 +327,39 @@ export async function POST(
   try {
     // Číslo, hlavička, položky a změna zdroje v jedné transakci (N01/E04).
     newNumber = await db.transaction(async (tx) => {
+      // Daňový doklad k platbě odpovídá skutečně přijaté platbě zálohy (částka i datum).
+      // Zálohu zamkneme a úhrady čteme až uvnitř transakce: souběžné zrušení úhrady
+      // (reverseInvoicePayment zamyká stejné řádky) se nemůže vklínit mezi kontrolu a vložení.
+      let taxPlan: Extract<TaxDocumentPlan, { ok: true }> | null = null;
+      if (input.action === "tax_document") {
+        const locked = await lockInvoice(tx, ctx.activeCompany.id, src.id);
+        if (!locked) throw new DerivationRejected("Doklad nenalezen.", 404);
+        // Položky a součty jsme sestavili z načtené verze zálohy. Pokud se mezitím změnila
+        // (úprava položek, DPH, úhrada…), nepřebíráme zastaralé údaje.
+        if (locked.updatedAt !== src.updatedAt) {
+          throw new DerivationRejected(
+            "Zálohová faktura se mezitím změnila. Načtěte ji prosím znovu a akci opakujte.",
+            409,
+          );
+        }
+        const received = await tx
+          .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+          .from(paymentAllocations)
+          .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .where(
+            and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)),
+          );
+        const plan = planTaxDocument(locked, received);
+        if (!plan.ok) throw new DerivationRejected(plan.error, plan.status);
+        if (totals.totalMinor !== plan.paidMinor) {
+          throw new DerivationRejected(
+            "Částka daňového dokladu by neodpovídala přijaté platbě (položky zálohy se liší od přijaté úhrady).",
+            409,
+          );
+        }
+        taxPlan = plan;
+      }
+
       const allocated = await allocateDocumentNumber(tx, {
         companyId: ctx.activeCompany.id,
         docType: targetDocType,
@@ -314,7 +369,7 @@ export async function POST(
       const vs = extractVariableSymbol(number);
 
       const spayd =
-        bank.iban && totals.totalMinor > 0 && targetDocType !== "credit_note" && targetDocType !== "quote"
+        bank.iban && totals.totalMinor > 0 && documentHasPaymentQr(targetDocType)
           ? buildSpayd({
               iban: bank.iban,
               amountMinor: totals.totalMinor,
@@ -355,13 +410,13 @@ export async function POST(
         priceType: src.priceType,
         vatMode: src.vatMode,
         roundToWhole: src.roundToWhole,
-        showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
-        noteBefore:
-          input.action === "credit_note"
-            ? `Opravný daňový doklad k původní faktuře č. ${src.number}. ${input.reason}`
-            : proformaDeductionMinor > 0
-              ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zaplacené zálohy ${formatCzk(proformaDeductionMinor, { currency: src.currency })}).`
-              : src.noteBefore,
+        showQr: documentHasPaymentQr(targetDocType),
+        noteBefore: derivedNoteBefore({
+          action: input.action,
+          source: src,
+          proformaDeductionMinor,
+          reason: input.action === "credit_note" ? input.reason : undefined,
+        }),
         noteAfter: src.noteAfter,
         tagsJson: src.tagsJson,
         relatedDocumentId: input.action === "duplicate" ? null : src.id,
@@ -373,10 +428,10 @@ export async function POST(
         vatTotalMinor: totals.vatTotalMinor,
         roundingMinor: totals.roundingMinor,
         totalMinor: totals.totalMinor,
-        paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
+        paidMinor: taxPlan ? taxPlan.paidMinor : 0,
         spaydString: spayd,
         issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? today : null,
+        paidAt: taxPlan ? taxPlan.paidAt : null,
         createdAt: now,
         updatedAt: now,
       });
@@ -414,7 +469,7 @@ export async function POST(
       return number;
     });
   } catch (err) {
-    if (err instanceof NumberingError) {
+    if (err instanceof NumberingError || err instanceof DerivationRejected) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     if (isUniqueViolation(err)) {

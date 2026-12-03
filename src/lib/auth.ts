@@ -17,6 +17,7 @@ import { auth, SESSION_LIFETIME } from "./better-auth";
 import { hasAccess } from "./access-db";
 import { LEGAL_DOCUMENTS_VERSION } from "./legal/config";
 import { isInvitationExpired, isKnownRole } from "./permissions";
+import { DEFAULT_SEQUENCE_SEPARATOR } from "./domain/czech";
 
 export interface AuthContext {
   userId: string;
@@ -155,6 +156,7 @@ export async function provisionDefaultCompanyForUser(
       docType: "invoice",
       name: "Vydané faktury",
       prefix: "",
+      separator: DEFAULT_SEQUENCE_SEPARATOR,
       year,
       nextNumber: 1,
       padding: 4,

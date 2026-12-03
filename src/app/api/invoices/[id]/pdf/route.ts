@@ -49,6 +49,8 @@ export async function GET(
     roundToWhole: inv.roundToWhole,
     showQr: inv.showQr,
     spaydString: inv.spaydString,
+    paidMinor: inv.paidMinor,
+    paidAt: inv.paidAt,
     noteBefore: inv.noteBefore,
     noteAfter: inv.noteAfter,
     supplier: JSON.parse(inv.supplierSnapshotJson),

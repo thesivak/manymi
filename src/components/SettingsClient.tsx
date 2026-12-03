@@ -342,7 +342,12 @@ export function SettingsClient({
     router.refresh();
   }
 
-  async function saveSequence(seq: NumberSequence, nextNumber: number, prefix: string) {
+  async function saveSequence(
+    seq: NumberSequence,
+    nextNumber: number,
+    prefix: string,
+    separator: string,
+  ) {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -351,6 +356,7 @@ export function SettingsClient({
         id: seq.id,
         name: seq.name,
         prefix,
+        separator,
         year: seq.year,
         nextNumber,
         padding: seq.padding,
@@ -830,6 +836,7 @@ export function SettingsClient({
                 <TableHead>Název řady</TableHead>
                 <TableHead>Rok</TableHead>
                 <TableHead>Prefix</TableHead>
+                <TableHead>Oddělovač</TableHead>
                 <TableHead>Další pořadí</TableHead>
                 <TableHead>Náhled dalšího čísla</TableHead>
                 <TableHead className="text-right">Akce</TableHead>
@@ -1495,10 +1502,11 @@ function SequenceRow({
   readOnly = false,
 }: {
   seq: NumberSequence;
-  onSave: (seq: NumberSequence, nextNumber: number, prefix: string) => Promise<void>;
+  onSave: (seq: NumberSequence, nextNumber: number, prefix: string, separator: string) => Promise<void>;
   readOnly?: boolean;
 }) {
   const [prefix, setPrefix] = useState(seq.prefix);
+  const [separator, setSeparator] = useState(seq.separator);
   const [nextNumber, setNextNumber] = useState(seq.nextNumber);
 
   return (
@@ -1515,6 +1523,16 @@ function SequenceRow({
       </TableCell>
       <TableCell>
         <Input
+          className="h-8 w-16"
+          aria-label="Oddělovač roku a pořadí (prázdný = 20260001)"
+          placeholder="—"
+          disabled={readOnly}
+          value={separator}
+          onChange={(e) => setSeparator(e.target.value)}
+        />
+      </TableCell>
+      <TableCell>
+        <Input
           type="number"
           min={1}
           className="h-8 w-24 num text-right"
@@ -1524,7 +1542,7 @@ function SequenceRow({
         />
       </TableCell>
       <TableCell className="num font-bold">
-        {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding, seq.separator)}
+        {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding, separator)}
       </TableCell>
       <TableCell className="text-right">
         {readOnly ? (
@@ -1534,7 +1552,7 @@ function SequenceRow({
             type="button"
             variant="link"
             className="text-xs"
-            onClick={() => onSave(seq, nextNumber, prefix)}
+            onClick={() => onSave(seq, nextNumber, prefix, separator)}
           >
             Uložit
           </Button>
