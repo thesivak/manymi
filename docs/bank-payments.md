@@ -106,9 +106,10 @@ The parser consumes **plain text**, not MIME or HTML. It accepts labeled Czech
 notification fields, CZK/Kč/EUR/other three-letter currency codes, Czech/ISO dates,
 domestic accounts and IBANs. Date, credited account, positive amount and currency
 are mandatory. Optional VS, sender account, name and message are retained. The
-fixtures are realistic **synthetic** examples, not copies of a verified bank
-template. An unrecognized live format fails closed with 422; extend fixtures and
-parser against a redacted sample before enabling automation if needed.
+fixtures include synthetic examples and a redacted ČS live notification format
+verified on 3 December 2026, including transaction date/time, account-currency
+amount and counterparty-account labels. An unrecognized format still fails closed
+with 422; extend fixtures and parser against a redacted sample if needed.
 
 ## Optional Gmail bridge — manual setup, no new signup
 
