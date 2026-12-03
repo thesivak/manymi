@@ -155,6 +155,7 @@ export default async function InvoiceDetailPage({
           showQr: inv.showQr,
           noteBefore: inv.noteBefore,
           noteAfter: inv.noteAfter,
+          receivedAt: inv.docType === "tax_document" ? (inv.paidAt?.slice(0, 10) ?? "") : undefined,
           items: items.map((it) => ({
             id: it.id,
             description: it.description,

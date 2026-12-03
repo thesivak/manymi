@@ -33,6 +33,18 @@ import {
 } from "@/lib/domain/numbering";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { lockInvoice } from "@/lib/domain/settlement";
+
+/** Odvození dokladu odmítnuté uvnitř transakce (vrací se jako HTTP chyba, vše se odvolá). */
+class DerivationRejected extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "DerivationRejected";
+  }
+}
 import {
   documentHasPaymentQr,
   derivedNoteBefore,
@@ -177,6 +189,8 @@ export async function POST(
           roundToWhole: src.roundToWhole,
           showQr: src.showQr,
           spaydString: src.spaydString,
+          paidMinor: src.paidMinor,
+          paidAt: src.paidAt,
           noteBefore: src.noteBefore,
           noteAfter: src.noteAfter,
           supplier: JSON.parse(src.supplierSnapshotJson),
@@ -279,21 +293,6 @@ export async function POST(
           ? "tax_document"
           : "invoice";
 
-  // Daňový doklad k platbě odpovídá skutečně přijaté platbě zálohy (částka i datum).
-  let taxPlan: Extract<TaxDocumentPlan, { ok: true }> | null = null;
-  if (input.action === "tax_document") {
-    const received = await db
-      .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
-      .from(paymentAllocations)
-      .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-      .where(
-        and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)),
-      );
-    const plan = planTaxDocument(src, received);
-    if (!plan.ok) return NextResponse.json({ error: plan.error }, { status: plan.status });
-    taxPlan = plan;
-  }
-
   const newId = crypto.randomUUID();
   const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
   const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
@@ -322,19 +321,37 @@ export async function POST(
     proformaDeductionMinor,
   });
 
-  if (taxPlan && totals.totalMinor !== taxPlan.paidMinor) {
-    return NextResponse.json(
-      { error: "Částka daňového dokladu by neodpovídala přijaté platbě. Vystavte jej ručně." },
-      { status: 409 },
-    );
-  }
-
   const newStatus = input.action === "duplicate" ? "draft" : "issued";
 
   let newNumber: string;
   try {
     // Číslo, hlavička, položky a změna zdroje v jedné transakci (N01/E04).
     newNumber = await db.transaction(async (tx) => {
+      // Daňový doklad k platbě odpovídá skutečně přijaté platbě zálohy (částka i datum).
+      // Zálohu zamkneme a úhrady čteme až uvnitř transakce: souběžné zrušení úhrady
+      // (reverseInvoicePayment zamyká stejné řádky) se nemůže vklínit mezi kontrolu a vložení.
+      let taxPlan: Extract<TaxDocumentPlan, { ok: true }> | null = null;
+      if (input.action === "tax_document") {
+        const locked = await lockInvoice(tx, ctx.activeCompany.id, src.id);
+        if (!locked) throw new DerivationRejected("Doklad nenalezen.", 404);
+        const received = await tx
+          .select({ amountMinor: paymentAllocations.amountMinor, paidAt: payments.paidAt })
+          .from(paymentAllocations)
+          .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .where(
+            and(eq(paymentAllocations.invoiceId, src.id), eq(payments.companyId, ctx.activeCompany.id)),
+          );
+        const plan = planTaxDocument(locked, received);
+        if (!plan.ok) throw new DerivationRejected(plan.error, plan.status);
+        if (totals.totalMinor !== plan.paidMinor) {
+          throw new DerivationRejected(
+            "Částka daňového dokladu by neodpovídala přijaté platbě (položky zálohy se liší od přijaté úhrady).",
+            409,
+          );
+        }
+        taxPlan = plan;
+      }
+
       const allocated = await allocateDocumentNumber(tx, {
         companyId: ctx.activeCompany.id,
         docType: targetDocType,
@@ -444,7 +461,7 @@ export async function POST(
       return number;
     });
   } catch (err) {
-    if (err instanceof NumberingError) {
+    if (err instanceof NumberingError || err instanceof DerivationRejected) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     if (isUniqueViolation(err)) {

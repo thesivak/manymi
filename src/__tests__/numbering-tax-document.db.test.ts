@@ -38,6 +38,9 @@ import { loadPaymentHistory } from "@/lib/payment-history";
 import { PaymentHistoryList } from "@/components/PaymentHistoryList";
 import { PATCH as patchInvoice } from "@/app/api/invoices/[id]/route";
 import { POST as invoiceAction } from "@/app/api/invoices/[id]/actions/route";
+import { POST as createInvoice } from "@/app/api/invoices/route";
+import { reverseInvoicePayment } from "@/lib/domain/settlement";
+import { todayIso } from "@/lib/domain/czech";
 import { POST as settingsPost } from "@/app/api/settings/route";
 
 const suite = env.enabled ? describe : describe.skip;
@@ -196,6 +199,15 @@ suite("MAN-9 regrese nad databází", () => {
       expect(rows[0]).toMatchObject({ id: onboardingId, separator: "", nextNumber: 2 });
     });
 
+    it("opakovaný import nepoužité řady se stejnou identitou převezme nový formát", async () => {
+      const def = { externalId: "s-f", docType: "proforma", name: "Řada F", prefix: "F", separator: "-", year: 2026, nextNumber: 1, padding: 4, isDefault: true };
+      await run(bundle([def]));
+      await run(bundle([{ ...def, separator: "", nextNumber: 3 }]));
+      const seqId = deterministicImportUuid(company.id, "sequence", "proforma:F:2026");
+      const [seq] = await db.select().from(numberSequences).where(eq(numberSequences.id, seqId));
+      expect(seq).toMatchObject({ prefix: "F", separator: "", nextNumber: 3 });
+    });
+
     it("opakovaný import po úpravě prefixu nespadne na primárním klíči a zachová úpravy i odkazy", async () => {
       const seqDef = { externalId: "s-tax", docType: "tax_document", name: "Řada DD", prefix: "B", separator: "", year: 2026, nextNumber: 3, padding: 4, isDefault: true };
       await run(bundle([seqDef]));
@@ -278,6 +290,20 @@ suite("MAN-9 regrese nad databází", () => {
     });
 
     it("k plně uhrazené záloze převezme částku a datum přijetí platby, bez QR a výzvy k platbě", async () => {
+      // Vlastní řada daňových dokladů pro rok vystavení (nejstarší výchozí → vybere se).
+      await db.insert(numberSequences).values({
+        id: uid("seq"),
+        companyId: company.id,
+        docType: "tax_document",
+        name: "Řada TX",
+        prefix: "TX",
+        separator: "",
+        year: Number(todayIso().slice(0, 4)),
+        nextNumber: 7,
+        padding: 4,
+        isDefault: true,
+        createdAt: "2000-01-01T00:00:00.000Z",
+      });
       const pf = await insertDoc({
         number: "Z920269103",
         docType: "proforma",
@@ -297,9 +323,86 @@ suite("MAN-9 regrese nad databází", () => {
         showQr: false,
         relatedDocumentId: pf,
       });
-      // Řada daňových dokladů z předchozího testu importu (prefix BB), formát RRRRNNNN bez závorek.
-      expect(doc.number).toMatch(/^BB\d{8}$/);
+      expect(doc.number).toBe(`TX${todayIso().slice(0, 4)}0007`);
       expect(doc.noteBefore).not.toMatch(/výzvu k platbě/);
+    });
+
+    it("souběžné zrušení úhrady zálohy: vystavení čeká na zámek a pak odmítne", async () => {
+      const pf = await insertDoc({ number: "Z920269104", docType: "proforma", totalMinor: 100000 });
+      const paymentId = await pay(pf, 100000, "2026-12-02");
+
+      let release!: () => void;
+      const hold = new Promise<void>((r) => (release = r));
+      let reversed!: () => void;
+      const reversedSignal = new Promise<void>((r) => (reversed = r));
+      const reversal = db.transaction(async (tx) => {
+        await reverseInvoicePayment(tx, company.id, paymentId);
+        reversed();
+        await hold; // drží zámek zálohy, dokud transakci nepotvrdíme
+      });
+      await reversedSignal;
+
+      const action = invoiceAction(req({ action: "tax_document" }), params(pf));
+      await new Promise((r) => setTimeout(r, 300));
+      release();
+      await reversal;
+
+      const res = await action;
+      expect(res.status).toBe(409);
+      const created = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.relatedDocumentId, pf), eq(invoices.docType, "tax_document")));
+      expect(created).toHaveLength(0);
+    });
+  });
+
+  describe("ručně zakládaný daňový doklad k přijaté platbě", () => {
+    const body = (extra: Record<string, unknown>) => ({
+      action: "issue",
+      docType: "tax_document",
+      number: `MAN${crypto.randomInt(10_000_000, 99_999_999)}`,
+      saveContact: false,
+      customer: { name: "Odběratel" },
+      issueDate: "2026-12-03",
+      duzp: "2026-12-03",
+      dueDate: "2026-12-17",
+      vatMode: "non_vat",
+      items: [{ description: "Záloha", quantityMilli: 1000, unitPriceMinor: 50000, vatRate: 0 }],
+      ...extra,
+    });
+
+    it("bez zapsané přijaté platby ho nelze vystavit", async () => {
+      const res = await createInvoice(req(body({})));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/datum přijetí platby/);
+    });
+
+    it("přijatá částka musí odpovídat dokladu a datum nesmí být v budoucnosti", async () => {
+      expect((await createInvoice(req(body({ receivedAt: "2026-12-02", receivedAmountMinor: 30000 })))).status).toBe(400);
+      expect((await createInvoice(req(body({ receivedAt: "2999-01-01", receivedAmountMinor: 50000 })))).status).toBe(400);
+    });
+
+    it("se zapsanou platbou uloží přijatou částku a datum přijetí", async () => {
+      const res = await createInvoice(req(body({ receivedAt: "2026-12-02", receivedAmountMinor: 50000 })));
+      expect(res.status).toBe(201);
+      const { id } = await res.json();
+      const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(doc).toMatchObject({ status: "issued", paidMinor: 50000, paidAt: "2026-12-02", spaydString: "" });
+    });
+
+    it("koncept bez platby lze uložit, ale vystavit až s datem přijetí", async () => {
+      const res = await createInvoice(req(body({ action: "draft" })));
+      expect(res.status).toBe(201);
+      const { id } = await res.json();
+      expect((await patchInvoice(req({ action: "issue" }), params(id))).status).toBe(400);
+      const ok = await patchInvoice(
+        req({ action: "issue", receivedAt: "2026-12-02", receivedAmountMinor: 50000 }),
+        params(id),
+      );
+      expect(ok.status).toBe(200);
+      const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+      expect(doc).toMatchObject({ status: "issued", paidMinor: 50000, paidAt: "2026-12-02" });
     });
   });
 

@@ -1,4 +1,4 @@
-import { documentHasPaymentQr } from "@/lib/domain/derived-document";
+import { documentHasPaymentQr, taxDocumentReceiptProblem } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
@@ -12,7 +12,7 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
+import { buildSpayd, czechAccountToIban, extractVariableSymbol, todayIso } from "@/lib/domain/czech";
 import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
 import {
   documentNumberProblem,
@@ -67,6 +67,9 @@ const patchSchema = z.object({
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).optional(),
   roundToWhole: z.boolean().optional(),
   showQr: z.boolean().optional(),
+  /** Daňový doklad k přijaté platbě: přijatá částka a datum přijetí. */
+  receivedAmountMinor: z.number().int().nullable().optional(),
+  receivedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   noteBefore: z.string().optional(),
   noteAfter: z.string().optional(),
   items: z.array(itemSchema).min(1).optional(),
@@ -267,6 +270,28 @@ export async function PATCH(
   const nextStatus =
     input.action === "issue" ? "issued" : existing.status;
 
+  // Daňový doklad k přijaté platbě musí nést zapsanou přijatou platbu celé své částky.
+  // U dokladu odvozeného ze zálohy pochází úhrada ze zálohy — uživatel ji tu nemění.
+  let taxReceipt: { paidMinor: number; paidAt: string | null } | null = null;
+  if (existing.docType === "tax_document") {
+    const derived = Boolean(existing.relatedDocumentId);
+    const paidMinor =
+      !derived && input.receivedAmountMinor !== undefined
+        ? (input.receivedAmountMinor ?? 0)
+        : existing.paidMinor;
+    const paidAt =
+      !derived && input.receivedAt !== undefined ? input.receivedAt : existing.paidAt;
+    const problem = taxDocumentReceiptProblem({
+      status: nextStatus,
+      totalMinor: totals.totalMinor,
+      receivedMinor: paidMinor,
+      receivedAt: paidAt,
+      today: todayIso(),
+    });
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    taxReceipt = { paidMinor, paidAt };
+  }
+
 
 
   // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
@@ -311,6 +336,7 @@ export async function PATCH(
         roundingMinor: totals.roundingMinor,
         totalMinor: totals.totalMinor,
         spaydString,
+        ...(taxReceipt ? { paidMinor: taxReceipt.paidMinor, paidAt: taxReceipt.paidAt } : {}),
         issuedAt:
           nextStatus === "issued" && !existing.issuedAt ? now : existing.issuedAt,
         updatedAt: now,

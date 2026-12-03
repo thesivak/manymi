@@ -98,3 +98,35 @@ export function paymentHistorySourceId(doc: {
   if (doc.docType === "invoice" && doc.proformaDeductionMinor > 0) return doc.relatedDocumentId;
   return null;
 }
+
+/**
+ * Ručně zakládaný / upravovaný daňový doklad k přijaté platbě je potvrzením přijaté úhrady,
+ * proto musí nést zapsanou přijatou částku a datum přijetí (koncept je může doplnit později).
+ * Přijatá částka musí odpovídat celkové částce dokladu a datum nesmí být v budoucnosti.
+ * Vrací chybovou hlášku, nebo null.
+ */
+export function taxDocumentReceiptProblem(input: {
+  status: string;
+  totalMinor: number;
+  receivedMinor: number | null | undefined;
+  receivedAt: string | null | undefined;
+  today: string;
+}): string | null {
+  const receivedAt = input.receivedAt?.slice(0, 10) || null;
+  const receivedMinor = input.receivedMinor ?? 0;
+  const hasReceipt = receivedAt !== null || receivedMinor !== 0;
+  if (input.status !== "issued" && !hasReceipt) return null;
+  if (!receivedAt || !/^\d{4}-\d{2}-\d{2}$/.test(receivedAt) || Number.isNaN(Date.parse(receivedAt))) {
+    return "Daňový doklad k přijaté platbě musí mít datum přijetí platby.";
+  }
+  if (receivedAt > input.today) {
+    return "Datum přijetí platby nesmí být v budoucnosti.";
+  }
+  if (receivedMinor <= 0) {
+    return "Daňový doklad k přijaté platbě musí mít zapsanou přijatou částku.";
+  }
+  if (receivedMinor !== input.totalMinor) {
+    return "Přijatá částka musí odpovídat celkové částce daňového dokladu.";
+  }
+  return null;
+}

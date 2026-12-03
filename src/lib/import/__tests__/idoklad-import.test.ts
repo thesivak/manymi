@@ -949,3 +949,14 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
     expect(() => buildBundleFromFiles([{ name: "balik.zip", bytes: zipped }])).toThrow(/Archiv „balik\.zip“: Excel „export\.xlsx“/);
   });
 });
+
+describe("import runner — identita řady při opakovaném importu", () => {
+  it("counter-only cestu použije jen při změněné identitě řady", async () => {
+    const { sequenceIdentityMatches } = await import("../runner");
+    const imported = { docType: "proforma", prefix: "F", year: 2026 };
+    expect(sequenceIdentityMatches({ ...imported }, imported)).toBe(true);
+    expect(sequenceIdentityMatches({ ...imported, prefix: "FF" }, imported)).toBe(false);
+    expect(sequenceIdentityMatches({ ...imported, year: 2027 }, imported)).toBe(false);
+    expect(sequenceIdentityMatches({ ...imported, docType: "invoice" }, imported)).toBe(false);
+  });
+});

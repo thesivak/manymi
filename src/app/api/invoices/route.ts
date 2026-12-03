@@ -1,4 +1,4 @@
-import { documentHasPaymentQr } from "@/lib/domain/derived-document";
+import { documentHasPaymentQr, taxDocumentReceiptProblem } from "@/lib/domain/derived-document";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -17,6 +17,7 @@ import {
   buildSpayd,
   czechAccountToIban,
   extractVariableSymbol,
+  todayIso,
 } from "@/lib/domain/czech";
 import {
   calculateInvoiceTotals,
@@ -91,6 +92,9 @@ const createInvoiceSchema = z.object({
   tags: z.array(z.string().trim()).optional().default([]),
   noteBefore: z.string().optional().default(""),
   noteAfter: z.string().optional().default(""),
+  /** Daňový doklad k přijaté platbě: přijatá částka a datum přijetí (povinné při vystavení). */
+  receivedAmountMinor: z.number().int().nullable().optional(),
+  receivedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   items: z.array(itemSchema).min(1, "Přidejte alespoň jednu položku dokladu."),
 });
 
@@ -248,6 +252,21 @@ export async function POST(req: Request) {
 
   const invoiceId = crypto.randomUUID();
   const status = input.action === "draft" ? "draft" : "issued";
+  // Daňový doklad k přijaté platbě bez zapsané přijaté platby by byl falešným potvrzením úhrady.
+  const taxReceipt =
+    docType === "tax_document"
+      ? { receivedMinor: input.receivedAmountMinor ?? 0, receivedAt: input.receivedAt ?? null }
+      : null;
+  if (taxReceipt) {
+    const problem = taxDocumentReceiptProblem({
+      status,
+      totalMinor: totals.totalMinor,
+      receivedMinor: taxReceipt.receivedMinor,
+      receivedAt: taxReceipt.receivedAt,
+      today: todayIso(),
+    });
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+  }
   // Prodejky (sales receipts) are paid immediately on issue
   const immediatePaidMinor =
     docType === "sales_receipt" && status === "issued" ? totals.totalMinor : 0;
@@ -375,10 +394,14 @@ export async function POST(req: Request) {
         vatTotalMinor: totals.vatTotalMinor,
         roundingMinor: totals.roundingMinor,
         totalMinor: totals.totalMinor,
-        paidMinor: immediatePaidMinor,
+        paidMinor: taxReceipt ? taxReceipt.receivedMinor : immediatePaidMinor,
         spaydString,
         issuedAt: status === "issued" ? now : null,
-        paidAt: immediatePaidMinor > 0 ? input.issueDate : null,
+        paidAt: taxReceipt
+          ? taxReceipt.receivedAt
+          : immediatePaidMinor > 0
+            ? input.issueDate
+            : null,
         createdAt: now,
         updatedAt: now,
       });

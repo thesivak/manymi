@@ -5,8 +5,10 @@ import {
   paymentHistorySourceId,
   planTaxDocument,
   taxDocumentNoteBefore,
+  taxDocumentReceiptProblem,
 } from "../derived-document";
-import { pdfTotalLabel } from "@/lib/pdf/invoice-pdf";
+import { pdfMetaCells, pdfTotalLabel } from "@/lib/pdf/invoice-pdf";
+import { formatDateCz } from "../money";
 
 const PROFORMA_NOTE = "Zasíláme Vám zálohovou fakturu (výzvu k platbě):";
 const proforma = { number: "Z920260001", noteBefore: PROFORMA_NOTE, currency: "CZK" };
@@ -50,6 +52,34 @@ describe("text dokladu: daňový doklad k přijaté platbě vs. zálohová faktu
     expect(pdfTotalLabel("tax_document", "en")).toBe("Total paid");
     expect(pdfTotalLabel("proforma", "cs")).toBe("Celkem k úhradě");
     expect(pdfTotalLabel("invoice", "cs")).toBe("Celkem k úhradě");
+    // Bez zapsané přijaté platby celé částky netvrdí „uhrazeno“.
+    expect(pdfTotalLabel("tax_document", "cs", { paidMinor: 0, totalMinor: 35_000_000 })).toBe("Celkem");
+    expect(pdfTotalLabel("tax_document", "cs", { paidMinor: 35_000_000, totalMinor: 35_000_000 })).toBe(
+      "Celkem uhrazeno",
+    );
+  });
+
+  it("PDF daňového dokladu ukazuje datum přijetí platby místo splatnosti", () => {
+    const base = {
+      issueDate: "2026-12-03",
+      duzp: "2026-12-03",
+      dueDate: "2026-12-17",
+      paidAt: "2026-12-02",
+      vatMode: "non_vat" as const,
+      paymentMethod: "bank_transfer",
+    };
+    const tax = pdfMetaCells({ ...base, docType: "tax_document" }, "cs");
+    expect(tax.map((c) => c.label)).toEqual(["Datum vystavení", "Datum přijetí platby", "Forma úhrady"]);
+    expect(tax[1].value).toBe(formatDateCz("2026-12-02"));
+    expect(JSON.stringify(tax)).not.toContain(formatDateCz("2026-12-17"));
+    expect(pdfMetaCells({ ...base, docType: "tax_document", paidAt: "2026-11-20T00:00:00.000Z" }, "en")[1]).toMatchObject({
+      label: "Payment received",
+      value: formatDateCz("2026-11-20"),
+    });
+
+    const proforma = pdfMetaCells({ ...base, docType: "proforma" }, "cs");
+    expect(proforma.map((c) => c.label)).toContain("Datum splatnosti");
+    expect(JSON.stringify(proforma)).toContain(formatDateCz("2026-12-17"));
   });
 
   it("daňový doklad k platbě nemá QR platbu (je už uhrazen)", () => {
@@ -86,6 +116,19 @@ describe("úhrada daňového dokladu k platbě", () => {
       expect(plan.status).toBe(409);
       expect(plan.error).toMatch(/jen z části \(300\sKč z 1\s000\sKč\)/);
     }
+  });
+
+  it("ručně zakládaný daňový doklad vyžaduje přijatou částku a datum", () => {
+    const base = { status: "issued", totalMinor: 50_000, today: "2026-12-03" };
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 0, receivedAt: null })).toMatch(/datum přijetí/);
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: null })).toMatch(/datum přijetí/);
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 0, receivedAt: "2026-12-02" })).toMatch(/přijatou částku/);
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 30_000, receivedAt: "2026-12-02" })).toMatch(/odpovídat/);
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: "2026-12-04" })).toMatch(/budoucnosti/);
+    expect(taxDocumentReceiptProblem({ ...base, receivedMinor: 50_000, receivedAt: "2026-12-02" })).toBeNull();
+    // Koncept bez platby je v pořádku, s neúplnou platbou ne.
+    expect(taxDocumentReceiptProblem({ ...base, status: "draft", receivedMinor: 0, receivedAt: null })).toBeNull();
+    expect(taxDocumentReceiptProblem({ ...base, status: "draft", receivedMinor: 0, receivedAt: "2026-12-02" })).not.toBeNull();
   });
 
   it("bez zapsané platby, k nevystavené záloze nebo k jinému dokladu odmítne", () => {

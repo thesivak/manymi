@@ -86,6 +86,18 @@ export interface ImportExecutionReport {
   warnings: string[];
 }
 
+/** Má uložená řada stále stejnou identitu (typ, prefix, rok) jako řada z importu? */
+export function sequenceIdentityMatches(
+  stored: { docType: string; prefix: string; year: number },
+  imported: { docType: string; prefix: string; year: number },
+): boolean {
+  return (
+    stored.docType === imported.docType &&
+    stored.prefix === imported.prefix &&
+    stored.year === imported.year
+  );
+}
+
 export async function executeImportBundle(params: {
   bundle: ManymiImportBundle;
   userId: string;
@@ -285,14 +297,20 @@ export async function executeImportBundle(params: {
         "sequence",
         `${seq.docType}:${seq.prefix}:${seq.year}`,
       );
-      // Opakovaný import: řada s tímto deterministickým id už existuje, i když ji uživatel mezitím
-      // upravil (jiný prefix → složený klíč by nekolidoval a INSERT by spadl na primárním klíči).
-      // Úpravy uživatele i odkazy dokladů na řadu zachováme, jen posuneme čítač za import.
+      // Opakovaný import: řada s tímto deterministickým id už existuje. Pokud ji uživatel mezitím
+      // upravil (jiný prefix/rok/typ), složený klíč by nekolidoval a INSERT by spadl na primárním
+      // klíči — úpravy uživatele i odkazy dokladů zachováme a jen posuneme čítač za import.
+      // Se stejnou identitou pokračujeme běžnou cestou níže (nepoužitá řada převezme formát).
       const [byId] = await db
-        .select({ id: numberSequences.id })
+        .select({
+          id: numberSequences.id,
+          docType: numberSequences.docType,
+          prefix: numberSequences.prefix,
+          year: numberSequences.year,
+        })
         .from(numberSequences)
         .where(and(eq(numberSequences.id, id), eq(numberSequences.companyId, companyId)));
-      if (byId) {
+      if (byId && !sequenceIdentityMatches(byId, seq)) {
         await db
           .update(numberSequences)
           .set({ nextNumber: sql`GREATEST(${numberSequences.nextNumber}, ${seq.nextNumber}::integer)` })

@@ -62,6 +62,9 @@ export interface InvoicePdfData {
   roundToWhole: boolean;
   showQr: boolean;
   spaydString: string;
+  /** Zapsaná úhrada dokladu — u daňového dokladu k platbě přijatá částka a datum přijetí. */
+  paidMinor?: number;
+  paidAt?: string | null;
   noteBefore: string;
   noteAfter: string;
   supplier: PartySnapshot;
@@ -93,6 +96,7 @@ const PDF_LABELS = {
     issueDate: "Datum vystavení",
     duzp: "DUZP",
     dueDate: "Datum splatnosti",
+    paidAt: "Datum přijetí platby",
     paymentMethod: "Forma úhrady",
     account: "Číslo účtu",
     iban: "IBAN",
@@ -122,6 +126,7 @@ const PDF_LABELS = {
     issueDate: "Issue date",
     duzp: "Tax point date",
     dueDate: "Due date",
+    paidAt: "Payment received",
     paymentMethod: "Payment method",
     account: "Account number",
     iban: "IBAN",
@@ -148,9 +153,40 @@ const PDF_LABELS = {
  * Popisek celkové částky. Daňový doklad k přijaté platbě potvrzuje už přijatou úhradu —
  * nesmí vyzývat k platbě („Celkem k úhradě“).
  */
-export function pdfTotalLabel(docType: SalesDocType, lang: "cs" | "en"): string {
+export function pdfTotalLabel(
+  docType: SalesDocType,
+  lang: "cs" | "en",
+  receipt?: { paidMinor?: number; totalMinor: number },
+): string {
   const t = PDF_LABELS[lang];
-  return docType === "tax_document" ? t.totalPaid : t.totalDue;
+  if (docType !== "tax_document") return t.totalDue;
+  // „Uhrazeno“ jen tehdy, když zapsaná přijatá částka odpovídá celkové částce dokladu.
+  if (receipt && receipt.paidMinor !== receipt.totalMinor) return t.total;
+  return t.totalPaid;
+}
+
+/**
+ * Pás s daty v hlavičce PDF. Daňový doklad k přijaté platbě nemá splatnost — místo ní
+ * ukazuje datum přijetí platby.
+ */
+export function pdfMetaCells(
+  data: Pick<InvoicePdfData, "docType" | "issueDate" | "duzp" | "dueDate" | "paidAt" | "vatMode" | "paymentMethod">,
+  lang: "cs" | "en",
+): Array<{ label: string; value: string; bold?: boolean }> {
+  const t = PDF_LABELS[lang];
+  const dateCell =
+    data.docType === "tax_document"
+      ? { label: t.paidAt, value: data.paidAt ? formatDateCz(data.paidAt.slice(0, 10)) : "—", bold: true }
+      : { label: t.dueDate, value: formatDateCz(data.dueDate), bold: true };
+  return [
+    { label: t.issueDate, value: formatDateCz(data.issueDate) },
+    ...(data.vatMode !== "non_vat" ? [{ label: t.duzp, value: formatDateCz(data.duzp) }] : []),
+    dateCell,
+    {
+      label: t.paymentMethod,
+      value: PAYMENT_METHOD_LABEL[lang][data.paymentMethod] ?? data.paymentMethod,
+    },
+  ];
 }
 
 const INK = "#0B1220";
@@ -312,17 +348,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
     y += 9;
 
-    const metaCells: Array<{ label: string; value: string; bold?: boolean }> = [
-      { label: t.issueDate, value: formatDateCz(data.issueDate) },
-      ...(data.vatMode !== "non_vat"
-        ? [{ label: t.duzp, value: formatDateCz(data.duzp) }]
-        : []),
-      { label: t.dueDate, value: formatDateCz(data.dueDate), bold: true },
-      {
-        label: t.paymentMethod,
-        value: PAYMENT_METHOD_LABEL[lang][data.paymentMethod] ?? data.paymentMethod,
-      },
-    ];
+    const metaCells = pdfMetaCells({ ...data, docType }, lang);
 
     const metaW = contentW / metaCells.length;
     metaCells.forEach((cell, i) => {
@@ -533,7 +559,15 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     doc.strokeColor(INK).lineWidth(1.5).moveTo(sumX, sy).lineTo(right, sy).stroke();
     sy += 10;
 
-    doc.font("Inter-Semi").fontSize(9).fillColor(MUTED).text(pdfTotalLabel(docType, lang), sumX, sy + 5);
+    doc.font("Inter-Semi").fontSize(9).fillColor(MUTED).text(
+      pdfTotalLabel(
+        docType,
+        lang,
+        data.paidMinor === undefined ? undefined : { paidMinor: data.paidMinor, totalMinor: totals.totalMinor },
+      ),
+      sumX,
+      sy + 5,
+    );
     doc
       .font("Archivo")
       .fontSize(20)
