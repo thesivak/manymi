@@ -1297,10 +1297,19 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
   };
   if (bankRows[0]) {
     const acc = bankRows[0];
+    const cleanAccNo = (acc.accountNumber ?? "").trim();
+    const cleanCode = (acc.bankCode ?? "").replace(/\D/g, "");
+    const formattedAccNo =
+      cleanAccNo &&
+      !cleanAccNo.includes("/") &&
+      !/^[A-Z]{2}\d{2}/i.test(cleanAccNo.replace(/\s+/g, "")) &&
+      /^\d{4}$/.test(cleanCode)
+        ? `${cleanAccNo}/${cleanCode}`
+        : cleanAccNo;
     bankSnapshot = {
       label: acc.label,
-      accountNumber: acc.accountNumber,
-      iban: acc.iban || czechAccountToIban(acc.accountNumber, acc.bankCode),
+      accountNumber: formattedAccNo,
+      iban: acc.iban || czechAccountToIban(formattedAccNo, acc.bankCode),
       swift: acc.swift,
     };
   } else if (bankSnapshot.accountNumber || bankSnapshot.iban) {
@@ -4093,10 +4102,19 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     if (!savedAcc) {
       throw new DocumentDomainError("Vybraný bankovní účet nepatří do aktivní firmy.", 400);
     }
+    const cleanAccNo = (savedAcc.accountNumber ?? "").trim();
+    const cleanCode = (savedAcc.bankCode ?? "").replace(/\D/g, "");
+    const formattedAccNo =
+      cleanAccNo &&
+      !cleanAccNo.includes("/") &&
+      !/^[A-Z]{2}\d{2}/i.test(cleanAccNo.replace(/\s+/g, "")) &&
+      /^\d{4}$/.test(cleanCode)
+        ? `${cleanAccNo}/${cleanCode}`
+        : cleanAccNo;
     nextBank = {
       label: savedAcc.label,
-      accountNumber: savedAcc.accountNumber,
-      iban: savedAcc.iban || czechAccountToIban(savedAcc.accountNumber, savedAcc.bankCode),
+      accountNumber: formattedAccNo,
+      iban: savedAcc.iban || czechAccountToIban(formattedAccNo, savedAcc.bankCode),
       swift: savedAcc.swift,
     };
   } else if (

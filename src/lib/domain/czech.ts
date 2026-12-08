@@ -409,9 +409,15 @@ export function validateBankAccountInput(input: {
       const number = effectiveIban.slice(14, 24).replace(/^0+/, "");
       const domestic = validateCzechBankAccount(`${prefix ? `${prefix}-` : ""}${number}/${bankCode}`);
       if (!domestic.ok) return domestic;
-      // Pokud je vyplněno i české accountNumber, musí projít validací a odpovídat IBANu
+      // Pokud je vyplněno i české accountNumber, musí projít validací a odpovídat IBANu.
+      // Starší / z iDokladu importované doklady mívají accountNumber bez "/kód banky"
+      // a kód banky nesou v CZ IBANu — bez lomítka doplníme kód banky z ověřeného IBANu
+      // a ověříme shodu IBANů (při explicitním "/kód" jej nikdy nepřepisujeme).
       if (rawAcc && rawAcc.replace(/\s+/g, "").toUpperCase() !== effectiveIban) {
-        const accCheck = validateCzechBankAccount(rawAcc);
+        const accCheck = validateCzechBankAccount(
+          rawAcc,
+          rawAcc.includes("/") ? undefined : bankCode,
+        );
         if (!accCheck.ok) return accCheck;
         if (accCheck.iban !== effectiveIban) {
           return { ok: false, error: "Zadaný IBAN neodpovídá zadanému číslu českého účtu." };

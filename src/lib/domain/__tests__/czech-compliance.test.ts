@@ -1952,6 +1952,31 @@ describe("Stormware POHODA XML, SPAYD/SEPA, EU DIČ, ADIS, Inbox ISDOC a RBAC", 
       expect(foreignOnly.iban).toBe("DE89370400440532013000");
     }
 
+    // 1b. Importovaný český doklad s accountNumber bez "/kód banky" + platný CZ IBAN:
+    // doplní kód banky z IBANu a znormalizuje na "6755832339/0800"
+    const bareWithCzIban = validateBankAccountInput({
+      accountNumber: "6755832339",
+      iban: "CZ6608000000006755832339",
+    });
+    expect(bareWithCzIban.ok).toBe(true);
+    if (bareWithCzIban.ok) {
+      expect(bareWithCzIban.accountNumber).toBe("6755832339/0800");
+      expect(bareWithCzIban.bankCode).toBe("0800");
+      expect(bareWithCzIban.iban).toBe("CZ6608000000006755832339");
+    }
+    // Explicitně zadaný jiný kód banky za lomítkem se NIKDY nepřepíše a zamítne se
+    const mismatchedBankCode = validateBankAccountInput({
+      accountNumber: "6755832339/2010",
+      iban: "CZ6608000000006755832339",
+    });
+    expect(mismatchedBankCode.ok).toBe(false);
+    // Odlišné číslo účtu bez lomítka oproti CZ IBANu se také zamítne
+    const mismatchedBareNumber = validateBankAccountInput({
+      accountNumber: "2000145399",
+      iban: "CZ6608000000006755832339",
+    });
+    expect(mismatchedBareNumber.ok).toBe(false);
+
     // 2. Aktivní kódy bank dle ČNB 256 (včetně 6600, 7101, 8610, 8620, 8660)
     for (const code of ["6600", "7101", "8610", "8620", "8660"]) {
       const accCheck = validateCzechBankAccount(`2000145399/${code}`);
