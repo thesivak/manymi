@@ -9,6 +9,7 @@ import {
   czechAccountToIban,
   extractVariableSymbol,
   isNonCzechEuVatId,
+  parseEmailRecipients,
   stripDepositPrefixFromItemDescription,
   validateBankAccountInput,
   validateCzechBankAccount,
@@ -1988,6 +1989,23 @@ describe("Stormware POHODA XML, SPAYD/SEPA, EU DIČ, ADIS, Inbox ISDOC a RBAC", 
     expect(stripDepositPrefixFromItemDescription("Záloha - konzultace")).toBe("Konzultace");
     expect(stripDepositPrefixFromItemDescription("Záloha")).toBe("Záloha");
     expect(stripDepositPrefixFromItemDescription("IT konzultace")).toBe("IT konzultace");
+
+    // 1d. Více příjemců e-mailu oddělených středníkem (;)
+    expect(parseEmailRecipients("a@firma.cz; b@firma.cz; A@FIRMA.CZ;")).toEqual({
+      ok: true,
+      recipients: ["a@firma.cz", "b@firma.cz"],
+    });
+    expect(parseEmailRecipients("fakturace@firma.cz")).toEqual({
+      ok: true,
+      recipients: ["fakturace@firma.cz"],
+    });
+    expect(parseEmailRecipients("a@firma.cz; neplatny").ok).toBe(false);
+    expect(parseEmailRecipients(" ; ").ok).toBe(false);
+    expect(
+      parseEmailRecipients(
+        Array.from({ length: 11 }, (_, i) => `u${i}@firma.cz`).join("; "),
+      ).ok,
+    ).toBe(false);
 
     // 2. Aktivní kódy bank dle ČNB 256 (včetně 6600, 7101, 8610, 8620, 8660)
     for (const code of ["6600", "7101", "8610", "8620", "8660"]) {

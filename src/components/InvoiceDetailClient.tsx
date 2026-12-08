@@ -34,7 +34,7 @@ import {
   type VatRegime,
 } from "@/lib/domain/tax";
 import type { InvoiceStatusInfo } from "@/lib/domain/invoice-status";
-import { todayIso } from "@/lib/domain/czech";
+import { parseEmailRecipients, todayIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -459,7 +459,12 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
 
   async function sendEmail(e: React.FormEvent) {
     e.preventDefault();
-    if (!emailTo.trim() || !emailModal) return;
+    if (!emailModal) return;
+    const parsed = parseEmailRecipients(emailTo);
+    if (!parsed.ok) {
+      toast.error(parsed.error);
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch(`/api/invoices/${invoice.id}/actions`, {
@@ -468,7 +473,7 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         body: JSON.stringify({
           action: "send_email",
           kind: emailModal,
-          recipientEmail: emailTo.trim(),
+          recipientEmail: parsed.recipients.join("; "),
         }),
       });
       const json = await res.json();
@@ -857,14 +862,20 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={sendEmail} className="grid gap-4">
-            <Input
-              type="email"
-              required
-              aria-label="E-mail příjemce"
-              placeholder="fakturace@odberatel.cz"
-              value={emailTo}
-              onChange={(e) => setEmailTo(e.target.value)}
-            />
+            <div className="grid gap-1.5">
+              <Input
+                type="text"
+                inputMode="email"
+                required
+                aria-label="E-mail příjemce"
+                placeholder="fakturace@odberatel.cz; ucetni@odberatel.cz"
+                value={emailTo}
+                onChange={(e) => setEmailTo(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                Více příjemců oddělte středníkem (;).
+              </p>
+            </div>
             <DialogFooter>
               <DialogClose asChild>
                 <Button type="button" variant="ghost">

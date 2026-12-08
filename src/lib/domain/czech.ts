@@ -733,3 +733,45 @@ export function stripDepositPrefixFromItemDescription(description: string): stri
   if (!stripped) return trimmed;
   return stripped.charAt(0).toUpperCase() + stripped.slice(1);
 }
+
+const SIMPLE_EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/;
+
+/**
+ * Rozparsuje seznam e-mailových příjemců oddělených středníkem (případně čárkou/novým řádkem),
+ * deduplikuje bez ohledu na velikost písmen a ověří každou adresu.
+ */
+export function parseEmailRecipients(
+  raw: string,
+  maxRecipients = 10,
+): { ok: true; recipients: string[] } | { ok: false; error: string } {
+  const parts = raw
+    .split(/[;,\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) {
+    return { ok: false, error: "Zadejte alespoň jednu e-mailovou adresu příjemce." };
+  }
+
+  const seen = new Set<string>();
+  const recipients: string[] = [];
+  for (const addr of parts) {
+    if (!SIMPLE_EMAIL_RE.test(addr)) {
+      return { ok: false, error: `Neplatná e-mailová adresa: „${addr}“.` };
+    }
+    const key = addr.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      recipients.push(addr);
+    }
+  }
+
+  if (recipients.length > maxRecipients) {
+    return {
+      ok: false,
+      error: `Lze zadat nejvýše ${maxRecipients} příjemců najednou.`,
+    };
+  }
+
+  return { ok: true, recipients };
+}
