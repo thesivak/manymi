@@ -13,6 +13,7 @@ import {
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { loadCompanyLogo } from "@/lib/company-logo-db";
 
 export async function GET(
   req: Request,
@@ -32,7 +33,7 @@ export async function GET(
     return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
   }
 
-  const [items, deductions, issuedSettlement] = await Promise.all([
+  const [items, deductions, issuedSettlement, logo] = await Promise.all([
     db
       .select()
       .from(invoiceItems)
@@ -50,6 +51,7 @@ export async function GET(
     inv.docType === "proforma" && inv.quoteStatus !== "converted"
       ? findIssuedSettlementForProforma(db, ctx.activeCompany.id, inv.id)
       : Promise.resolve(null),
+    loadCompanyLogo(ctx.activeCompany.id),
   ]);
   const effectiveQuoteStatus = issuedSettlement ? "converted" : inv.quoteStatus;
 
@@ -123,6 +125,7 @@ export async function GET(
     supplier: JSON.parse(inv.supplierSnapshotJson),
     customer: JSON.parse(inv.customerSnapshotJson),
     bank: JSON.parse(inv.bankSnapshotJson),
+    logo,
     items: items.map((it) => ({
       description: it.description,
       quantityMilli: it.quantityMilli,

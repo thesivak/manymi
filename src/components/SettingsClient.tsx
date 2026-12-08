@@ -42,10 +42,12 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { CompanyLogoUploader } from "@/components/CompanyLogoUploader";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
 import { McpConnectGuide } from "@/components/McpConnectGuide";
 import type { BankAccount, ClosedPeriod, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
+import { companyLogoUrl } from "@/lib/company-logo";
 
 interface ApiKeySummary {
   id: string;
@@ -638,6 +640,13 @@ export function SettingsClient({
         <form onSubmit={saveCompany} className="max-w-2xl space-y-4 pt-2">
           {!isOwner && <OwnerOnlyNote />}
           <fieldset disabled={!isOwner} className="min-w-0 space-y-4">
+            <CompanyLogoUploader
+              logoUrl={companyLogoUrl(company)}
+              companyName={company.name}
+              disabled={!isOwner}
+              onMessage={(message) => toast.success(message)}
+            />
+
             <div className="space-y-1.5">
               <Label htmlFor="s-ico">IČO</Label>
               <div className="flex gap-2.5">

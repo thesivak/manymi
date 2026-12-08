@@ -9,6 +9,7 @@ import { BrandMark, BrandWord } from "@/components/Brand";
 import { LegalFooter } from "@/components/LegalFooter";
 import { UserMenu, type UserMenuUser } from "@/components/auth/UserMenu";
 import { Button } from "@/components/ui/button";
+import { companyLogoUrl } from "@/lib/company-logo";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,7 @@ interface CompanySummary {
   dic: string;
   vatPayer: boolean;
   vatPeriod: string;
+  logoUpdatedAt?: string | null;
 }
 
 interface AppShellProps {
@@ -83,6 +85,8 @@ export function AppShell({
     : activeCompany.vatPeriod === "quarterly"
       ? "čtvrtletní plátce DPH"
       : "měsíční plátce DPH";
+
+  const activeLogoUrl = companyLogoUrl(activeCompany);
 
   const isOnboardingDashboard = pathname === "/" && !activeCompany.ico.trim();
   const isNewInvoicePage = pathname === "/faktury/nova";
@@ -189,7 +193,12 @@ export function AppShell({
         <div className="container flex min-h-11 flex-wrap items-center justify-between gap-3 py-2 text-[13.5px]">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 text-foreground">
-              <Building2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              {activeLogoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element -- soukromý obrázek z API, ne statický asset
+                <img src={activeLogoUrl} alt="" className="company-logo-mark" />
+              ) : (
+                <Building2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              )}
               {companies.length > 1 ? (
                 <Select
                   value={activeCompany.id}

@@ -54,6 +54,7 @@ import {
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { dbCompanyRefLookup } from "@/lib/permissions";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { loadCompanyLogo } from "@/lib/company-logo-db";
 
 export interface RecurringItemInput {
   description: string;
@@ -505,6 +506,7 @@ export async function generateInvoiceFromRecurring(
         noteAfter,
         supplier: supplierSnapshot,
         customer: JSON.parse(rec.customerSnapshotJson || "{}"),
+        logo: await loadCompanyLogo(company.id),
         bank: bank
           ? { label: bank.label, accountNumber: bank.accountNumber, iban, swift: bank.swift }
           : { label: "", accountNumber: "", iban: "", swift: "" },

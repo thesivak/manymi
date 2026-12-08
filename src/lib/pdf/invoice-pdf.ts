@@ -104,6 +104,18 @@ export interface InvoicePdfData {
   customer: PartySnapshot;
   bank: BankSnapshot;
   items: InvoicePdfItem[];
+  /** Logo dodavatele (PNG/JPEG) do hlavičky; bez něj se vypíše název firmy. */
+  logo?: { data: Buffer } | null;
+}
+
+/** Rámeček, do kterého se logo vejde se zachováním poměru stran (body PDF). */
+const LOGO_MAX_W = 170;
+const LOGO_MAX_H = 48;
+
+interface PdfKitImage {
+  width: number;
+  height: number;
+  orientation?: number;
 }
 
 const PAYMENT_METHOD_LABEL: Record<"cs" | "en", Record<string, string>> = {
@@ -478,12 +490,35 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
     // 1. Header: Supplier brand left, Document title + number right
     let y = 44;
-    doc
-      .font("Archivo")
-      .fontSize(15)
-      .fillColor(INK)
-      .text(data.supplier.name || "Dodavatel", left, y, { width: contentW * 0.5 });
-    const brandBottomY = doc.y;
+    let brandBottomY: number | null = null;
+    if (data.logo?.data?.length) {
+      try {
+        // `openImage` je veřejné API PDFKitu, jen chybí v @types/pdfkit.
+        const img = (doc as unknown as { openImage(src: Buffer): PdfKitImage }).openImage(
+          data.logo.data,
+        );
+        // JPEG s EXIF orientací 5–8 PDFKit otočí, takže se prohodí šířka a výška.
+        const rotated = (img.orientation ?? 1) > 4;
+        const natW = rotated ? img.height : img.width;
+        const natH = rotated ? img.width : img.height;
+        const scale = Math.min(LOGO_MAX_W / natW, LOGO_MAX_H / natH);
+        const w = natW * scale;
+        const h = natH * scale;
+        doc.image(img as unknown as Buffer, left, y, { width: w, height: h });
+        brandBottomY = y + h;
+      } catch {
+        // Poškozený obrázek nesmí shodit PDF — vypíše se název firmy.
+        brandBottomY = null;
+      }
+    }
+    if (brandBottomY === null) {
+      doc
+        .font("Archivo")
+        .fontSize(15)
+        .fillColor(INK)
+        .text(data.supplier.name || "Dodavatel", left, y, { width: contentW * 0.5 });
+      brandBottomY = doc.y;
+    }
 
     const docLabel = getDocumentPdfTitle(docType, vatStatus, vatRegime, lang);
     doc

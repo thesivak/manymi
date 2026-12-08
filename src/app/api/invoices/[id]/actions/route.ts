@@ -35,6 +35,7 @@ import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { loadCompanyLogo } from "@/lib/company-logo-db";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -276,6 +277,7 @@ export async function POST(
           supplier: JSON.parse(src.supplierSnapshotJson),
           customer: JSON.parse(src.customerSnapshotJson),
           bank: JSON.parse(src.bankSnapshotJson),
+          logo: await loadCompanyLogo(ctx.activeCompany.id),
           storedBreakdown: parseVatBreakdownSnapshot(src.vatBreakdownJson),
           advanceDeductions: deductions.map((d) => {
             const td = d.sourceTaxDocumentId ? dedTaxDocById.get(d.sourceTaxDocumentId) : undefined;

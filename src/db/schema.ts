@@ -384,7 +384,20 @@ export const companies = pgTable("companies", {
   annualPlanMinor: bigint("annual_plan_minor", { mode: "number" })
     .notNull()
     .default(450000000),
+  /** Čas posledního nahrání loga (null = firma logo nemá); slouží i k cache-bustingu URL. */
+  logoUpdatedAt: text("logo_updated_at"),
   createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/** Logo firmy (PNG/JPEG) — v DB jako base64 kvůli EU rezidenci dat, odděleně od `companies`. */
+export const companyLogos = pgTable("company_logos", {
+  companyId: text("company_id")
+    .primaryKey()
+    .references(() => companies.id, { onDelete: "cascade" }),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  contentBase64: text("content_base64").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
 
