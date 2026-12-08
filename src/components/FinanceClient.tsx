@@ -34,7 +34,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { suggestBankMatch } from "@/lib/domain/bank-matching";
+import type { LinkablePayment, suggestBankMatch } from "@/lib/domain/bank-matching";
 import type { BankAccount, BankTransaction, CashVoucher, Payment, bankAuditEvents } from "@/db/schema";
 
 interface RegisterWithBalance {
@@ -59,7 +59,7 @@ interface UnpaidInv {
 
 export function FinanceClient({
   transactions,
-  accounts, inboundUrl, suggestions, audit,
+  accounts, inboundUrl, suggestions, audit, linkable = {},
   unpaidInvoices,
   registers,
   vouchers,
@@ -71,6 +71,8 @@ export function FinanceClient({
   inboundUrl: string;
   suggestions: Record<string, ReturnType<typeof suggestBankMatch>>;
   audit: (typeof bankAuditEvents.$inferSelect)[];
+  /** Ručně zapsané úhrady (bez pohybu), na které lze nespárovaný příjem napojit. */
+  linkable?: Record<string, LinkablePayment[]>;
   unpaidInvoices: UnpaidInv[];
   registers: RegisterWithBalance[];
   vouchers: CashVoucher[];
@@ -292,10 +294,24 @@ export function FinanceClient({
 
   const unmatchedCount = transactions.filter((t) => t.matchStatus === "unmatched").length;
   const visibleTransactions = onlyUnmatched ? transactions.filter((t) => t.matchStatus === "unmatched") : transactions;
+  /** Nezaplacené faktury ve měně pohybu; návrhy párování jsou první. */
+  const invoicesForTx = (tx: BankTransaction) => {
+    const ids = suggestions[tx.id]?.suggestions.map((s) => s.invoiceId) ?? [];
+    const position = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+    return unpaidInvoices
+      .filter((inv) => inv.currency.toUpperCase() === tx.currency.toUpperCase())
+      .sort((a, b) => position(a.id) - position(b.id));
+  };
   const latestMatches = new Map<string, { excessMinor?: number }>();
+  const linkedToExisting = new Set<string>();
+  const seenMatch = new Set<string>();
   for (const event of audit) {
     if (["matched_auto", "matched_manual"].includes(event.action) && !latestMatches.has(event.transactionId)) {
       latestMatches.set(event.transactionId, JSON.parse(event.detailJson));
+    }
+    if (["matched_auto", "matched_manual", "matched_purchase", "linked_payment"].includes(event.action) && !seenMatch.has(event.transactionId)) {
+      seenMatch.add(event.transactionId);
+      if (event.action === "linked_payment") linkedToExisting.add(event.transactionId);
     }
   }
 
@@ -505,58 +521,15 @@ export function FinanceClient({
                       {formatCzk(tx.amountMinor, { currency: tx.currency })}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={tx.matchStatus === "matched" ? "default" : "outline"}>
-                        {tx.matchStatus === "matched" ? "Spárováno" : "K ručnímu výběru"}
+                      <Badge variant={tx.matchStatus === "matched" ? "default" : tx.matchStatus === "ignored" ? "secondary" : "outline"}>
+                        {tx.matchStatus === "matched" ? "Spárováno" : tx.matchStatus === "ignored" ? "Ignorováno" : "K ručnímu výběru"}
                       </Badge>
-                      {tx.matchStatus === "unmatched" && tx.direction === "credit" && <p className="text-xs text-muted-foreground mt-1">{tx.possibleDuplicate ? "Možná duplicitní platba — ověřte před ručním spárováním." : tx.manualOnly ? "Pouze ruční párování." : suggestions[tx.id]?.reason}</p>}
+                      {tx.matchStatus === "unmatched" && tx.direction === "credit" && <p className="text-xs text-muted-foreground mt-1">{tx.possibleDuplicate ? "Možná duplicitní platba — ověřte před ručním spárováním." : (linkable[tx.id]?.length ?? 0) > 0 && !suggestions[tx.id]?.invoiceId ? "Doklad už má ručně zapsanou úhradu — napojte ji na tento pohyb." : tx.manualOnly ? "Pouze ruční párování." : suggestions[tx.id]?.reason}</p>}
                       {tx.matchStatus === "matched" && Boolean(latestMatches.get(tx.id)?.excessMinor) && <p className="text-xs mt-1">Přeplatek: {formatCzk(latestMatches.get(tx.id)!.excessMinor!, { currency: tx.currency })}</p>}
                       {tx.matchStatus === "matched" && <p className="text-xs text-muted-foreground mt-1">{tx.matchedInvoiceId ? <a href={`/faktury/${tx.matchedInvoiceId}`} className="underline">Doklad a úhrada</a> : "Nákup"}</p>}
                     </TableCell>
                     <TableCell className="text-right">
-                      {tx.matchStatus === "unmatched" &&
-                      tx.direction === "credit" &&
-                      unpaidInvoices.length > 0 ? (
-                        <Select
-                          value=""
-                          disabled={busy}
-                          onValueChange={async (invoiceId) => {
-                            if (!invoiceId) return;
-                            if (
-                              tx.possibleDuplicate &&
-                              !(await confirm({
-                                title: "Spárovat možnou duplicitní platbu?",
-                                description: "Ověřili jste, že jde o samostatnou platbu, nikoli duplicitu?",
-                                confirmLabel: "Spárovat",
-                              }))
-                            ) {
-                              return;
-                            }
-                            await runBankAction(
-                              {
-                                kind: "pair_manual",
-                                transactionId: tx.id,
-                                invoiceId,
-                              },
-                              "Pohyb byl spárován s fakturou.",
-                            );
-                          }}
-                        >
-                          <SelectTrigger aria-label="Ručně spárovat s fakturou" className="h-8 w-52 ml-auto text-xs">
-                            <SelectValue placeholder="Spárovat s fakturou…" />
-                          </SelectTrigger>
-                          <SelectContent align="end">
-                          {[...unpaidInvoices].filter((inv) => inv.currency.toUpperCase() === tx.currency.toUpperCase()).sort((a, b) => {
-                            const ids = suggestions[tx.id]?.suggestions.map((s) => s.invoiceId) ?? [];
-                            const position = (id: string) => ids.includes(id) ? ids.indexOf(id) : ids.length;
-                            return position(a.id) - position(b.id);
-                          }).map((inv) => (
-                            <SelectItem key={inv.id} value={inv.id}>
-                              {suggestions[tx.id]?.suggestions.some((s) => s.invoiceId === inv.id) ? "Návrh: " : ""}{inv.number} · {inv.customerName} ({formatCzk(inv.remainingMinor, { currency: inv.currency })})
-                            </SelectItem>
-                          ))}
-                          </SelectContent>
-                        </Select>
-                      ) : tx.matchStatus === "matched" ? (
+                      {tx.matchStatus === "matched" ? (
                         <Button
                           type="button"
                           variant="ghost"
@@ -564,25 +537,127 @@ export function FinanceClient({
                           className="h-8 text-xs"
                           disabled={busy}
                           onClick={async () => {
+                            const linked = linkedToExisting.has(tx.id);
                             if (
-                              !(await confirm({
-                                title: "Zrušit spárování?",
-                                description:
-                                  "Úhrada vzniklá z tohoto pohybu bude odebrána a doklad se vrátí do stavu k úhradě.",
-                                confirmLabel: "Zrušit spárování",
-                                destructive: true,
-                              }))
+                              !(await confirm(
+                                linked
+                                  ? {
+                                      title: "Odpojit pohyb od úhrady?",
+                                      description: "Úhrada u dokladu zůstane zachována, pohyb se vrátí k párování.",
+                                      confirmLabel: "Odpojit",
+                                    }
+                                  : {
+                                      title: "Zrušit spárování?",
+                                      description:
+                                        "Úhrada vzniklá z tohoto pohybu bude odebrána a doklad se vrátí do stavu k úhradě.",
+                                      confirmLabel: "Zrušit spárování",
+                                      destructive: true,
+                                    },
+                              ))
                             ) {
                               return;
                             }
                             await runBankAction(
                               { kind: "unpair", transactionId: tx.id },
-                              "Spárování bylo zrušeno.",
+                              linked ? "Pohyb byl odpojen od úhrady." : "Spárování bylo zrušeno.",
                             );
                           }}
                         >
-                          Zrušit spárování
+                          {linkedToExisting.has(tx.id) ? "Odpojit" : "Zrušit spárování"}
                         </Button>
+                      ) : tx.matchStatus === "ignored" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs"
+                          disabled={busy}
+                          onClick={() => runBankAction({ kind: "unpair", transactionId: tx.id }, "Pohyb je znovu k párování.")}
+                        >
+                          Obnovit
+                        </Button>
+                      ) : tx.matchStatus === "unmatched" && !tx.paymentId ? (
+                        <div className="flex flex-col items-end gap-1">
+                          {tx.direction === "credit" && invoicesForTx(tx).length > 0 && (
+                            <Select
+                              value=""
+                              disabled={busy}
+                              onValueChange={async (invoiceId) => {
+                                if (!invoiceId) return;
+                                if (
+                                  tx.possibleDuplicate &&
+                                  !(await confirm({
+                                    title: "Spárovat možnou duplicitní platbu?",
+                                    description: "Ověřili jste, že jde o samostatnou platbu, nikoli duplicitu?",
+                                    confirmLabel: "Spárovat",
+                                  }))
+                                ) {
+                                  return;
+                                }
+                                await runBankAction(
+                                  { kind: "pair_manual", transactionId: tx.id, invoiceId },
+                                  "Pohyb byl spárován s fakturou.",
+                                );
+                              }}
+                            >
+                              <SelectTrigger aria-label="Ručně spárovat s fakturou" className="h-8 w-52 text-xs">
+                                <SelectValue placeholder="Spárovat s fakturou…" />
+                              </SelectTrigger>
+                              <SelectContent align="end">
+                                {invoicesForTx(tx).map((inv) => (
+                                  <SelectItem key={inv.id} value={inv.id}>
+                                    {suggestions[tx.id]?.suggestions.some((s) => s.invoiceId === inv.id) ? "Návrh: " : ""}{inv.number} · {inv.customerName} ({formatCzk(inv.remainingMinor, { currency: inv.currency })})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          {(linkable[tx.id]?.length ?? 0) > 0 && (
+                            <Select
+                              value=""
+                              disabled={busy}
+                              onValueChange={async (paymentId) => {
+                                if (!paymentId) return;
+                                await runBankAction(
+                                  { kind: "link_payment", transactionId: tx.id, paymentId },
+                                  "Pohyb byl napojen na existující úhradu.",
+                                );
+                              }}
+                            >
+                              <SelectTrigger aria-label="Napojit na existující úhradu" className="h-8 w-52 text-xs">
+                                <SelectValue placeholder="Napojit na existující úhradu…" />
+                              </SelectTrigger>
+                              <SelectContent align="end">
+                                {linkable[tx.id].map((p) => (
+                                  <SelectItem key={p.id} value={p.id}>
+                                    {p.label} · zapsáno {formatDateCz(p.paidAt)} ({formatCzk(p.amountMinor, { currency: p.currency })})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 text-xs"
+                            disabled={busy}
+                            onClick={async () => {
+                              if (
+                                !(await confirm({
+                                  title: "Ignorovat tento pohyb?",
+                                  description: "Pohyb se nebude párovat s doklady (např. vlastní převod nebo vklad). Lze to později vrátit tlačítkem Obnovit.",
+                                  confirmLabel: "Ignorovat",
+                                }))
+                              ) {
+                                return;
+                              }
+                              await runBankAction({ kind: "ignore", transactionId: tx.id }, "Pohyb je ignorován.");
+                            }}
+                          >
+                            Ignorovat
+                          </Button>
+                        </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}
@@ -601,7 +676,7 @@ export function FinanceClient({
             <Table><TableHeader><TableRow><TableHead>Čas</TableHead><TableHead>Akce</TableHead><TableHead>Podrobnosti</TableHead></TableRow></TableHeader>
               <TableBody>{audit.map((event) => <TableRow key={event.id}>
                 <TableCell className="num whitespace-nowrap">{new Date(event.createdAt).toLocaleString("cs-CZ")}</TableCell>
-                <TableCell>{{ imported: "Import", matched_auto: "Automatické spárování", matched_manual: "Ruční spárování", matched_purchase: "Spárování nákupu", unpaired: "Zrušení párování", payment_reversed: "Odebrání úhrady", deleted: "Smazání pohybu" }[event.action] ?? event.action}</TableCell>
+                <TableCell>{{ imported: "Import", matched_auto: "Automatické spárování", matched_manual: "Ruční spárování", matched_purchase: "Spárování nákupu", linked_payment: "Napojení na existující úhradu", unlinked_payment: "Odpojení od úhrady", ignored: "Ignorování pohybu", unpaired: "Zrušení párování", payment_reversed: "Odebrání úhrady", deleted: "Smazání pohybu" }[event.action] ?? event.action}</TableCell>
                 <TableCell><Collapsible><CollapsibleTrigger className="group inline-flex cursor-pointer items-center gap-1 text-xs">Zobrazit záznam<ChevronDown className="size-3 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" /></CollapsibleTrigger><CollapsibleContent><p className="text-xs break-all">{event.actor} · {event.transactionId}</p><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(JSON.parse(event.detailJson), null, 2)}</pre></CollapsibleContent></Collapsible></TableCell>
               </TableRow>)}</TableBody>
             </Table>

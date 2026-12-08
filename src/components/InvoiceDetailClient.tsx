@@ -37,7 +37,7 @@ import type { InvoiceStatusInfo } from "@/lib/domain/invoice-status";
 import { parseEmailRecipients, todayIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ConfirmDialog, useConfirm } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogClose,
@@ -69,6 +69,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { recordInvoicePaymentWithBankCheck } from "@/lib/invoice-payment-client";
 import { StatusBadge } from "./StatusBadge";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, InvoicePdfItem, PartySnapshot } from "@/lib/pdf/invoice-pdf";
@@ -190,6 +191,7 @@ interface InvoiceDetailProps {
 
 export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetailProps) {
   const router = useRouter();
+  const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Changes whenever anything printed on the PDF changes, so the preview refetches
@@ -338,17 +340,14 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
     }
     setBusy(true);
     try {
-      const res = await fetch(`/api/invoices/${invoice.id}/payments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountMinor: minor, paidAt, method, note }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast.error(json.error ?? "Nepodařilo se zapsat úhradu.");
+      const result = await recordInvoicePaymentWithBankCheck(invoice.id, { amountMinor: minor, paidAt, method, note }, confirm);
+      if (!result.ok) {
+        if (!result.cancelled) toast.error(result.error ?? "Nepodařilo se zapsat úhradu.");
       } else {
         setNote("");
-        toast.success(`Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
+        toast.success(result.paired
+          ? "Doklad byl spárován s platbou z banky."
+          : `Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
         router.refresh();
       }
     } catch {

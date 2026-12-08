@@ -10,8 +10,8 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { loadMatchDocuments } from "@/lib/bank-service";
-import { suggestBankMatch } from "@/lib/domain/bank-matching";
+import { loadLinkablePayments, loadMatchDocuments } from "@/lib/bank-service";
+import { linkablePaymentsFor, suggestBankMatch } from "@/lib/domain/bank-matching";
 import { invoicePaymentEligibility } from "@/lib/domain/settlement";
 import { isOwnerRole } from "@/lib/permissions";
 import { APP_URL } from "@/lib/site-urls";
@@ -23,7 +23,7 @@ export default async function FinancePage() {
   const ctx = await getAuthContext();
   if (!ctx) return null;
 
-  const [initialRegisters, txs, openInvoices, vouchers, allPayments, accounts, audit] = await Promise.all([
+  const [initialRegisters, txs, openInvoices, vouchers, allPayments, accounts, audit, linkablePayments] = await Promise.all([
     db
       .select()
       .from(cashRegisters)
@@ -47,6 +47,7 @@ export default async function FinancePage() {
       .orderBy(desc(payments.paidAt), desc(payments.createdAt)),
     db.select().from(bankAccounts).where(eq(bankAccounts.companyId, ctx.activeCompany.id)).orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.id)),
     db.select().from(bankAuditEvents).where(eq(bankAuditEvents.companyId, ctx.activeCompany.id)).orderBy(desc(bankAuditEvents.createdAt)).limit(100),
+    loadLinkablePayments(db, ctx.activeCompany.id),
   ]);
 
   let registers = initialRegisters;
@@ -83,6 +84,7 @@ export default async function FinancePage() {
       inboundUrl={`${APP_URL}/api/bank/inbound/${encodeURIComponent(ctx.activeCompany.id)}`}
       suggestions={Object.fromEntries(txs.filter((t) => t.matchStatus === "unmatched").map((t) => [t.id, suggestBankMatch(t, openInvoices)]))}
       audit={audit}
+      linkable={Object.fromEntries(txs.filter((t) => t.matchStatus === "unmatched" && !t.paymentId).map((t) => [t.id, linkablePaymentsFor(t, linkablePayments)]))}
       unpaidInvoices={openInvoices
         .filter((i) => invoicePaymentEligibility(i).ok && i.totalMinor > 0)
         .map((i) => ({

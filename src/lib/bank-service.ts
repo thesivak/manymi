@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   bankAccounts,
+  bankAuditEvents,
   bankTransactions,
   bankImportReceipts,
   contacts,
@@ -13,12 +14,13 @@ import {
   purchases,
 } from "@/db/schema";
 import { auditBank } from "./bank-audit";
-import { normalizeBankAccount, normalizeVs, suggestBankMatch } from "./domain/bank-matching";
+import { type LinkablePayment, normalizeBankAccount, normalizeVs, suggestBankMatch } from "./domain/bank-matching";
 import type { ParsedBankRow } from "./domain/bank-and-inbox";
 import {
   type DbTx,
   SettlementError,
   checkBankPairing,
+  normalizeCurrency,
   lockInvoice,
   nextPaidState,
   recordInvoicePayment,
@@ -128,6 +130,93 @@ export async function autoMatchCompany(companyId: string, actor: string) {
       if (await pairBankInvoice(tx, companyId, movement.id, actor, undefined, documents)) matchedCount++;
     }
     return matchedCount;
+  });
+}
+
+/**
+ * Příchozí bankovní úhrady zapsané ručně (bez bankovního pohybu), na které lze napojit
+ * později doručený pohyb — typicky doklad „označený jako zaplacený“ dřív, než přišlo oznámení z banky.
+ */
+export async function loadLinkablePayments(tx: DbTx | typeof db, companyId: string): Promise<LinkablePayment[]> {
+  const rows = await tx
+    .select({
+      id: payments.id, amountMinor: payments.amountMinor, currency: payments.currency,
+      paidAt: payments.paidAt, variableSymbol: payments.variableSymbol, invoiceNumber: invoices.number,
+    })
+    .from(payments)
+    .leftJoin(bankTransactions, and(eq(bankTransactions.paymentId, payments.id), eq(bankTransactions.companyId, companyId)))
+    .leftJoin(paymentAllocations, eq(paymentAllocations.paymentId, payments.id))
+    .leftJoin(invoices, and(eq(invoices.id, paymentAllocations.invoiceId), eq(invoices.companyId, companyId)))
+    .where(and(
+      eq(payments.companyId, companyId), eq(payments.direction, "in"),
+      eq(payments.method, "bank_transfer"), isNull(bankTransactions.id),
+    ))
+    .orderBy(asc(payments.id));
+  const byId = new Map<string, LinkablePayment & { numbers: string[] }>();
+  for (const row of rows) {
+    const entry = byId.get(row.id) ?? { ...row, currency: normalizeCurrency(row.currency), label: "", numbers: [] };
+    if (row.invoiceNumber && !entry.numbers.includes(row.invoiceNumber)) entry.numbers.push(row.invoiceNumber);
+    byId.set(row.id, entry);
+  }
+  return [...byId.values()].map(({ numbers, ...p }) => ({
+    id: p.id, amountMinor: p.amountMinor, currency: p.currency, paidAt: p.paidAt, variableSymbol: p.variableSymbol,
+    label: numbers.join(", ") || "Úhrada bez dokladu",
+  }));
+}
+
+/** Zamkne nespárovaný pohyb firmy (volající drží zámek banky firmy). */
+async function lockOpenMovement(tx: DbTx, companyId: string, transactionId: string) {
+  const [movement] = await tx.select().from(bankTransactions)
+    .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId))).for("update");
+  if (!movement) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
+  if (movement.matchStatus !== "unmatched" || movement.paymentId) {
+    throw new SettlementError("Bankovní pohyb je již spárovaný nebo ignorovaný.", 409);
+  }
+  return movement;
+}
+
+/**
+ * Napojí nespárovaný příchozí pohyb na už existující úhradu (stejná částka a měna).
+ * Nevzniká nová úhrada, doklad se tedy nezaplatí dvakrát.
+ */
+export async function linkBankPayment(companyId: string, transactionId: string, paymentId: string, actor: string) {
+  return db.transaction(async (tx) => {
+    await lockCompanyBank(tx, companyId);
+    const movement = await lockOpenMovement(tx, companyId, transactionId);
+    if (movement.direction !== "credit") throw new SettlementError("Na úhradu lze napojit jen příchozí platbu.", 409);
+    const [payment] = await tx.select().from(payments)
+      .where(and(eq(payments.id, paymentId), eq(payments.companyId, companyId))).for("update");
+    if (!payment || payment.direction !== "in") throw new SettlementError("Úhrada nenalezena.", 404);
+    if (payment.method !== "bank_transfer") throw new SettlementError("Na bankovní pohyb lze napojit jen úhradu převodem.", 409);
+    const [taken] = await tx.select({ id: bankTransactions.id }).from(bankTransactions)
+      .where(and(eq(bankTransactions.paymentId, payment.id), eq(bankTransactions.companyId, companyId))).limit(1);
+    if (taken) throw new SettlementError("Úhrada je už napojená na jiný bankovní pohyb.", 409);
+    if (payment.amountMinor !== movement.amountMinor || normalizeCurrency(payment.currency) !== normalizeCurrency(movement.currency)) {
+      throw new SettlementError("Částka nebo měna úhrady neodpovídá bankovnímu pohybu.", 409);
+    }
+    const allocs = await tx.select({ invoiceId: paymentAllocations.invoiceId }).from(paymentAllocations)
+      .where(eq(paymentAllocations.paymentId, payment.id));
+    const invoiceIds = [...new Set(allocs.map((a) => a.invoiceId))];
+    const matchedInvoiceId = invoiceIds.length === 1 ? invoiceIds[0] : payment.originInvoiceId;
+    await tx.update(bankTransactions)
+      .set({ matchStatus: "matched", matchedInvoiceId, matchedPurchaseId: null, paymentId: payment.id })
+      .where(and(eq(bankTransactions.id, movement.id), eq(bankTransactions.companyId, companyId)));
+    await auditBank(tx, companyId, movement.id, "linked_payment", actor, {
+      paymentId: payment.id, invoiceIds, amountMinor: movement.amountMinor, currency: movement.currency,
+      paymentPaidAt: payment.paidAt, bookedAt: movement.bookedAt,
+    });
+    return { paymentId: payment.id };
+  });
+}
+
+/** Označí pohyb jako ignorovaný (např. vlastní převod, vklad, platba bez dokladu). Vrací se přes „unpair“. */
+export async function ignoreBankTransaction(companyId: string, transactionId: string, actor: string) {
+  return db.transaction(async (tx) => {
+    await lockCompanyBank(tx, companyId);
+    const movement = await lockOpenMovement(tx, companyId, transactionId);
+    await tx.update(bankTransactions).set({ matchStatus: "ignored" })
+      .where(and(eq(bankTransactions.id, movement.id), eq(bankTransactions.companyId, companyId)));
+    await auditBank(tx, companyId, movement.id, "ignored", actor, { amountMinor: movement.amountMinor, currency: movement.currency });
   });
 }
 
@@ -331,8 +420,6 @@ export async function unpairBankTransaction(
           return;
         }
 
-        await auditBank(tx, companyId, btx.id, "unpaired", actor, btx);
-
         const reset = {
           matchStatus: "unmatched",
           manualOnly: true,
@@ -340,6 +427,25 @@ export async function unpairBankTransaction(
           matchedPurchaseId: null,
           paymentId: null,
         };
+
+        // Pohyb napojený na už existující úhradu jen odpojíme — úhrada u dokladu zůstává.
+        const [lastMatch] = await tx
+          .select({ action: bankAuditEvents.action, detailJson: bankAuditEvents.detailJson })
+          .from(bankAuditEvents)
+          .where(and(
+            eq(bankAuditEvents.companyId, companyId), eq(bankAuditEvents.transactionId, btx.id),
+            inArray(bankAuditEvents.action, ["matched_auto", "matched_manual", "matched_purchase", "linked_payment"]),
+          ))
+          .orderBy(desc(bankAuditEvents.createdAt))
+          .limit(1);
+        if (lastMatch?.action === "linked_payment" &&
+          (JSON.parse(lastMatch.detailJson) as { paymentId?: string }).paymentId === btx.paymentId) {
+          await auditBank(tx, companyId, btx.id, "unlinked_payment", actor, btx);
+          await tx.update(bankTransactions).set(reset).where(eq(bankTransactions.id, btx.id));
+          return;
+        }
+
+        await auditBank(tx, companyId, btx.id, "unpaired", actor, btx);
 
         if (btx.matchedPurchaseId) {
           const [p] = await tx

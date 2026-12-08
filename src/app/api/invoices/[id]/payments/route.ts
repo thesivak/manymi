@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { invoices, paymentAllocations } from "@/db/schema";
+import { bankTransactions, invoices, paymentAllocations } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { waitingMovementsForDocument } from "@/lib/domain/bank-matching";
 import { checkDailyCashLimit } from "@/lib/domain/cash-limit";
 import { todayIso } from "@/lib/domain/czech";
 import {
@@ -25,6 +26,8 @@ const createPaymentSchema = z.object({
     .optional(),
   method: z.enum(["bank_transfer", "cash", "card"]).default("bank_transfer"),
   note: z.string().trim().optional().default(""),
+  /** Uživatel potvrdil, že úhradu chce zapsat ručně i přes čekající bankovní pohyb se stejným VS. */
+  ignoreBankMovements: z.boolean().optional().default(false),
 });
 
 function settlementErrorResponse(err: unknown) {
@@ -57,6 +60,39 @@ export async function POST(
 
   const companyId = ctx.activeCompany.id;
   const paidAt = parsed.data.paidAt ?? todayIso();
+
+  // Ruční úhrada převodem, ke které už na účtu čeká nespárovaná platba: nabídneme spárování,
+  // jinak by doklad měl úhradu bez pohybu a pohyb by zůstal viset.
+  if (parsed.data.method === "bank_transfer" && !parsed.data.ignoreBankMovements) {
+    const [doc] = await db
+      .select({ currency: invoices.currency, variableSymbol: invoices.variableSymbol, totalMinor: invoices.totalMinor })
+      .from(invoices)
+      .where(and(eq(invoices.id, id), eq(invoices.companyId, companyId)));
+    if (doc && doc.totalMinor > 0) {
+      const open = await db
+        .select()
+        .from(bankTransactions)
+        .where(and(
+          eq(bankTransactions.companyId, companyId),
+          eq(bankTransactions.direction, "credit"),
+          eq(bankTransactions.matchStatus, "unmatched"),
+        ));
+      const waiting = waitingMovementsForDocument(doc, open);
+      if (waiting.length > 0) {
+        return NextResponse.json(
+          {
+            error: "Na účtu čeká nespárovaná platba se stejným variabilním symbolem.",
+            code: "unmatched_bank_movement",
+            movements: waiting.map((m) => ({
+              id: m.id, bookedAt: m.bookedAt, amountMinor: m.amountMinor, currency: m.currency,
+              counterpartyName: m.counterpartyName, variableSymbol: m.variableSymbol,
+            })),
+          },
+          { status: 409 },
+        );
+      }
+    }
+  }
 
   try {
     const result = await db.transaction(async (tx) => {

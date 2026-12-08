@@ -13,7 +13,9 @@ import { parseBankCsvStatement } from "@/lib/domain/bank-and-inbox";
 import { auditBank } from "@/lib/bank-audit";
 import {
   autoMatchCompany,
+  ignoreBankTransaction,
   ingestBankRows,
+  linkBankPayment,
   loadMatchDocuments,
   lockCompanyBank,
   pairBankInvoice,
@@ -292,6 +294,16 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true, ...result });
       }
       return NextResponse.json({ error: "Chybí doklad ke spárování." }, { status: 400 });
+    }
+
+    if (body.kind === "link_payment" && typeof body.transactionId === "string" && typeof body.paymentId === "string" && body.paymentId) {
+      const result = await linkBankPayment(companyId, body.transactionId, body.paymentId, ctx.userId);
+      return NextResponse.json({ ok: true, ...result });
+    }
+
+    if (body.kind === "ignore" && typeof body.transactionId === "string") {
+      await ignoreBankTransaction(companyId, body.transactionId, ctx.userId);
+      return NextResponse.json({ ok: true });
     }
 
     if (body.kind === "unpair" && typeof body.transactionId === "string") {
