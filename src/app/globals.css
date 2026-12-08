@@ -265,12 +265,14 @@
 .brand__i::after {
   content: "";
   position: absolute;
-  left: 50%;
+  /* +0.02em: the word's -0.04em letter-spacing trims the ı box on the right,
+     so its 50% sits left of the stem's centre. */
+  left: calc(50% + 0.02em);
   top: 0.04em;
   width: 0.16em;
   height: 0.16em;
   background: var(--brand-dot, #15803d);
-  transform: translateX(-56%);
+  transform: translateX(-50%);
 }
 .mainnav {
   display: flex;
