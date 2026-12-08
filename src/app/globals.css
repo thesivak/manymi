@@ -1740,11 +1740,13 @@
   .app-mobile-nav a { display: flex; align-items: center; min-height: 44px; padding-inline: 12px; border-bottom: var(--hair); text-decoration: none; }
   .app-mobile-nav a[aria-current="page"] { font-weight: 700; border-bottom-color: var(--ink); }
   .app-thumb-action { display: inline-flex; position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 30; border-color: var(--ink); min-height: 48px; }
-  .app-context > .container { min-height: 44px; gap: 0; }
-  .app-context > .container > div { gap: 0 12px; }
+  .app-shell:has(form) .app-thumb-action { display: none; }
+  .app-context { overflow-x: clip; }
+  .app-context > .container { min-height: 44px; gap: 8px; max-width: 100%; overflow: hidden; }
+  .app-context > .container > div { gap: 0 8px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
   .app-context > .container > div > span:nth-child(2) { display: none; }
-  .app-context strong { display: block; max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .app-context a { min-height: 44px; }
+  .app-context strong { display: block; max-width: 38vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-context a { min-height: 44px; white-space: nowrap; font-size: 12px; }
   .app-shell .page-head { padding-block: 24px 16px; gap: 12px; }
   .app-shell .eyebrow { margin-bottom: 8px; }
   .app-shell .actions { gap: 8px; }

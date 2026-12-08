@@ -58,9 +58,12 @@ export function CatalogClient({
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"items" | "stock" | "sales">("items");
+  const [query, setQuery] = useState("");
   const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [formError, setFormError] = useState("");
 
   const [form, setForm] = useState({
     name: "",
@@ -86,45 +89,110 @@ export function CatalogClient({
     setTimeout(() => setToast(""), 3200);
   }
 
-  async function createItem(e: React.FormEvent) {
+  function openNewItem() {
+    setEditingId(null);
+    setFormError("");
+    setForm({
+      name: "",
+      sku: "",
+      ean: "",
+      unit: "ks",
+      priceCzk: "",
+      priceType: "without_vat",
+      vatRate: 21,
+      trackStock: false,
+      initialStock: "0",
+    });
+    setTab("items");
+    setShowForm(true);
+  }
+
+  function openEditItem(it: CatalogItem) {
+    setEditingId(it.id);
+    setFormError("");
+    setForm({
+      name: it.name,
+      sku: it.sku,
+      ean: it.ean,
+      unit: it.unit,
+      priceCzk: (it.unitPriceMinor / 100).toFixed(2).replace(".", ","),
+      priceType: it.priceType,
+      vatRate: it.vatRate,
+      trackStock: it.trackStock,
+      initialStock: String(it.stockQuantityMilli / 1000),
+    });
+    setTab("items");
+    setShowForm(true);
+  }
+
+  async function saveItem(e: React.FormEvent) {
     e.preventDefault();
+    setFormError("");
+    const rawPriceStr = form.priceCzk.trim();
+    const cleanedNum = Number(rawPriceStr.replace(/\s+/g, "").replace(",", "."));
+    if (rawPriceStr !== "" && (!Number.isFinite(cleanedNum) || cleanedNum < 0)) {
+      setFormError("Jednotková cena položky musí být nezáporné číslo.");
+      return;
+    }
+    const unitPriceMinor = rawPriceStr === "" ? 0 : parseCzechAmountToMinor(rawPriceStr);
+    if (unitPriceMinor < 0) {
+      setFormError("Jednotková cena položky musí být nezáporné číslo.");
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch("/api/catalog", {
-        method: "POST",
+        method: editingId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(editingId ? { id: editingId } : {}),
           name: form.name,
           sku: form.sku,
           ean: form.ean,
           unit: form.unit,
-          unitPriceMinor: parseCzechAmountToMinor(form.priceCzk),
+          unitPriceMinor,
           priceType: form.priceType,
           vatRate: form.vatRate,
           trackStock: form.trackStock,
           stockQuantityMilli: form.trackStock ? parseCzechQuantityToMilli(form.initialStock) : 0,
         }),
       });
-      if (res.ok) {
-        setShowForm(false);
-        setForm({
-          name: "",
-          sku: "",
-          ean: "",
-          unit: "ks",
-          priceCzk: "",
-          priceType: "without_vat",
-          vatRate: 21,
-          trackStock: false,
-          initialStock: "0",
-        });
-        showToast("Položka byla přidána do ceníku.");
-        router.refresh();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFormError(json.error ?? "Položku ceníku se nepodařilo uložit.");
+        return;
       }
+      setShowForm(false);
+      setEditingId(null);
+      setForm({
+        name: "",
+        sku: "",
+        ean: "",
+        unit: "ks",
+        priceCzk: "",
+        priceType: "without_vat",
+        vatRate: 21,
+        trackStock: false,
+        initialStock: "0",
+      });
+      showToast(editingId ? "Položka ceníku byla upravena." : "Položka byla přidána do ceníku.");
+      router.refresh();
+    } catch {
+      setFormError("Chyba spojení se serverem.");
     } finally {
       setBusy(false);
     }
   }
+
+  const filteredItems = items.filter((it) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      it.name.toLowerCase().includes(q) ||
+      it.sku.toLowerCase().includes(q) ||
+      it.ean.toLowerCase().includes(q)
+    );
+  });
 
   async function recordMovement(e: React.FormEvent) {
     e.preventDefault();
@@ -164,8 +232,11 @@ export function CatalogClient({
           <Button
             type="button"
             onClick={() => {
-              setTab("items");
-              setShowForm((v) => !v);
+              if (showForm && !editingId) {
+                setShowForm(false);
+              } else {
+                openNewItem();
+              }
             }}
           >
             <Plus className="size-4" />
@@ -193,10 +264,17 @@ export function CatalogClient({
       {showForm && tab === "items" && (
         <Card className="mb-6 border-foreground">
           <CardHeader className="pb-4">
-            <CardTitle className="text-lg">Nová položka ceníku</CardTitle>
+            <CardTitle className="text-lg">
+              {editingId ? "Upravit položku ceníku" : "Nová položka ceníku"}
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={createItem} className="space-y-4">
+            <form onSubmit={saveItem} className="space-y-4">
+              {formError && (
+                <p role="alert" className="text-sm font-medium text-destructive">
+                  {formError}
+                </p>
+              )}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="cat-name">Název</Label>
@@ -271,7 +349,7 @@ export function CatalogClient({
                   />
                   Sledovat stav skladu
                 </label>
-                {form.trackStock && (
+                {form.trackStock && !editingId && (
                   <label className="inline-flex items-center gap-2 text-sm">
                     Počáteční množství:
                     <Input
@@ -285,7 +363,7 @@ export function CatalogClient({
 
               <div className="flex items-center gap-3 pt-1">
                 <Button type="submit" disabled={busy}>
-                  Přidat položku
+                  {editingId ? "Uložit změny" : "Přidat položku"}
                 </Button>
                 <Button type="button" variant="ghost" onClick={() => setShowForm(false)}>
                   Zrušit
@@ -304,49 +382,83 @@ export function CatalogClient({
             </p>
           </Card>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Položka</TableHead>
-                <TableHead>Kód / EAN</TableHead>
-                <TableHead className="text-right">Stav skladu</TableHead>
-                <TableHead className="text-right">Cena / MJ</TableHead>
-                <TableHead className="text-right">DPH</TableHead>
-                <TableHead className="text-right">Akce</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((it) => (
-                <TableRow key={it.id}>
-                  <TableCell className="font-semibold">{it.name}</TableCell>
-                  <TableCell className="mono text-xs text-muted-foreground">
-                    {[it.sku, it.ean].filter(Boolean).join(" · ") || "—"}
-                  </TableCell>
-                  <TableCell className="text-right num">
-                    {it.trackStock
-                      ? `${formatQuantity(it.stockQuantityMilli)} ${it.unit}`
-                      : "nesledováno"}
-                  </TableCell>
-                  <TableCell className="text-right font-bold num">
-                    {formatCzk(it.unitPriceMinor, { currency: it.currency })} / {it.unit}
-                  </TableCell>
-                  <TableCell className="text-right num">{it.vatRate} %</TableCell>
-                  <TableCell className="text-right">
-                    <button
-                      type="button"
-                      className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                      onClick={async () => {
-                        await fetch(`/api/catalog?id=${it.id}`, { method: "DELETE" });
-                        router.refresh();
-                      }}
-                    >
-                      Smazat
-                    </button>
-                  </TableCell>
+          <div className="space-y-4">
+            <div className="max-w-sm">
+              <Input
+                type="search"
+                aria-label="Hledat v ceníku"
+                placeholder="Hledat podle názvu, SKU nebo EAN…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Položka</TableHead>
+                  <TableHead>Kód / EAN</TableHead>
+                  <TableHead className="text-right">Stav skladu</TableHead>
+                  <TableHead className="text-right">Cena / MJ</TableHead>
+                  <TableHead className="text-right">DPH</TableHead>
+                  <TableHead className="text-right">Akce</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {filteredItems.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="text-muted-foreground">
+                      Žádná položka neodpovídá hledání „{query}“.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredItems.map((it) => (
+                    <TableRow key={it.id}>
+                      <TableCell className="font-semibold">{it.name}</TableCell>
+                      <TableCell className="mono text-xs text-muted-foreground">
+                        {[it.sku, it.ean].filter(Boolean).join(" · ") || "—"}
+                      </TableCell>
+                      <TableCell className="text-right num">
+                        {it.trackStock
+                          ? `${formatQuantity(it.stockQuantityMilli)} ${it.unit}`
+                          : "nesledováno"}
+                      </TableCell>
+                      <TableCell className="text-right font-bold num">
+                        {formatCzk(it.unitPriceMinor, { currency: it.currency })} / {it.unit}
+                      </TableCell>
+                      <TableCell className="text-right num">{it.vatRate} %</TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-3">
+                          <button
+                            type="button"
+                            className="text-xs underline underline-offset-4 cursor-pointer"
+                            onClick={() => openEditItem(it)}
+                          >
+                            Upravit
+                          </button>
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            onClick={async () => {
+                              if (!window.confirm(`Opravdu smazat položku „${it.name}“ z ceníku?`)) return;
+                              const res = await fetch(`/api/catalog?id=${it.id}`, { method: "DELETE" });
+                              if (res.ok) {
+                                showToast(`Položka „${it.name}“ byla smazána.`);
+                                router.refresh();
+                              } else {
+                                showToast("Položku se nepodařilo smazat.");
+                              }
+                            }}
+                          >
+                            Smazat
+                          </button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
         ))}
 
       {tab === "stock" && (

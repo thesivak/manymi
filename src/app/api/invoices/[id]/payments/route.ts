@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { invoices, paymentAllocations } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { checkDailyCashLimit } from "@/lib/domain/cash-limit";
 import { todayIso } from "@/lib/domain/czech";
 import {
   SettlementError,
@@ -14,6 +15,7 @@ import {
   reverseInvoicePayment,
   validatePaymentAmount,
 } from "@/lib/domain/settlement";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const createPaymentSchema = z.object({
   amountMinor: z.number().int().positive("Částka úhrady musí být kladná."),
@@ -40,6 +42,8 @@ export async function POST(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
 
   const { id } = await context.params;
   const body = await req.json().catch(() => null);
@@ -68,6 +72,31 @@ export async function POST(
       );
       if (amountError) throw new SettlementError(amountError);
 
+      // § 4 zákona č. 254/2004 Sb.: denní součet hotovostních plateb vůči protistraně max. 270 000 Kč
+      if (parsed.data.method === "cash") {
+        let custName = "";
+        let custIco = "";
+        try {
+          const parsedCust = JSON.parse(inv.customerSnapshotJson) as { name?: string; ico?: string };
+          custName = parsedCust.name ?? "";
+          custIco = parsedCust.ico ?? "";
+        } catch {
+          custName = "";
+        }
+        const cashCheck = await checkDailyCashLimit(tx, {
+          companyId,
+          date: paidAt,
+          amountMinor: parsed.data.amountMinor,
+          currency: inv.currency,
+          direction: inv.totalMinor < 0 ? "out" : "in",
+          counterpartyName: custName,
+          counterpartyIco: custIco,
+        });
+        if (!cashCheck.ok) {
+          throw new SettlementError(cashCheck.error, 400);
+        }
+      }
+
       return recordInvoicePayment(tx, {
         companyId,
         invoice: inv,
@@ -93,6 +122,8 @@ export async function DELETE(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const { id } = await context.params;
   const url = new URL(req.url);
   const paymentId = url.searchParams.get("paymentId");

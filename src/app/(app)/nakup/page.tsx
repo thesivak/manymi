@@ -37,6 +37,7 @@ export default async function PurchasesPage() {
         return {
           id: p.id,
           docType: p.docType,
+          status: p.status,
           number: p.number,
           externalNumber: p.externalNumber,
           supplierName: sup.name || "—",

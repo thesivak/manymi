@@ -928,6 +928,7 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
       contactExternalId: null,
       sequenceExternalId: null,
       relatedExternalId: null,
+      settledProformaExternalIds: [],
       recurringExternalId: null,
       proformaDeductionMinor: 0,
       exportedAt: null,
@@ -1012,5 +1013,773 @@ describe("iDoklad import — souborový import (pro všechny tarify bez API)", (
     );
     const zipped = zipSync({ "export.xlsx": xlsx });
     expect(() => buildBundleFromFiles([{ name: "balik.zip", bytes: zipped }])).toThrow(/Archiv „balik\.zip“: Excel „export\.xlsx“/);
+  });
+
+  it("iDoklad API mapper zachová AccountedByInvoiceId, číselné ProformaInvoices, součet záloh, DocumentType=10/6/4/3/2 i pokladní Person/PairedDocument", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Name: "Test s.r.o.", IdentificationNumber: "12345678", VatIdentificationNumber: "CZ12345678" },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      countries: [{ Id: 1, Name: "Česká republika", Code: "CZ" }],
+      paymentOptions: [{ Id: 1, Name: "Převodem", Code: "bank" }],
+      constantSymbols: [{ Id: 1, Code: "0308" }],
+      banks: [],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Klient A" }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 101, DocumentNumber: "ZF-1", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, AccountedByInvoiceId: 500, Prices: { TotalWithVat: 200 } },
+        { Id: 102, DocumentNumber: "ZF-2", DateOfIssue: "2026-05-02", DateOfMaturity: "2026-05-16", PartnerId: 10, AccountedByInvoiceId: 500, Prices: { TotalWithVat: 300 } },
+      ],
+      issuedInvoices: [
+        {
+          Id: 500,
+          DocumentNumber: "FV-500",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [101, 103],
+          Prices: { TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 500 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 2, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 1000 } },
+            { Name: "Odpočet zálohy 1", ItemType: 2, Amount: 1, Prices: { TotalWithVat: -200 } },
+            { Name: "Odpočet zálohy 2", ItemType: 2, Amount: 1, Prices: { TotalWithVat: -300 } },
+          ],
+        },
+      ],
+      issuedTaxDocuments: [],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [
+        { Id: 1, DocumentType: 6, InvoiceId: 77, DateOfPayment: "2026-05-10", Prices: { PaymentAmount: 500 } },
+        { Id: 2, DocumentType: 3, InvoiceId: 88, DateOfPayment: "2026-05-11", Prices: { PaymentAmount: 300 } },
+        { Id: 3, DocumentType: 2, InvoiceId: 99, DateOfPayment: "2026-05-12", Prices: { PaymentAmount: 200 } },
+        { Id: 4, DocumentType: 4, InvoiceId: 111, DateOfPayment: "2026-05-12", Prices: { PaymentAmount: 200 } },
+        { Id: 5, DocumentType: 10, InvoiceId: 222, DateOfPayment: "2026-05-12", Prices: { PaymentAmount: 200 } },
+      ],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [{ Id: 1, Name: "Hlavní", CurrencyId: 1 }],
+      cashVouchers: [
+        {
+          Id: 701,
+          CashRegisterId: 1,
+          DocumentNumber: "PPD-701",
+          MovementType: 1,
+          CurrencyId: 1,
+          DateOfTransaction: "2026-05-15",
+          Person: "Jan Novák",
+          Prices: { TotalWithVat: 1500 },
+          PairedDocument: { DocumentId: 500, DocumentType: 0 },
+        },
+        {
+          Id: 702,
+          CashRegisterId: 1,
+          DocumentNumber: "VPD-702",
+          MovementType: -1,
+          CurrencyId: 1,
+          DateOfTransaction: "2026-05-15",
+          Person: "Dodavatel XYZ",
+          Prices: { TotalWithVat: 800 },
+          PairedDocument: { DocumentId: 600, DocumentType: 5 },
+        },
+      ],
+      warnings: [],
+    });
+
+    const finalInv = bundle.invoices.find((i) => i.externalId === "invoice:500")!;
+    expect(finalInv.settledProformaExternalIds).toEqual(
+      expect.arrayContaining(["proforma:101", "proforma:102", "proforma:103"]),
+    );
+    expect(finalInv.relatedExternalId).toBe("proforma:101");
+    // Součet všech ItemType === 2 odpočtů: 200 + 300 = 500 Kč (50 000 hal)
+    expect(finalInv.proformaDeductionMinor).toBe(50_000);
+
+    const srPay = bundle.payments.find((p) => p.externalId === "payment:1")!;
+    expect(srPay.invoiceExternalId).toBe("sales_receipt:77");
+    expect(srPay.direction).toBe("in");
+
+    const cnPay = bundle.payments.find((p) => p.externalId === "payment:2")!;
+    expect(cnPay.invoiceExternalId).toBe("credit_note:88");
+    expect(cnPay.direction).toBe("out");
+
+    expect(bundle.payments.find((p) => p.externalId === "payment:3")!.invoiceExternalId).toBeNull();
+    expect(bundle.payments.find((p) => p.externalId === "payment:4")!.invoiceExternalId).toBeNull();
+    expect(bundle.payments.find((p) => p.externalId === "payment:5")!.invoiceExternalId).toBe(
+      "tax_document:222",
+    );
+
+    const cvIn = bundle.cashVouchers.find((v) => v.externalId === "cash_voucher:701")!;
+    expect(cvIn.counterpartyName).toBe("Jan Novák");
+    expect(cvIn.invoiceExternalId).toBe("invoice:500");
+    const cvOut = bundle.cashVouchers.find((v) => v.externalId === "cash_voucher:702")!;
+    expect(cvOut.counterpartyName).toBe("Dodavatel XYZ");
+    expect(cvOut.purchaseExternalId).toBe("received_invoice:600");
+  });
+
+  it("jednotný oficiální DocumentType enum napříč řadami, bankou i pokladnou + zdaněné odpočty záloh", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Name: "Test s.r.o.", IdentificationNumber: "12345678", VatIdentificationNumber: "CZ12345678" },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      countries: [{ Id: 1, Name: "Česká republika", Code: "CZ" }],
+      paymentOptions: [{ Id: 1, Name: "Převodem", Code: "bank" }],
+      constantSymbols: [{ Id: 1, Code: "0308" }],
+      banks: [],
+      bankAccounts: [],
+      numericSequences: [
+        { Id: 1, DocumentType: 0, Name: "FV", NumberFormat: "FV{RRRR}{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 2, DocumentType: 2, Name: "Pokladna", NumberFormat: "PD{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 3, DocumentType: 4, Name: "Výpis", NumberFormat: "BV{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 4, DocumentType: 6, Name: "Prodejka", NumberFormat: "PR{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 5, DocumentType: 7, Name: "Objednávka", NumberFormat: "OBJ{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 6, DocumentType: 10, Name: "DD", NumberFormat: "DD{NNN}", LastNumber: 1, Year: 2026 },
+        { Id: 7, DocumentType: 11, Name: "Účtenky", NumberFormat: "UC{NNN}", LastNumber: 1, Year: 2026 },
+      ],
+      contacts: [{ Id: 10, CompanyName: "Klient A" }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 201, DocumentNumber: "ZF-201", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, AccountedByInvoiceId: 600, Prices: { TotalWithVat: 605 } },
+      ],
+      issuedTaxDocuments: [
+        {
+          Id: 301,
+          DocumentNumber: "DD-301",
+          ProformaInvoiceId: 201,
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [
+            { Name: "Zdaněná záloha", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 500, TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } },
+          ],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 600,
+          DocumentNumber: "FV-600",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [201],
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } },
+            { Name: "Odpočet zdaněné zálohy", ItemType: 2, Amount: 1, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [
+        { Id: 801, MovementType: 1, CurrencyId: 1, DateOfTransaction: "2026-05-10", Prices: { TotalWithVat: 500 }, PairedDocument: { DocumentId: 77, DocumentType: 6 } },
+        { Id: 802, MovementType: 1, CurrencyId: 1, DateOfTransaction: "2026-05-10", Prices: { TotalWithVat: 605 }, PairedDocument: { DocumentId: 301, DocumentType: 10 } },
+        { Id: 803, MovementType: -1, CurrencyId: 1, DateOfTransaction: "2026-05-10", Prices: { TotalWithVat: 199 }, PairedDocument: { DocumentId: 9, DocumentType: 11 } },
+      ],
+      cashRegisters: [{ Id: 1, Name: "Hlavní", CurrencyId: 1 }],
+      cashVouchers: [
+        { Id: 901, CashRegisterId: 1, DocumentNumber: "VPD-901", MovementType: -1, CurrencyId: 1, DateOfTransaction: "2026-05-15", Prices: { TotalWithVat: 199 }, PairedDocument: { DocumentId: 9, DocumentType: 11 } },
+        { Id: 902, CashRegisterId: 1, DocumentNumber: "VPD-902", MovementType: -1, CurrencyId: 1, DateOfTransaction: "2026-05-15", Prices: { TotalWithVat: 100 }, PairedDocument: { DocumentId: 9, DocumentType: 7 } },
+      ],
+      warnings: [],
+    });
+
+    // Číselné řady: 2 (CashVoucher) a 4 (BankStatement) přeskočeny; 6=sales_receipt, 7=quote, 10=tax_document, 11=receipt
+    expect(bundle.sequences.map((s) => `${s.externalId}:${s.docType}`)).toEqual([
+      "seq:1:invoice",
+      "seq:4:sales_receipt",
+      "seq:5:quote",
+      "seq:6:tax_document",
+      "seq:7:receipt",
+    ]);
+
+    // BankStatements PairedDocument: 6=sales_receipt, 10=tax_document, 11=receipt
+    expect(bundle.bankTransactions.find((b) => b.externalId === "bank_tx:801")!.matchedInvoiceExternalId).toBe("sales_receipt:77");
+    expect(bundle.bankTransactions.find((b) => b.externalId === "bank_tx:802")!.matchedInvoiceExternalId).toBe("tax_document:301");
+    expect(bundle.bankTransactions.find((b) => b.externalId === "bank_tx:803")!.matchedPurchaseExternalId).toBe("receipt:9");
+
+    // CashVouchers PairedDocument: 11=ReceivedReceipt -> receipt:9, 7=SalesOrder -> null
+    expect(bundle.cashVouchers.find((v) => v.externalId === "cash_voucher:901")!.purchaseExternalId).toBe("receipt:9");
+    expect(bundle.cashVouchers.find((v) => v.externalId === "cash_voucher:902")!.purchaseExternalId).toBeNull();
+    expect(bundle.cashVouchers.find((v) => v.externalId === "cash_voucher:902")!.invoiceExternalId).toBeNull();
+
+    // Vyúčtovací faktura má strukturovaný zdaněný odpočet navázaný na DD-301 i hrubý základ 1 000 Kč
+    const fv600 = bundle.invoices.find((i) => i.externalId === "invoice:600")!;
+    expect(fv600.subtotalMinor).toBe(100_000);
+    expect(fv600.vatTotalMinor).toBe(10_500);
+    expect(fv600.totalMinor).toBe(60_500);
+    expect(fv600.roundingMinor).toBe(0);
+    expect(fv600.advanceDeductions).toEqual([
+      expect.objectContaining({
+        sourceProformaExternalId: "proforma:201",
+        sourceTaxDocumentExternalId: "tax_document:301",
+        sourceNumber: "DD-301",
+        taxRate: 21,
+        baseMinor: 50_000,
+        vatMinor: 10_500,
+        totalMinor: 60_500,
+        wasTaxed: true,
+      }),
+    ]);
+  });
+
+  it("iDoklad API mapper respektuje InvoiceProformaId, IsTaxMovement, PaymentId na DD i vícesazbové DD", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Name: "Test s.r.o.", IdentificationNumber: "12345678", VatIdentificationNumber: "CZ12345678" },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      countries: [{ Id: 1, Name: "Česká republika", Code: "CZ" }],
+      paymentOptions: [{ Id: 1, Name: "Převodem", Code: "bank" }],
+      constantSymbols: [{ Id: 1, Code: "0308" }],
+      banks: [],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Klient Multi" }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 201, DocumentNumber: "ZF-201", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, AccountedByInvoiceId: 700, Prices: { TotalWithVat: 605 } },
+        { Id: 202, DocumentNumber: "ZF-202", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, AccountedByInvoiceId: 700, Prices: { TotalWithVat: 605 } },
+        { Id: 203, DocumentNumber: "ZF-203", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, AccountedByInvoiceId: 701, Prices: { TotalWithVat: 1165 } },
+      ],
+      issuedTaxDocuments: [
+        {
+          Id: 301,
+          DocumentNumber: "DD-201",
+          ProformaInvoiceId: 201,
+          PaymentId: 901,
+          AccountedByInvoiceId: 700,
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 201", ItemType: 0, VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        {
+          Id: 302,
+          DocumentNumber: "DD-202",
+          ProformaInvoiceId: 202,
+          PaymentId: 902,
+          AccountedByInvoiceId: 700,
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 202", ItemType: 0, VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        {
+          Id: 303,
+          DocumentNumber: "DD-MULTI",
+          ProformaInvoiceId: 203,
+          AccountedByInvoiceId: 701,
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          Prices: { TotalWithoutVat: 1000, TotalVat: 165, TotalWithVat: 1165 },
+          Items: [
+            { Name: "Záloha 21%", ItemType: 0, VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } },
+            { Name: "Záloha 12%", ItemType: 0, VatRateType: 0, Prices: { TotalWithoutVat: 500, TotalVat: 60, TotalWithVat: 560 } },
+          ],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 700,
+          DocumentNumber: "FV-700",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [201, 202],
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } },
+            // SDK používá InvoiceProformaId: 202 — musí spárovat DD-202, nikoli DD-201!
+            { Name: "Odpočet", ItemType: 2, InvoiceProformaId: 202, IsTaxMovement: true, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+          ],
+        },
+        {
+          Id: 701,
+          DocumentNumber: "FV-701",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [203],
+          Prices: { TotalWithoutVat: 0, TotalVat: 0, TotalWithVat: 0 },
+          Items: [
+            { Name: "Služba 21%", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 500, TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } },
+            { Name: "Služba 12%", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 0, Prices: { UnitPrice: 500, TotalWithoutVat: 500, TotalVat: 60, TotalWithVat: 560 } },
+            { Name: "Odpočet 21%", ItemType: 2, InvoiceProformaId: 203, IsTaxMovement: true, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+            { Name: "Odpočet 12%", ItemType: 2, InvoiceProformaId: 203, IsTaxMovement: true, VatRateType: 0, Prices: { TotalWithoutVat: -500, TotalVat: -60, TotalWithVat: -560 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [
+        { Id: 901, DocumentType: 1, InvoiceId: 201, DateOfPayment: "2026-05-02", Prices: { PaymentAmount: 605 } },
+        { Id: 902, DocumentType: 1, InvoiceId: 202, DateOfPayment: "2026-05-02", Prices: { PaymentAmount: 605 } },
+        { Id: 903, DocumentType: 1, InvoiceId: 203, IssuedTaxDocumentId: 303, DateOfPayment: "2026-05-02", Prices: { PaymentAmount: 1165 } },
+      ],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [],
+      cashVouchers: [],
+      warnings: [],
+    });
+
+    const td301 = bundle.invoices.find((i) => i.externalId === "tax_document:301")!;
+    const td303 = bundle.invoices.find((i) => i.externalId === "tax_document:303")!;
+    expect(td301.sourcePaymentExternalId).toBe("payment:901");
+    expect(td303.sourcePaymentExternalId).toBe("payment:903");
+
+    const fv700 = bundle.invoices.find((i) => i.externalId === "invoice:700")!;
+    expect(fv700.advanceDeductions).toHaveLength(1);
+    expect(fv700.advanceDeductions![0].sourceProformaExternalId).toBe("proforma:202");
+    expect(fv700.advanceDeductions![0].sourceTaxDocumentExternalId).toBe("tax_document:302");
+
+    const fv701 = bundle.invoices.find((i) => i.externalId === "invoice:701")!;
+    expect(fv701.totalMinor).toBe(0);
+    expect(fv701.roundingMinor).toBe(0);
+    expect(fv701.advanceDeductions).toHaveLength(2);
+    expect(fv701.advanceDeductions!.every((d) => d.sourceTaxDocumentExternalId === "tax_document:303")).toBe(true);
+  });
+
+  it("zúží kandidátní daňové doklady podle IssuedTaxDocumentIds a při více zálohách bez vazby nehádá [0]", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Id: 1, Name: "Dodavatel s.r.o.", IdentificationNumber: "12345678", VatIdentificationNumber: "CZ12345678", HasVatRegime: true },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      banks: [],
+      countries: [],
+      constantSymbols: [],
+      paymentOptions: [],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Klient s.r.o." }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 211, DocumentNumber: "ZF-211", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, Prices: { TotalWithVat: 605 }, Items: [] },
+        { Id: 212, DocumentNumber: "ZF-212", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, Prices: { TotalWithVat: 605 }, Items: [] },
+      ],
+      issuedTaxDocuments: [
+        {
+          Id: 311,
+          DocumentNumber: "DD-311",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 211,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 211", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        {
+          Id: 312,
+          DocumentNumber: "DD-312",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 212,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 212", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 710,
+          DocumentNumber: "FV-710",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [211, 212],
+          IssuedTaxDocumentIds: [312],
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } },
+            // Bez InvoiceProformaId, ale IssuedTaxDocumentIds=[312] jednoznačně určí DD-312 i ZF-212!
+            { Name: "Odpočet", ItemType: 2, IsTaxMovement: true, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+          ],
+        },
+        {
+          Id: 711,
+          DocumentNumber: "FV-711",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [211, 212],
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } },
+            // Bez InvoiceProformaId i bez IssuedTaxDocumentIds — nesmí hádat ZF-211!
+            { Name: "Odpočet nezdaněný", ItemType: 2, IsTaxMovement: false, VatRateType: 2, Prices: { TotalWithoutVat: -500, TotalVat: 0, TotalWithVat: -500 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [],
+      cashVouchers: [],
+      warnings: [],
+    });
+
+    const fv710 = bundle.invoices.find((i) => i.externalId === "invoice:710")!;
+    expect(fv710.advanceDeductions).toHaveLength(1);
+    expect(fv710.advanceDeductions![0].sourceTaxDocumentExternalId).toBe("tax_document:312");
+    expect(fv710.advanceDeductions![0].sourceProformaExternalId).toBe("proforma:212");
+
+    const fv711 = bundle.invoices.find((i) => i.externalId === "invoice:711")!;
+    expect(fv711.advanceDeductions).toHaveLength(1);
+    expect(fv711.advanceDeductions![0].sourceProformaExternalId).toBeNull();
+    expect(bundle.warnings.some((w) => w.includes("FV-711"))).toBe(true);
+  });
+
+  it("rezervuje explicitní IssuedTaxDocumentId před heuristickým párováním (nezávislé na pořadí řádků) a negeneruje falešné zaokrouhlení při změně sazby", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Id: 1, Name: "Dodavatel s.r.o.", IdentificationNumber: "12345678", VatIdentificationNumber: "CZ12345678", HasVatRegime: true },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      banks: [],
+      countries: [],
+      constantSymbols: [],
+      paymentOptions: [],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Klient s.r.o." }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 221, DocumentNumber: "ZF-221", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, Prices: { TotalWithVat: 605 }, Items: [] },
+        { Id: 222, DocumentNumber: "ZF-222", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, Prices: { TotalWithVat: 605 }, Items: [] },
+        { Id: 223, DocumentNumber: "ZF-223", DateOfIssue: "2023-12-01", DateOfMaturity: "2023-12-15", PartnerId: 10, Prices: { TotalWithVat: 1150 }, Items: [] },
+      ],
+      issuedTaxDocuments: [
+        {
+          Id: 321,
+          DocumentNumber: "DD-321",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 221,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 221", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        {
+          Id: 322,
+          DocumentNumber: "DD-322",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 222,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha 222", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        {
+          Id: 323,
+          DocumentNumber: "DD-323",
+          DateOfIssue: "2023-12-10",
+          DateOfTaxing: "2023-12-10",
+          PartnerId: 10,
+          ProformaInvoiceId: 223,
+          Prices: { TotalWithoutVat: 1000, TotalVat: 150, TotalWithVat: 1150 },
+          Items: [{ Name: "Záloha 15%", VatRateType: 0, HasCustomVatRate: true, CustomVatRate: 15, Prices: { TotalWithoutVat: 1000, TotalVat: 150, TotalWithVat: 1150 } }],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 720,
+          DocumentNumber: "FV-720",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [221, 222],
+          Prices: { TotalWithoutVat: 0, TotalVat: 0, TotalWithVat: 0 },
+          Items: [
+            { Name: "Dodávka", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } },
+            // Neodkazovaný řádek PŘED explicitně odkazovaným DD-321 -> musí spárovat DD-322 a zachovat pořadí!
+            { Name: "Odpočet bez odkazu", ItemType: 2, IsTaxMovement: true, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+            { Name: "Odpočet explicitní", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 321, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+          ],
+        },
+        {
+          Id: 721,
+          DocumentNumber: "FV-721-RC",
+          DateOfIssue: "2024-02-01",
+          DateOfTaxing: "2024-02-01",
+          DateOfMaturity: "2024-02-15",
+          PartnerId: 10,
+          ProformaInvoices: [223],
+          Prices: { TotalWithoutVat: 0, TotalVat: 0, TotalWithVat: 0 },
+          Items: [
+            { Name: "Dodávka 12%", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 0, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 120, TotalWithVat: 1120 } },
+            { Name: "Odpočet 15%", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 323, VatRateType: 0, HasCustomVatRate: true, CustomVatRate: 15, Prices: { TotalWithoutVat: -1000, TotalVat: -150, TotalWithVat: -1150 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [],
+      cashVouchers: [],
+      warnings: [],
+    });
+
+    const fv720 = bundle.invoices.find((i) => i.externalId === "invoice:720")!;
+    expect(fv720.advanceDeductions).toHaveLength(2);
+    expect(fv720.advanceDeductions![0].sourceTaxDocumentExternalId).toBe("tax_document:322");
+    expect(fv720.advanceDeductions![1].sourceTaxDocumentExternalId).toBe("tax_document:321");
+
+    const fv721 = bundle.invoices.find((i) => i.externalId === "invoice:721")!;
+    expect(fv721.totalMinor).toBe(0);
+    expect(fv721.roundingMinor).toBe(0);
+  });
+
+  it("Pass 1 ověřuje AccountedByInvoiceId i sazbovou/celkovou kapacitu explicitního DD mimo candidateTaxDocs a mapuje DPH/kurz pokladních dokladů", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Id: 1, Name: "R15 s.r.o.", IdentificationNumber: "11223344", VatIdentificationNumber: "CZ11223344", HasVatRegime: true },
+      currencies: [
+        { Id: 1, Code: "CZK" },
+        { Id: 2, Code: "EUR" },
+      ],
+      banks: [],
+      countries: [{ Id: 1, Name: "Česká republika", Code: "CZ" }],
+      constantSymbols: [],
+      paymentOptions: [{ Id: 1, Name: "Převodem", Code: "bank" }],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Odběratel R15" }],
+      priceListItems: [],
+      proformaInvoices: [
+        {
+          Id: 501,
+          DocumentNumber: "Z-501",
+          DateOfIssue: "2026-05-01",
+          DateOfMaturity: "2026-05-15",
+          PartnerId: 10,
+          Prices: { TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 },
+          Items: [{ Name: "Záloha 501", ItemType: 0, Amount: 1, VatRateType: 1, Prices: { UnitPrice: 1000, TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 } }],
+        },
+      ],
+      issuedTaxDocuments: [
+        // DD-601 není v candidateTaxDocs faktury 801 (jiná proforma / chybí v ProformaInvoices), je již vyúčtován fakturou 999
+        {
+          Id: 601,
+          DocumentNumber: "DD-601",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 599,
+          AccountedByInvoiceId: 999,
+          Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 },
+          Items: [{ Name: "Záloha cizí", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } }],
+        },
+        // DD-602 není v candidateTaxDocs faktury 801, má multi-rate (21 %: 605 Kč, 12 %: 560 Kč)
+        {
+          Id: 602,
+          DocumentNumber: "DD-602",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 598,
+          Prices: { TotalWithoutVat: 1000, TotalVat: 165, TotalWithVat: 1165 },
+          Items: [
+            { Name: "Záloha 21%", VatRateType: 1, Prices: { TotalWithoutVat: 500, TotalVat: 105, TotalWithVat: 605 } },
+            { Name: "Záloha 12%", VatRateType: 0, Prices: { TotalWithoutVat: 500, TotalVat: 60, TotalWithVat: 560 } },
+          ],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 801,
+          DocumentNumber: "FV-801",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [501],
+          Prices: { TotalWithoutVat: 1000, TotalVat: 210, TotalWithVat: 1210 },
+          Items: [
+            { Name: "Plnění", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 3000, TotalWithoutVat: 3000, TotalVat: 630, TotalWithVat: 3630 } },
+            // Pokus o připojení DD-601 vlastněného jinou fakturou #999 -> odmítnuto s varováním
+            { Name: "Odpočet cizí DD", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 601, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+            // Platný 21% řádek na multi-rate DD-602 mimo candidateTaxDocs
+            { Name: "Odpočet DD-602 21%", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 602, VatRateType: 1, Prices: { TotalWithoutVat: -500, TotalVat: -105, TotalWithVat: -605 } },
+            // Překročený 21% řádek na DD-602 (zbývá 0 v 21%, 560 ve 12%) -> odmítnuto s varováním
+            { Name: "Odpočet DD-602 21% duplicitní", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 602, VatRateType: 1, Prices: { TotalWithoutVat: -100, TotalVat: -21, TotalWithVat: -121 } },
+            // Platný 12% řádek na stejném multi-rate DD-602 -> projde!
+            { Name: "Odpočet DD-602 12%", ItemType: 2, IsTaxMovement: true, IssuedTaxDocumentId: 602, VatRateType: 0, Prices: { TotalWithoutVat: -500, TotalVat: -60, TotalWithVat: -560 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [{ Id: 1, Name: "Pokladna EUR", CurrencyId: 2, InitialState: 0, IsDefault: true }],
+      cashVouchers: [
+        {
+          Id: 901,
+          CashRegisterId: 1,
+          DocumentNumber: "PPD-901",
+          MovementType: 1,
+          CurrencyId: 2,
+          ExchangeRate: 25.15,
+          ExchangeRateAmount: 1,
+          DateOfTransaction: "2026-05-15",
+          Description: "Hotovostní příjem EUR s DPH",
+          Prices: { TotalWithoutVat: 100, TotalVat: 21, TotalWithVat: 121 },
+          Items: [{ VatRateType: 1 }],
+        },
+      ],
+      warnings: [],
+    });
+
+    const fv801 = bundle.invoices.find((i) => i.externalId === "invoice:801")!;
+    expect(fv801.advanceDeductions).toHaveLength(4);
+    expect(fv801.advanceDeductions![0].sourceTaxDocumentExternalId).toBeNull();
+    expect(fv801.advanceDeductions![1].sourceTaxDocumentExternalId).toBe("tax_document:602");
+    expect(fv801.advanceDeductions![2].sourceTaxDocumentExternalId).toBeNull();
+    expect(fv801.advanceDeductions![3].sourceTaxDocumentExternalId).toBe("tax_document:602");
+    expect(bundle.warnings.some((w) => w.includes("DD-601") && w.includes("#999"))).toBe(true);
+    expect(bundle.warnings.some((w) => w.includes("DD-602") && w.includes("kapacitu"))).toBe(true);
+
+    const vch = bundle.cashVouchers[0];
+    expect(vch.amountMinor).toBe(12_100);
+    expect(vch.subtotalMinor).toBe(10_000);
+    expect(vch.vatMinor).toBe(2_100);
+    expect(vch.vatRate).toBe(21);
+    expect(vch.currency).toBe("EUR");
+    expect(vch.exchangeRate).toBe("25.15");
+    expect(vch.exchangeRateAmount).toBe(1);
+  });
+
+  it("Pass 2 hlídá celkovou kapacitu DD i při existující sazbové mapě a mapuje vícesazbové pokladní doklady (0 % + 21 %)", () => {
+    const bundle = mapIdokladApiDataToBundle({
+      agenda: { Id: 1, Name: "R16 s.r.o.", IdentificationNumber: "11223344", VatIdentificationNumber: "CZ11223344", HasVatRegime: true },
+      currencies: [{ Id: 1, Code: "CZK" }],
+      banks: [],
+      countries: [{ Id: 1, Name: "Česká republika", Code: "CZ" }],
+      constantSymbols: [],
+      paymentOptions: [{ Id: 1, Name: "Převodem", Code: "bank" }],
+      bankAccounts: [],
+      numericSequences: [],
+      contacts: [{ Id: 10, CompanyName: "Klient R16" }],
+      priceListItems: [],
+      proformaInvoices: [
+        { Id: 610, DocumentNumber: "Z-610", DateOfIssue: "2026-05-01", DateOfMaturity: "2026-05-15", PartnerId: 10, Prices: { TotalWithVat: 242 }, Items: [] },
+      ],
+      issuedTaxDocuments: [
+        // Syntetický rozpor: hlavička má jen 121 Kč, ale položka 242 Kč -> Pass 2 nesmí přiřadit 181.50 Kč!
+        {
+          Id: 611,
+          DocumentNumber: "DD-611",
+          DateOfIssue: "2026-05-02",
+          DateOfTaxing: "2026-05-02",
+          PartnerId: 10,
+          ProformaInvoiceId: 610,
+          Prices: { TotalWithoutVat: 100, TotalVat: 21, TotalWithVat: 121 },
+          Items: [{ Name: "Záloha", VatRateType: 1, Prices: { TotalWithoutVat: 200, TotalVat: 42, TotalWithVat: 242 } }],
+        },
+      ],
+      issuedInvoices: [
+        {
+          Id: 810,
+          DocumentNumber: "FV-810",
+          DateOfIssue: "2026-05-20",
+          DateOfTaxing: "2026-05-20",
+          DateOfMaturity: "2026-06-03",
+          PartnerId: 10,
+          ProformaInvoices: [610],
+          Prices: { TotalWithoutVat: 100, TotalVat: 21, TotalWithVat: 121 },
+          Items: [
+            { Name: "Plnění", ItemType: 0, Amount: 1, Unit: "ks", PriceType: 1, VatRateType: 1, Prices: { UnitPrice: 300, TotalWithoutVat: 300, TotalVat: 63, TotalWithVat: 363 } },
+            { Name: "Nadměrný odpočet", ItemType: 2, IsTaxMovement: true, VatRateType: 1, Prices: { TotalWithoutVat: -150, TotalVat: -31.5, TotalWithVat: -181.5 } },
+          ],
+        },
+      ],
+      creditNotes: [],
+      salesOrders: [],
+      salesReceipts: [],
+      recurringInvoices: [],
+      issuedPayments: [],
+      receivedInvoices: [],
+      receivedReceipts: [],
+      bankStatements: [],
+      cashRegisters: [{ Id: 1, Name: "Hlavní pokladna", CurrencyId: 1, InitialState: 0, IsDefault: true }],
+      cashVouchers: [
+        {
+          Id: 910,
+          CashRegisterId: 1,
+          DocumentNumber: "PPD-910-MIX",
+          MovementType: 1,
+          CurrencyId: 1,
+          DateOfTransaction: "2026-05-15",
+          Description: "Smíšený doklad 0% + 21%",
+          Prices: { TotalWithoutVat: 200, TotalVat: 21, TotalWithVat: 221 },
+          Items: [
+            { Name: "Osvobozeno", VatRateType: 2, Prices: { TotalWithoutVat: 100, TotalVat: 0, TotalWithVat: 100 } },
+            { Name: "Zdaněno 21%", VatRateType: 1, Prices: { TotalWithoutVat: 100, TotalVat: 21, TotalWithVat: 121 } },
+          ],
+        },
+        {
+          Id: 911,
+          CashRegisterId: 1,
+          DocumentNumber: "PPD-911-DISC",
+          MovementType: 1,
+          CurrencyId: 1,
+          DateOfTransaction: "2026-05-15",
+          Description: "Doklad se zápornou slevou",
+          Prices: { TotalWithoutVat: 80, TotalVat: 21, TotalWithVat: 101 },
+          Items: [
+            { Name: "Zboží 21%", VatRateType: 1, Prices: { TotalWithoutVat: 100, TotalVat: 21, TotalWithVat: 121 } },
+            { Name: "Sleva", VatRateType: 2, Prices: { TotalWithoutVat: -20, TotalVat: 0, TotalWithVat: -20 } },
+          ],
+        },
+      ],
+      warnings: [],
+    });
+
+    const fv810 = bundle.invoices.find((i) => i.externalId === "invoice:810")!;
+    expect(fv810.advanceDeductions![0].sourceTaxDocumentExternalId).toBeNull();
+
+    const mixVch = bundle.cashVouchers[0];
+    expect(mixVch.amountMinor).toBe(22_100);
+    expect(mixVch.subtotalMinor).toBe(20_000);
+    expect(mixVch.vatMinor).toBe(2_100);
+    expect(mixVch.vatRate).toBe(21);
+    expect(mixVch.items).toHaveLength(2);
+    expect(mixVch.items![0].vatRate).toBe(0);
+    expect(mixVch.items![1].vatRate).toBe(21);
+
+    const discVch = bundle.cashVouchers[1];
+    expect(discVch.amountMinor).toBe(10_100);
+    expect(discVch.items![1].subtotalMinor).toBe(-2_000);
+    expect(discVch.items![1].totalMinor).toBe(-2_000);
   });
 });

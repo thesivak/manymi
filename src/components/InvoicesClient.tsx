@@ -8,7 +8,7 @@ import {
   DOC_TYPE_LABELS,
   formatCzk,
   formatDateCz,
-  toCzkMinor,
+  resolveStoredCzkMinor,
   type SalesDocType,
 } from "@/lib/domain/money";
 import type { DerivedInvoiceStatus, InvoiceStatusInfo } from "@/lib/domain/invoice-status";
@@ -49,7 +49,11 @@ export interface InvoiceListRow {
   dueDate: string;
   currency: string;
   exchangeRateMilli: number;
+  exchangeRate?: number;
+  exchangeRateAmount?: number;
+  exchangeRateSource?: string | null;
   totalMinor: number;
+  totalCzkMinor?: number;
   paidMinor: number;
   exportedAt: string | null;
   customerName: string;
@@ -74,7 +78,7 @@ const SECTION_TABS: Array<{ key: SectionTab; label: string }> = [
   { key: "invoice", label: "Faktury" },
   { key: "proforma", label: "Zálohy" },
   { key: "tax_document", label: "Daňové doklady" },
-  { key: "credit_note", label: "Dobropisy" },
+  { key: "credit_note", label: "Opravné doklady" },
   { key: "quote", label: "Nabídky" },
   { key: "sales_receipt", label: "Prodejky" },
   { key: "recurring", label: "Pravidelné" },
@@ -184,14 +188,25 @@ export function InvoicesClient({
       templates: initialTemplates.length,
     };
     for (const r of initialRows) {
-      const k = (r.docType in map ? r.docType : "invoice") as SectionTab;
+      const k = (
+        r.docType === "debit_note"
+          ? "credit_note"
+          : r.docType in map
+            ? r.docType
+            : "invoice"
+      ) as SectionTab;
       map[k] += 1;
     }
     return map;
   }, [initialRows, initialRecurring.length, initialTemplates.length]);
 
   const docsInSection = useMemo(
-    () => initialRows.filter((r) => r.docType === section),
+    () =>
+      initialRows.filter((r) =>
+        section === "credit_note"
+          ? r.docType === "credit_note" || r.docType === "debit_note"
+          : r.docType === section,
+      ),
     [initialRows, section],
   );
 
@@ -242,9 +257,16 @@ export function InvoicesClient({
     let overdue = 0;
     for (const r of filtered) {
       if (r.status === "cancelled") continue;
-      total += toCzkMinor(r.totalMinor, r.currency, r.exchangeRateMilli);
+      const fx = {
+        currency: r.currency,
+        exchangeRate: r.exchangeRate,
+        exchangeRateAmount: r.exchangeRateAmount,
+        exchangeRateMilli: r.exchangeRateMilli,
+        exchangeRateSource: r.exchangeRateSource,
+      };
+      total += resolveStoredCzkMinor({ ...fx, minor: r.totalMinor, storedCzkMinor: r.totalCzkMinor });
       if (r.status === "issued") {
-        const remCzk = toCzkMinor(r.derived.remainingMinor, r.currency, r.exchangeRateMilli);
+        const remCzk = resolveStoredCzkMinor({ ...fx, minor: r.derived.remainingMinor, storedCzkMinor: null });
         unpaid += remCzk;
         if (r.derived.derived === "overdue") overdue += remCzk;
       }

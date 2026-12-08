@@ -6,6 +6,7 @@ import {
   normalizeDateIso,
   toMilli,
   toMinor,
+  type ImportAdvanceDeduction,
   type ImportBankAccount,
   type ImportBankTransaction,
   type ImportCashRegister,
@@ -209,6 +210,7 @@ export function parseIdokladNumberFormat(
       quote: "CN",
       sales_receipt: "P",
       received_invoice: "DF",
+      receipt: "UC",
     };
     return { prefix: defaultPrefixes[docType] ?? "", separator: "", padding: 4 };
   }
@@ -261,18 +263,48 @@ export function parseIdokladNumberFormat(
   return warning ? { ...result, warning } : result;
 }
 
-function mapIdokladDocType(
+/**
+ * Oficiální iDoklad API v3 `DocumentType` / `NumericSequenceDocumentType` enum
+ * (Solitea/IdokladSdk/Enums/DocumentType.cs):
+ *  0 = IssuedInvoice, 1 = ProformaInvoice, 2 = CashVoucher, 3 = CreditNote,
+ *  4 = BankStatement, 5 = ReceivedInvoice, 6 = SalesReceipt, 7 = SalesOrder,
+ *  8 = RecurringInvoice, 9 = InternalDocument, 10 = IssuedTaxDocument,
+ * 11 = ReceivedReceipt, 12 = IssuedDebitNote.
+ */
+function mapIdokladSequenceDocType(
   raw: unknown,
-): ImportSequence["docType"] {
+): ImportSequence["docType"] | null {
   const code = num(raw, -1);
   if (code === 0) return "invoice";
   if (code === 1) return "proforma";
-  if (code === 2) return "sales_receipt";
   if (code === 3 || code === 12) return "credit_note";
-  if (code === 4) return "tax_document";
   if (code === 5) return "received_invoice";
-  if (code === 8 || code === 9) return "quote";
-  return "invoice";
+  if (code === 6) return "sales_receipt";
+  if (code === 7) return "quote";
+  if (code === 10) return "tax_document";
+  if (code === 11) return "receipt";
+  return null;
+}
+
+function mapIdokladPairedExternalRef(
+  docTypeRaw: unknown,
+  docId: number,
+  options?: { salesOnly?: boolean },
+): { invoiceExternalId: string | null; purchaseExternalId: string | null } {
+  if (docId <= 0) return { invoiceExternalId: null, purchaseExternalId: null };
+  const code = num(docTypeRaw, -1);
+  if (code === 0) return { invoiceExternalId: `invoice:${docId}`, purchaseExternalId: null };
+  if (code === 1) return { invoiceExternalId: `proforma:${docId}`, purchaseExternalId: null };
+  if (code === 3 || code === 12) {
+    return { invoiceExternalId: `credit_note:${docId}`, purchaseExternalId: null };
+  }
+  if (code === 6) return { invoiceExternalId: `sales_receipt:${docId}`, purchaseExternalId: null };
+  if (code === 10) return { invoiceExternalId: `tax_document:${docId}`, purchaseExternalId: null };
+  if (!options?.salesOnly) {
+    if (code === 5) return { invoiceExternalId: null, purchaseExternalId: `received_invoice:${docId}` };
+    if (code === 11) return { invoiceExternalId: null, purchaseExternalId: `receipt:${docId}` };
+  }
+  return { invoiceExternalId: null, purchaseExternalId: null };
 }
 
 function mapIdokladPriceType(raw: unknown): "without_vat" | "with_vat" {
@@ -578,12 +610,15 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
   });
   const defaultBank = bankAccounts.find((b) => b.isDefault) ?? bankAccounts[0];
 
-  // 3. Numeric sequences
-  const sequences: ImportSequence[] = dump.numericSequences.map((s, idx) => {
-    const docType = mapIdokladDocType(s.DocumentType);
+  // 3. Numeric sequences (filtrujeme jen dokladové řady podporované v Manymi dle oficiálního enumu)
+  const sequences: ImportSequence[] = [];
+  for (let idx = 0; idx < dump.numericSequences.length; idx++) {
+    const s = dump.numericSequences[idx];
+    const docType = mapIdokladSequenceDocType(s.DocumentType);
+    if (!docType) continue;
     const parsedFmt = parseIdokladNumberFormat(str(s.NumberFormat), docType);
     if (parsedFmt.warning) warnings.push(`${str(s.Name) || `Řada ${docType}`}: ${parsedFmt.warning}`);
-    return {
+    sequences.push({
       externalId: `seq:${num(s.Id, idx + 1)}`,
       docType,
       name: str(s.Name) || `Řada ${docType}`,
@@ -593,8 +628,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       nextNumber: Math.max(1, num(s.LastNumber, 0) + 1),
       padding: parsedFmt.padding,
       isDefault: bool(s.IsDefault, false),
-    };
-  });
+    });
+  }
 
   // 4. Contacts
   const contactsById = new Map<number, ImportContact>();
@@ -659,7 +694,88 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     };
   });
 
-  // 6. Sales documents helper
+  // 6. Sales documents helper — reverzní index záloh vyúčtovaných fakturou (`AccountedByInvoiceId`
+  // z /ProformaInvoices listu) doplňuje případná `ProformaInvoices` ID z detailu faktury.
+  const proformasByAccountedInvoiceId = new Map<number, string[]>();
+  const proformaMetaById = new Map<number, { number: string; issueDate: string }>();
+  for (const rawProf of dump.proformaInvoices) {
+    const profId = num(rawProf.Id, 0);
+    if (profId > 0) {
+      proformaMetaById.set(profId, {
+        number: str(rawProf.DocumentNumber) || `PROFORMA-${profId}`,
+        issueDate: normalizeDateIso(rawProf.DateOfIssue),
+      });
+    }
+    const accInvId = num(rawProf.AccountedByInvoiceId, 0);
+    if (profId > 0 && accInvId > 0) {
+      const list = proformasByAccountedInvoiceId.get(accInvId) ?? [];
+      list.push(`proforma:${profId}`);
+      proformasByAccountedInvoiceId.set(accInvId, list);
+    }
+  }
+
+  // Reverzní mapa plateb -> daňový doklad k přijaté platbě (`IssuedTaxDocumentId` na platbě doplňuje `PaymentId` na DD)
+  const paymentIdByTaxDocId = new Map<number, number>();
+  for (const rawPay of dump.issuedPayments) {
+    const payId = num(rawPay.Id, 0);
+    const tdId = num(rawPay.IssuedTaxDocumentId, 0);
+    if (payId > 0 && tdId > 0 && !paymentIdByTaxDocId.has(tdId)) {
+      paymentIdByTaxDocId.set(tdId, payId);
+    }
+  }
+
+  interface TaxDocCandidateMeta {
+    id: number;
+    proformaId: number;
+    accountedByInvoiceId: number;
+    number: string;
+    duzp: string;
+    totalMinor: number;
+    byRate: Map<number, number>;
+  }
+  const taxDocsByProformaId = new Map<number, TaxDocCandidateMeta[]>();
+  const taxDocById = new Map<number, TaxDocCandidateMeta>();
+  for (const rawTd of dump.issuedTaxDocuments) {
+    const tdId = num(rawTd.Id, 0);
+    const pfId = num(rawTd.ProformaInvoiceId, 0);
+    if (tdId <= 0 || pfId <= 0) continue;
+    const tdPrices = asRec(rawTd.Prices);
+    const tdTotal = Math.abs(
+      toMinor(tdPrices.TotalWithVat ?? 0) ||
+        toMinor(tdPrices.TotalWithoutVat ?? 0) + toMinor(tdPrices.TotalVat ?? 0),
+    );
+    const byRate = new Map<number, number>();
+    for (const tdIt of asArr(rawTd.Items)) {
+      const itType = num(tdIt.ItemType, 0);
+      if (itType === 1 || itType === 2) continue;
+      const itPrices = asRec(tdIt.Prices);
+      const rate = mapIdokladVatRateFromType(
+        tdIt.VatRateType,
+        tdIt.HasCustomVatRate ? tdIt.CustomVatRate : tdIt.VatRate,
+      );
+      const gross = Math.abs(
+        toMinor(itPrices.TotalWithVat ?? 0) ||
+          toMinor(itPrices.TotalWithoutVat ?? 0) + toMinor(itPrices.TotalVat ?? 0),
+      );
+      if (gross > 0) {
+        byRate.set(rate, (byRate.get(rate) ?? 0) + gross);
+      }
+    }
+    const meta: TaxDocCandidateMeta = {
+      id: tdId,
+      proformaId: pfId,
+      accountedByInvoiceId: num(rawTd.AccountedByInvoiceId, 0),
+      number: str(rawTd.DocumentNumber) || `TAX_DOCUMENT-${tdId}`,
+      duzp: normalizeDateIso(rawTd.DateOfTaxing ?? rawTd.DateOfIssue),
+      totalMinor: tdTotal,
+      byRate,
+    };
+    taxDocById.set(tdId, meta);
+    const list = taxDocsByProformaId.get(pfId) ?? [];
+    list.push(meta);
+    taxDocsByProformaId.set(pfId, list);
+  }
+
   const mapSalesDocument = (
     raw: Rec,
     docType: ImportInvoice["docType"],
@@ -699,25 +815,320 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     };
 
     const currency = currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK";
-    const exRate = num(raw.ExchangeRate, 1);
-    const exAmount = num(raw.ExchangeRateAmount, 1) || 1;
+    const rawExRateVal = raw.ExchangeRate;
+    const exRate = rawExRateVal != null ? num(rawExRateVal, 0) : 0;
+    const exAmount = Math.max(1, Math.round(num(raw.ExchangeRateAmount, 1)));
+    const hasSourceFxRate = currency !== "CZK" && exRate > 0;
+    const exchangeRate = currency === "CZK" ? "1" : hasSourceFxRate ? String(exRate) : undefined;
+    const exchangeRateAmount = currency === "CZK" ? 1 : hasSourceFxRate ? exAmount : undefined;
     const exchangeRateMilli =
-      currency === "CZK" || exRate <= 0
+      currency === "CZK" || !hasSourceFxRate
         ? 1000
         : Math.max(1, Math.round((exRate / exAmount) * 1000));
 
-    const subtotalMinor = toMinor(prices.TotalWithoutVat ?? 0);
-    const vatTotalMinor = toMinor(prices.TotalVat ?? 0);
-    const totalMinor = toMinor(prices.TotalWithVat ?? 0) || subtotalMinor + vatTotalMinor;
+    let relatedExternalId: string | null = null;
+    const settledProformaSet = new Set<string>();
+    const deductionRawItems = rawItems.filter((it) => num(it.ItemType, 0) === 2);
+    if (docType === "invoice") {
+      if (Array.isArray(raw.ProformaInvoices)) {
+        for (const rawProf of raw.ProformaInvoices) {
+          if (typeof rawProf === "number" && rawProf > 0) {
+            settledProformaSet.add(`proforma:${rawProf}`);
+          } else if (typeof rawProf === "string" && /^\d+$/.test(rawProf.trim())) {
+            settledProformaSet.add(`proforma:${rawProf.trim()}`);
+          } else {
+            const prof = asRec(rawProf);
+            if (prof.Id) settledProformaSet.add(`proforma:${prof.Id}`);
+          }
+        }
+      }
+      for (const reverseExtId of proformasByAccountedInvoiceId.get(id) ?? []) {
+        settledProformaSet.add(reverseExtId);
+      }
+      for (const it of deductionRawItems) {
+        const itPfId = num(it.InvoiceProformaId ?? it.ProformaInvoiceId, 0);
+        if (itPfId > 0) settledProformaSet.add(`proforma:${itPfId}`);
+      }
+    }
+    const settledProformaExternalIds = [...settledProformaSet];
+    const sourcePaymentExternalId =
+      docType === "tax_document"
+        ? (() => {
+            const payId = num(raw.PaymentId, 0) || (paymentIdByTaxDocId.get(id) ?? 0);
+            return payId > 0 ? `payment:${payId}` : null;
+          })()
+        : null;
+    if (docType === "tax_document" && raw.ProformaInvoiceId) {
+      relatedExternalId = `proforma:${raw.ProformaInvoiceId}`;
+    } else if (docType === "credit_note" && raw.CorrectedDocumentId) {
+      relatedExternalId = `invoice:${raw.CorrectedDocumentId}`;
+    } else if (docType === "invoice" && raw.SalesOrderId) {
+      relatedExternalId = `quote:${raw.SalesOrderId}`;
+    } else if (docType === "invoice" && settledProformaExternalIds.length > 0) {
+      relatedExternalId = settledProformaExternalIds[0];
+    }
+
+    const rawSubtotalMinor = toMinor(prices.TotalWithoutVat ?? 0);
+    const rawVatTotalMinor = toMinor(prices.TotalVat ?? 0);
+    // Pozor: `TotalWithVat === 0` (100% vyúčtováno zálohou) je validní nula — nesmí spadnout do `||` fallbacku!
+    const totalMinor =
+      prices.TotalWithVat != null ? toMinor(prices.TotalWithVat) : rawSubtotalMinor + rawVatTotalMinor;
     const roundingItem = rawItems.find((it) => num(it.ItemType, 0) === 1);
+
+    const docNumber = str(raw.DocumentNumber) || `${extPrefix.toUpperCase()}-${id}`;
+
+    const advanceDeductions: ImportAdvanceDeduction[] = [];
+    if (docType === "invoice" && deductionRawItems.length > 0) {
+      // Explicitní `IssuedTaxDocumentIds` na hlavičce vyúčtovací faktury z iDoklad SDK
+      const explicitInvoiceTdIds = new Set<number>();
+      if (Array.isArray(raw.IssuedTaxDocumentIds)) {
+        for (const rawTdRef of raw.IssuedTaxDocumentIds) {
+          const n =
+            typeof rawTdRef === "number"
+              ? rawTdRef
+              : typeof rawTdRef === "string"
+                ? Number(rawTdRef.trim())
+                : num(asRec(rawTdRef).Id, 0);
+          if (Number.isFinite(n) && n > 0) explicitInvoiceTdIds.add(n);
+        }
+      }
+      const allProformaTaxDocs = settledProformaExternalIds.flatMap((pfExt) => {
+        const pfNumId = Number(pfExt.replace(/^proforma:/, ""));
+        return Number.isFinite(pfNumId) ? (taxDocsByProformaId.get(pfNumId) ?? []) : [];
+      });
+      const candidateTaxDocs =
+        explicitInvoiceTdIds.size > 0
+          ? [
+              ...new Map(
+                [
+                  ...allProformaTaxDocs.filter((td) => explicitInvoiceTdIds.has(td.id)),
+                  ...[...explicitInvoiceTdIds]
+                    .map((tdId) => taxDocById.get(tdId))
+                    .filter((v): v is TaxDocCandidateMeta => Boolean(v)),
+                ].map((td) => [td.id, td]),
+              ).values(),
+            ]
+          : allProformaTaxDocs;
+      // Sledování zbývající kapacity každého DD po jednotlivých sazbách DPH (jeden vícesazbový DD
+      // tak může korektně pokrýt více řádků odpočtu bez záměny za jiný DD).
+      const remTotalByTdId = new Map<number, number>(
+        candidateTaxDocs.map((td) => [td.id, td.totalMinor]),
+      );
+      const remByTdAndRate = new Map<number, Map<number, number>>(
+        candidateTaxDocs.map((td) => [td.id, new Map(td.byRate)]),
+      );
+
+      interface ParsedDedEntry {
+        it: Record<string, unknown>;
+        vatRate: number;
+        baseMinor: number;
+        vatMinor: number;
+        dedTotalMinor: number;
+        explicitTdId: number;
+        explicitPfId: number;
+        isTaxMovement: boolean;
+        looksTaxed: boolean;
+        matchedTd?: TaxDocCandidateMeta;
+        ambiguousTd: boolean;
+      }
+
+      const parsedEntries: ParsedDedEntry[] = [];
+      for (const it of deductionRawItems) {
+        const itPrices = asRec(it.Prices);
+        const vatRate = mapIdokladVatRateFromType(
+          it.VatRateType,
+          it.HasCustomVatRate ? it.CustomVatRate : it.VatRate,
+        );
+        const baseMinor = Math.abs(toMinor(itPrices.TotalWithoutVat ?? 0));
+        const vatMinor = Math.abs(toMinor(itPrices.TotalVat ?? 0));
+        const dedTotalMinor = Math.abs(toMinor(itPrices.TotalWithVat ?? 0)) || baseMinor + vatMinor;
+        if (dedTotalMinor <= 0 && baseMinor <= 0 && vatMinor <= 0) continue;
+
+        const explicitTdId = num(it.IssuedTaxDocumentId, 0);
+        const explicitPfId = num(it.InvoiceProformaId ?? it.ProformaInvoiceId, 0);
+        const isTaxMovement = bool(it.IsTaxMovement, false);
+        const looksTaxed = explicitTdId > 0 || isTaxMovement || vatMinor > 0;
+        parsedEntries.push({
+          it,
+          vatRate,
+          baseMinor,
+          vatMinor,
+          dedTotalMinor,
+          explicitTdId,
+          explicitPfId,
+          isTaxMovement,
+          looksTaxed,
+          ambiguousTd: false,
+        });
+      }
+
+      const consumeTdCapacity = (td: TaxDocCandidateMeta, vatRate: number, amountMinor: number) => {
+        const rateMap = remByTdAndRate.get(td.id);
+        if (rateMap && rateMap.size > 0) {
+          rateMap.set(vatRate, Math.max(0, (rateMap.get(vatRate) ?? 0) - amountMinor));
+        }
+        remTotalByTdId.set(td.id, Math.max(0, (remTotalByTdId.get(td.id) ?? 0) - amountMinor));
+      };
+
+      // Průchod 1: nejprve ověříme a vyčerpáme kapacitu řádků s explicitním `IssuedTaxDocumentId`,
+      // aby dřívější neodkazovaný řádek ve stejné sazbě/částce nemohl kolizovat s explicitní vazbou.
+      // Kontrolujeme příslušnost k záloze (`explicitPfId`), vlastnictví jinou fakturou (`accountedByInvoiceId`)
+      // i celkovou + sazbovou kapacitu DD (včetně DD mimo `candidateTaxDocs`).
+      for (const entry of parsedEntries) {
+        if (entry.explicitTdId > 0) {
+          const cand =
+            candidateTaxDocs.find((td) => td.id === entry.explicitTdId) ??
+            taxDocById.get(entry.explicitTdId);
+          if (!cand) continue;
+          if (cand.accountedByInvoiceId > 0 && cand.accountedByInvoiceId !== id) {
+            warnings.push(
+              `Vyúčtovací faktura ${docNumber}: odpočet zálohy odkazuje na DD ${cand.number}, který je v iDokladu již vyúčtován jinou fakturou (#${cand.accountedByInvoiceId}) — vazba na DD nebyla připojena.`,
+            );
+            continue;
+          }
+          if (entry.explicitPfId > 0 && cand.proformaId > 0 && cand.proformaId !== entry.explicitPfId) {
+            warnings.push(
+              `Vyúčtovací faktura ${docNumber}: odpočet zálohy odkazuje na DD #${entry.explicitTdId} (záloha #${cand.proformaId}), ale řádek uvádí jinou zálohu #${entry.explicitPfId} — vazba na DD nebyla připojena.`,
+            );
+            continue;
+          }
+          if (!remTotalByTdId.has(cand.id)) {
+            remTotalByTdId.set(cand.id, cand.totalMinor);
+            remByTdAndRate.set(cand.id, new Map(cand.byRate));
+          }
+          const rateMap = remByTdAndRate.get(cand.id);
+          const remTotal = remTotalByTdId.get(cand.id) ?? 0;
+          const availableRate =
+            rateMap && rateMap.size > 0 ? (rateMap.get(entry.vatRate) ?? 0) : remTotal;
+          if (remTotal < entry.dedTotalMinor || availableRate < entry.dedTotalMinor) {
+            warnings.push(
+              `Vyúčtovací faktura ${docNumber}: odpočet (${(entry.dedTotalMinor / 100).toFixed(2)} ${currency}) překračuje zbývající kapacitu daňového dokladu ${cand.number} — duplicitní vazba na DD nebyla připojena.`,
+            );
+            continue;
+          }
+          entry.matchedTd = cand;
+          consumeTdCapacity(cand, entry.vatRate, entry.dedTotalMinor);
+        }
+      }
+
+      // Průchod 2: heuristické párování zbylých zdaněných řádků nad zbývající kapacitou kandidátů
+      for (const entry of parsedEntries) {
+        if (entry.explicitTdId > 0 || !entry.looksTaxed) continue;
+        const eligible = candidateTaxDocs.filter((td) => {
+          if (entry.explicitPfId > 0 && td.proformaId !== entry.explicitPfId) return false;
+          if (td.accountedByInvoiceId > 0 && td.accountedByInvoiceId !== id) return false;
+          const remTotal = remTotalByTdId.get(td.id) ?? 0;
+          if (remTotal < entry.dedTotalMinor) return false;
+          const rateMap = remByTdAndRate.get(td.id);
+          if (rateMap && rateMap.size > 0) {
+            return (rateMap.get(entry.vatRate) ?? 0) >= entry.dedTotalMinor;
+          }
+          return true;
+        });
+        const exactMatches = eligible.filter((td) => {
+          const rateMap = remByTdAndRate.get(td.id);
+          const rem =
+            rateMap && rateMap.size > 0
+              ? (rateMap.get(entry.vatRate) ?? 0)
+              : (remTotalByTdId.get(td.id) ?? 0);
+          return rem === entry.dedTotalMinor;
+        });
+        const pool = exactMatches.length > 0 ? exactMatches : eligible;
+        if (pool.length === 1) {
+          entry.matchedTd = pool[0];
+          consumeTdCapacity(entry.matchedTd, entry.vatRate, entry.dedTotalMinor);
+        } else if (pool.length > 1) {
+          entry.ambiguousTd = true;
+          warnings.push(
+            `Vyúčtovací faktura ${docNumber}: odpočet zdaněné zálohy (${(entry.dedTotalMinor / 100).toFixed(2)} ${currency}, DPH ${entry.vatRate} %) odpovídá více daňovým dokladům — vazba na konkrétní DD nebyla hádána.`,
+          );
+        }
+      }
+
+      // Průchod 3: sestavení výsledných odpočtů v původním pořadí řádků dokladu
+      for (const entry of parsedEntries) {
+        let { baseMinor, vatMinor } = entry;
+        const { it, vatRate, dedTotalMinor, explicitTdId, explicitPfId, isTaxMovement, matchedTd, ambiguousTd } = entry;
+
+        let sourceProformaExtId: string | null = null;
+        if (explicitPfId > 0) {
+          sourceProformaExtId = `proforma:${explicitPfId}`;
+        } else if (matchedTd) {
+          sourceProformaExtId = `proforma:${matchedTd.proformaId}`;
+        } else if (settledProformaExternalIds.length === 1) {
+          sourceProformaExtId = settledProformaExternalIds[0];
+        } else if (settledProformaExternalIds.length > 1 && !ambiguousTd) {
+          warnings.push(
+            `Vyúčtovací faktura ${docNumber}: odpočet zálohy (${(dedTotalMinor / 100).toFixed(2)} ${currency}) nemá uvedené InvoiceProformaId při více vyúčtovaných zálohách — vazba na konkrétní zálohu ponechána nevyplněná.`,
+          );
+        }
+        const sourceTaxDocExtId = entry.matchedTd
+          ? `tax_document:${entry.matchedTd.id}`
+          : explicitTdId > 0 && !taxDocById.has(explicitTdId)
+            ? `tax_document:${explicitTdId}`
+            : null;
+        const wasTaxed = isTaxMovement || vatMinor > 0 || Boolean(sourceTaxDocExtId);
+        if (baseMinor === 0 && vatMinor === 0 && dedTotalMinor > 0) {
+          if (wasTaxed && vatRate > 0) {
+            baseMinor = Math.round((dedTotalMinor * 100) / (100 + vatRate));
+            vatMinor = dedTotalMinor - baseMinor;
+          } else {
+            baseMinor = dedTotalMinor;
+            vatMinor = 0;
+          }
+        }
+        const pfNumId = sourceProformaExtId
+          ? Number(sourceProformaExtId.replace(/^proforma:/, ""))
+          : 0;
+        const pfMeta = pfNumId > 0 ? proformaMetaById.get(pfNumId) : undefined;
+        advanceDeductions.push({
+          sourceProformaExternalId: sourceProformaExtId,
+          sourceTaxDocumentExternalId: sourceTaxDocExtId,
+          sourceNumber: matchedTd?.number || pfMeta?.number || str(it.Name || ""),
+          sourceDate: matchedTd?.duzp || pfMeta?.issueDate || duzp,
+          taxRate: wasTaxed ? vatRate : 0,
+          baseMinor,
+          vatMinor: wasTaxed ? vatMinor : 0,
+          totalMinor: dedTotalMinor,
+          wasTaxed,
+        });
+      }
+    }
+
+    const proformaDeductionMinor =
+      advanceDeductions.length > 0
+        ? advanceDeductions.reduce((sum, d) => sum + d.totalMinor, 0)
+        : deductionRawItems.reduce(
+            (sum, it) => sum + Math.abs(toMinor(asRec(it.Prices).TotalWithVat ?? 0)),
+            0,
+          );
+
+    const itemsSubtotalSum = items.reduce((s, it) => s + it.subtotalMinor, 0);
+    const itemsVatSum = items.reduce((s, it) => s + it.vatMinor, 0);
+    const subtotalMinor =
+      advanceDeductions.length > 0 && items.length > 0 && rawSubtotalMinor < itemsSubtotalSum
+        ? itemsSubtotalSum
+        : rawSubtotalMinor;
+    const taxedDedVatSum = advanceDeductions
+      .filter((d) => d.wasTaxed)
+      .reduce((s, d) => s + d.vatMinor, 0);
+    const vatTotalMinor =
+      advanceDeductions.length > 0 && taxedDedVatSum > 0 && rawVatTotalMinor === itemsVatSum
+        ? itemsVatSum - taxedDedVatSum
+        : rawVatTotalMinor;
+    const hasRateChangedTaxedDed = advanceDeductions.some(
+      (d) => d.wasTaxed && d.taxRate > 0 && !items.some((it) => it.vatRate === d.taxRate),
+    );
+    const rateChangedDiff = totalMinor - (rawSubtotalMinor + rawVatTotalMinor);
     const roundingMinor = roundingItem
       ? toMinor(asRec(roundingItem.Prices).TotalWithVat ?? roundingItem.UnitPrice ?? 0)
-      : totalMinor - (subtotalMinor + vatTotalMinor);
-
-    const deductionItem = rawItems.find((it) => num(it.ItemType, 0) === 2);
-    const proformaDeductionMinor = deductionItem
-      ? Math.abs(toMinor(asRec(deductionItem.Prices).TotalWithVat ?? 0))
-      : 0;
+      : proformaDeductionMinor > 0 && items.length > 0
+        ? hasRateChangedTaxedDed
+          ? Math.abs(rateChangedDiff) < 100
+            ? rateChangedDiff
+            : 0
+          : totalMinor - (itemsSubtotalSum + itemsVatSum - proformaDeductionMinor)
+        : totalMinor - (rawSubtotalMinor + rawVatTotalMinor);
 
     // Paid amount (iDoklad uses PaymentStatus=1 for Paid, or Prices.TotalPaid)
     const paymentStatus = num(raw.PaymentStatus, 0);
@@ -754,20 +1165,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       else if (st === 3) quoteStatus = "converted";
     }
 
-    const docNumber = str(raw.DocumentNumber) || `${extPrefix.toUpperCase()}-${id}`;
     const vs = str(raw.VariableSymbol) || extractVariableSymbol(docNumber);
-
-    let relatedExternalId: string | null = null;
-    if (docType === "tax_document" && raw.ProformaInvoiceId) {
-      relatedExternalId = `proforma:${raw.ProformaInvoiceId}`;
-    } else if (docType === "credit_note" && raw.CorrectedDocumentId) {
-      relatedExternalId = `invoice:${raw.CorrectedDocumentId}`;
-    } else if (docType === "invoice" && raw.SalesOrderId) {
-      relatedExternalId = `quote:${raw.SalesOrderId}`;
-    } else if (docType === "invoice" && Array.isArray(raw.ProformaInvoices) && raw.ProformaInvoices.length > 0) {
-      const firstProf = asRec(raw.ProformaInvoices[0]);
-      if (firstProf.Id) relatedExternalId = `proforma:${firstProf.Id}`;
-    }
 
     return {
       externalId: `${extPrefix}:${id}`,
@@ -790,6 +1188,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       orderNumber: str(raw.OrderNumber),
       discountPercent: Math.max(0, Math.min(100, Math.round(num(raw.DiscountPercentage, 0)))),
       currency,
+      exchangeRate,
+      exchangeRateAmount,
       exchangeRateMilli,
       printLanguage: mapIdokladReportLanguage(raw.ReportLanguage),
       priceType: items[0]?.priceType ?? company.defaultPriceType,
@@ -802,6 +1202,9 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       contactExternalId: partnerId ? `contact:${partnerId}` : null,
       sequenceExternalId: raw.NumericSequenceId ? `seq:${raw.NumericSequenceId}` : null,
       relatedExternalId,
+      sourcePaymentExternalId,
+      settledProformaExternalIds,
+      advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
       recurringExternalId: raw.RecurringInvoiceId ? `recurring:${raw.RecurringInvoiceId}` : null,
       proformaDeductionMinor,
       exportedAt: num(raw.Exported, 0) > 0 ? new Date().toISOString() : null,
@@ -957,24 +1360,18 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     };
   });
 
-  // 8. Issued document payments
+  // 8. Issued document payments (jednotný iDoklad DocumentType enum)
   const payments: ImportPayment[] = dump.issuedPayments.map((p, idx) => {
     const id = num(p.Id, idx + 1);
     const prices = asRec(p.Prices);
     const docTypeCode = num(p.DocumentType, 0);
-    const extPrefix =
-      docTypeCode === 1
-        ? "proforma"
-        : docTypeCode === 3
-          ? "credit_note"
-          : docTypeCode === 2
-            ? "sales_receipt"
-            : "invoice";
     const invoiceId = num(p.InvoiceId, 0);
+    const pairedRef = mapIdokladPairedExternalRef(docTypeCode, invoiceId, { salesOnly: true });
+    const rawAmountMinor = toMinor(prices.PaymentAmount ?? p.PaymentAmount ?? 0);
     return {
       externalId: `payment:${id}`,
-      direction: "in",
-      amountMinor: toMinor(prices.PaymentAmount ?? p.PaymentAmount ?? 0),
+      direction: docTypeCode === 3 || rawAmountMinor < 0 ? "out" : "in",
+      amountMinor: Math.abs(rawAmountMinor),
       currency: currenciesById.get(num(p.CurrencyId, 1)) ?? "CZK",
       paidAt: normalizeDateIso(p.DateOfPayment),
       method:
@@ -982,7 +1379,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
         mapPaymentMethod(p.PaymentOptionId),
       variableSymbol: extractVariableSymbol(str(p.InvoiceDocumentNumber)),
       note: str(p.InvoiceDocumentNumber ? `Úhrada dokladu ${p.InvoiceDocumentNumber}` : ""),
-      invoiceExternalId: invoiceId ? `${extPrefix}:${invoiceId}` : null,
+      invoiceExternalId: pairedRef.invoiceExternalId,
     };
   });
 
@@ -1003,7 +1400,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
 
     const subtotalMinor = toMinor(prices.TotalWithoutVat ?? 0);
     const vatTotalMinor = toMinor(prices.TotalVat ?? 0);
-    const totalMinor = toMinor(prices.TotalWithVat ?? 0) || subtotalMinor + vatTotalMinor;
+    const totalMinor =
+      prices.TotalWithVat != null ? toMinor(prices.TotalWithVat) : subtotalMinor + vatTotalMinor;
     const paymentStatus = num(raw.PaymentStatus, 0);
     let paidMinor = toMinor(prices.TotalPaid ?? 0);
     if (paidMinor === 0 && (paymentStatus === 1 || docType === "receipt")) paidMinor = totalMinor;
@@ -1015,6 +1413,10 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
           ? issueDate
           : null;
 
+    const purCurrency = currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK";
+    const purExRate = raw.ExchangeRate != null ? num(raw.ExchangeRate, 0) : 0;
+    const purExAmount = Math.max(1, Math.round(num(raw.ExchangeRateAmount, 1)));
+    const purHasFx = purCurrency !== "CZK" && purExRate > 0;
     const docNumber = str(raw.DocumentNumber) || `DF-${id}`;
     return {
       externalId: `${docType}:${id}`,
@@ -1032,7 +1434,9 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       paymentMethod:
         paymentOptionsById.get(num(raw.PaymentOptionId, 0)) ??
         mapPaymentMethod(raw.PaymentOptionId),
-      currency: currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK",
+      currency: purCurrency,
+      exchangeRate: purCurrency === "CZK" ? "1" : purHasFx ? String(purExRate) : undefined,
+      exchangeRateAmount: purCurrency === "CZK" ? 1 : purHasFx ? purExAmount : undefined,
       vatMode: mapIdokladVatMode({
         companyVatPayer: company.vatPayer,
         vatRegime: raw.VatRegime,
@@ -1064,16 +1468,10 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     const paired = asRec(bs.PairedDocument);
     const pairedId = num(paired.DocumentId, 0);
     const pairedType = num(paired.DocumentType, -1);
-
-    let matchedInvoiceExternalId: string | null = null;
-    let matchedPurchaseExternalId: string | null = null;
-    if (pairedId > 0) {
-      if (pairedType === 0) matchedInvoiceExternalId = `invoice:${pairedId}`;
-      else if (pairedType === 1) matchedInvoiceExternalId = `proforma:${pairedId}`;
-      else if (pairedType === 3) matchedInvoiceExternalId = `credit_note:${pairedId}`;
-      else if (pairedType === 5) matchedPurchaseExternalId = `received_invoice:${pairedId}`;
-      else if (pairedType === 11) matchedPurchaseExternalId = `receipt:${pairedId}`;
-    }
+    const {
+      invoiceExternalId: matchedInvoiceExternalId,
+      purchaseExternalId: matchedPurchaseExternalId,
+    } = mapIdokladPairedExternalRef(pairedType, pairedId);
 
     const partnerAcc = str(bs.PartnerAccountNumber);
     const partnerBankCode = str(bs.PartnerBankCode);
@@ -1115,18 +1513,87 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     const id = num(cv.Id, idx + 1);
     const prices = asRec(cv.Prices);
     const direction: "in" | "out" = num(cv.MovementType, 1) < 0 ? "out" : "in";
+    const partnerContact = cv.PartnerId ? contactsById.get(num(cv.PartnerId, 0)) : undefined;
+    const paired = asRec(cv.PairedDocument);
+    const pairedDocId = num(paired.DocumentId ?? paired.Id, 0);
+    const pairedDocType = paired.DocumentType !== undefined ? num(paired.DocumentType, -1) : -1;
+    let { invoiceExternalId, purchaseExternalId } = mapIdokladPairedExternalRef(
+      pairedDocType,
+      pairedDocId,
+    );
+    if (!invoiceExternalId && !purchaseExternalId) {
+      if (num(cv.InvoiceId, 0) > 0) {
+        invoiceExternalId = `invoice:${num(cv.InvoiceId, 0)}`;
+      } else if (num(cv.ReceivedInvoiceId, 0) > 0) {
+        purchaseExternalId = `received_invoice:${num(cv.ReceivedInvoiceId, 0)}`;
+      }
+    }
+    const cvCurrency = currenciesById.get(num(cv.CurrencyId, 1)) ?? "CZK";
+    const cvExRate = cv.ExchangeRate != null ? num(cv.ExchangeRate, 0) : 0;
+    const cvExAmount = Math.max(1, Math.round(num(cv.ExchangeRateAmount, 1)));
+    const cvHasFx = cvCurrency !== "CZK" && cvExRate > 0 && !(cvExRate === 1 && cvExAmount === 1);
+    const rawHeaderTotal = toMinor(prices.TotalWithVat ?? prices.TotalWithoutVat ?? 0);
+    const amountMinor = Math.abs(rawHeaderTotal);
+    const headerSign = rawHeaderTotal < 0 ? -1 : 1;
+    const subtotalMinor =
+      prices.TotalWithoutVat != null ? Math.abs(toMinor(prices.TotalWithoutVat)) : amountMinor;
+    const vatMinor = prices.TotalVat != null ? Math.abs(toMinor(prices.TotalVat)) : 0;
+    const rawCvItems = asArr(cv.Items);
+    const mappedCvItems = rawCvItems
+      .map((rawIt) => {
+        const it = asRec(rawIt);
+        const itPrices = asRec(it.Prices);
+        const itRate = mapIdokladVatRateFromType(
+          it.VatRateType,
+          it.HasCustomVatRate ? it.CustomVatRate : it.VatRate,
+        );
+        // Zachováme znaménko záporných řádků (slevy/vratky/zaokrouhlení) relativně ke znaménku hlavičky!
+        const itSub = headerSign * toMinor(itPrices.TotalWithoutVat ?? 0);
+        const itVat = headerSign * toMinor(itPrices.TotalVat ?? 0);
+        const rawItTot =
+          itPrices.TotalWithVat != null ? headerSign * toMinor(itPrices.TotalWithVat) : itSub + itVat;
+        return {
+          description: str(it.Name || it.Description || cv.Description || cv.DocumentNumber),
+          vatRate: itRate,
+          subtotalMinor: itSub,
+          vatMinor: itVat,
+          totalMinor: rawItTot,
+        };
+      })
+      .filter((it) => it.totalMinor !== 0 || it.subtotalMinor !== 0 || it.vatMinor !== 0);
+    const positiveItemRates = [
+      ...new Set(mappedCvItems.filter((it) => it.vatRate > 0).map((it) => it.vatRate)),
+    ].sort((a, b) => b - a);
+    const firstItem = rawCvItems.length > 0 ? asRec(rawCvItems[0]) : undefined;
+    const vatRate =
+      positiveItemRates.length > 0
+        ? positiveItemRates[0]
+        : vatMinor > 0
+          ? mapIdokladVatRateFromType(
+              firstItem?.VatRateType ?? cv.VatRateType,
+              firstItem?.HasCustomVatRate
+                ? firstItem.CustomVatRate
+                : (firstItem?.VatRate ?? cv.VatRate),
+            ) || (subtotalMinor > 0 && vatMinor / subtotalMinor >= 0.18 ? 21 : 12)
+          : 0;
     return {
       externalId: `cash_voucher:${id}`,
       cashRegisterExternalId: cv.CashRegisterId ? `cash_reg:${cv.CashRegisterId}` : null,
       number: str(cv.DocumentNumber) || `PD-${id}`,
       direction,
-      amountMinor: Math.abs(toMinor(prices.TotalWithVat ?? 0)),
-      currency: currenciesById.get(num(cv.CurrencyId, 1)) ?? "CZK",
+      amountMinor,
+      subtotalMinor,
+      vatMinor,
+      vatRate,
+      items: mappedCvItems.length > 0 ? mappedCvItems : undefined,
+      currency: cvCurrency,
+      exchangeRate: cvCurrency === "CZK" ? "1" : cvHasFx ? String(cvExRate) : undefined,
+      exchangeRateAmount: cvCurrency === "CZK" ? 1 : cvHasFx ? cvExAmount : undefined,
       issuedAt: normalizeDateIso(cv.DateOfTransaction ?? cv.DateOfIssue),
-      counterpartyName: str(cv.PersonName || cv.PartnerName),
+      counterpartyName: str(cv.Person || cv.PersonName || cv.PartnerName || partnerContact?.name),
       description: str(cv.Description || cv.DocumentNumber),
-      invoiceExternalId: null,
-      purchaseExternalId: null,
+      invoiceExternalId,
+      purchaseExternalId,
     };
   });
 

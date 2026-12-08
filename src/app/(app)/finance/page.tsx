@@ -12,6 +12,8 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { loadMatchDocuments } from "@/lib/bank-service";
 import { suggestBankMatch } from "@/lib/domain/bank-matching";
+import { invoicePaymentEligibility } from "@/lib/domain/settlement";
+import { isOwnerRole } from "@/lib/permissions";
 import { APP_URL } from "@/lib/site-urls";
 import { FinanceClient } from "@/components/FinanceClient";
 
@@ -60,14 +62,15 @@ export default async function FinancePage() {
       isDefault: true,
       createdAt,
     };
-    // Během impersonace (jen pro čtení) pokladnu jen zobrazíme, do DB ji nezapíšeme.
-    if (!ctx.impersonating) await db.insert(cashRegisters).values(newReg);
+    // Během impersonace nebo u ne-vlastnické role (účetní/člen jen pro čtení) pokladnu do DB nezapíšeme.
+    if (!ctx.impersonating && isOwnerRole(ctx.role)) await db.insert(cashRegisters).values(newReg);
     registers = [newReg];
   }
 
   const balMap = new Map<string, number>();
   for (const r of registers) balMap.set(r.id, r.initialBalanceMinor);
   for (const v of vouchers) {
+    if (v.status === "cancelled") continue;
     const cur = balMap.get(v.cashRegisterId) ?? 0;
     balMap.set(v.cashRegisterId, v.direction === "in" ? cur + v.amountMinor : cur - v.amountMinor);
   }
@@ -81,13 +84,7 @@ export default async function FinancePage() {
       suggestions={Object.fromEntries(txs.filter((t) => t.matchStatus === "unmatched").map((t) => [t.id, suggestBankMatch(t, openInvoices)]))}
       audit={audit}
       unpaidInvoices={openInvoices
-        .filter(
-          (i) =>
-            i.docType !== "quote" &&
-            i.docType !== "tax_document" &&
-            i.totalMinor > 0 &&
-            i.totalMinor > i.paidMinor,
-        )
+        .filter((i) => invoicePaymentEligibility(i).ok && i.totalMinor > 0)
         .map((i) => ({
           id: i.id,
           number: i.number,
@@ -104,6 +101,7 @@ export default async function FinancePage() {
       }))}
       vouchers={vouchers}
       payments={allPayments}
+      canRecordInternalTransfer={!ctx.impersonating && isOwnerRole(ctx.role)}
     />
   );
 }

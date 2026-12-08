@@ -239,7 +239,6 @@ const BOOTSTRAP_STATEMENTS = [
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS proforma_deduction_minor BIGINT NOT NULL DEFAULT 0`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS recurring_id TEXT`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exported_at TEXT`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS invoices_company_number_idx ON invoices(company_id, number)`,
   `CREATE INDEX IF NOT EXISTS invoices_company_issue_idx ON invoices(company_id, issue_date)`,
   `CREATE INDEX IF NOT EXISTS invoices_contact_idx ON invoices(contact_id)`,
   `CREATE TABLE IF NOT EXISTS invoice_items (
@@ -762,9 +761,357 @@ const BOOTSTRAP_STATEMENTS = [
     id TEXT PRIMARY KEY NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL
   )`,
+  // Schema v13: česká daňová a účetní shoda (ZDPH, ZoÚ, ČNB kurzy, zálohy § 37a, dobropisy § 42–45, audit)
+  `ALTER TABLE companies ADD COLUMN IF NOT EXISTS vat_status TEXT NOT NULL DEFAULT 'vat_payer'`,
+  `UPDATE companies SET vat_status = CASE WHEN vat_payer THEN 'vat_payer' ELSE 'non_vat_payer' END WHERE vat_status = 'vat_payer' AND vat_payer = FALSE`,
+  `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS adis_verified_at TEXT`,
+  `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS unreliable_vat_payer BOOLEAN`,
+  `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS published_bank_accounts_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS vies_verified_at TEXT`,
+  `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS vies_consultation_number TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS specific_symbol TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_rate TEXT NOT NULL DEFAULT '1'`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_rate_amount INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_rate_date TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_rate_source TEXT NOT NULL DEFAULT 'cnb'`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_regime TEXT NOT NULL DEFAULT 'domestic'`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pdp_code TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_clause TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS internal_note TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS source_payment_id TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS original_document_number TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS original_duzp TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS correction_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS correction_type TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS sent_at TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_at TEXT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancel_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS subtotal_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_total_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS total_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_breakdown_json TEXT`,
+  // Backfill režimu DPH pro starší doklady: rozlišíme EU B2B (cizí EU DIČ) vs tuzemské PDP (§ 92a).
+  `UPDATE invoices SET vat_regime = CASE
+      WHEN vat_mode = 'non_vat' THEN 'non_vat'
+      WHEN vat_mode = 'reverse_charge' THEN CASE
+        WHEN customer_snapshot_json ~* '"dic"\\s*:\\s*"(AT|BE|BG|CY|DE|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK)[A-Z0-9]+' THEN 'eu_service_rc'
+        ELSE 'domestic_rc_92a'
+      END
+      ELSE 'domestic'
+    END WHERE vat_regime = 'domestic' AND vat_mode <> 'standard'`,
+  // Backfill přesného kurzu a CZK částek pro CZK i legacy cizoměnové doklady (aby staré EUR/USD neukazovaly 0 Kč).
+  // Přepis `exchange_rate = '1'` z `exchange_rate_milli` provádíme jen u skutečného 1/1 placeholderu (nikoli 1/100 HUF!).
+  `UPDATE invoices SET exchange_rate = trim(trailing '.' from trim(trailing '0' from round(exchange_rate_milli::numeric / 1000.0, 4)::text)) WHERE currency <> 'CZK' AND exchange_rate = '1' AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1 AND exchange_rate_milli > 0 AND exchange_rate_milli <> 1000`,
+  `UPDATE invoices SET subtotal_czk_minor = subtotal_minor, vat_total_czk_minor = vat_total_minor, total_czk_minor = total_minor WHERE currency = 'CZK' AND total_czk_minor = 0 AND (total_minor <> 0 OR subtotal_minor <> 0 OR vat_total_minor <> 0)`,
+  `UPDATE invoices
+   SET subtotal_czk_minor = round(subtotal_minor::numeric * COALESCE(
+         CASE
+           WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$' THEN
+             CASE
+               WHEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric > 0
+                 AND (COALESCE(exchange_rate_source, '') IN ('manual', 'fixed', 'inherited')
+                   OR NOT (REPLACE(TRIM(exchange_rate), ',', '.')::numeric = 1 AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1))
+               THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1))
+               ELSE NULL
+             END
+           ELSE NULL
+         END,
+         exchange_rate_milli::numeric / 1000.0
+       )),
+       vat_total_czk_minor = round(vat_total_minor::numeric * COALESCE(
+         CASE
+           WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$' THEN
+             CASE
+               WHEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric > 0
+                 AND (COALESCE(exchange_rate_source, '') IN ('manual', 'fixed', 'inherited')
+                   OR NOT (REPLACE(TRIM(exchange_rate), ',', '.')::numeric = 1 AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1))
+               THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1))
+               ELSE NULL
+             END
+           ELSE NULL
+         END,
+         exchange_rate_milli::numeric / 1000.0
+       )),
+       total_czk_minor = round(total_minor::numeric * COALESCE(
+         CASE
+           WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$' THEN
+             CASE
+               WHEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric > 0
+                 AND (COALESCE(exchange_rate_source, '') IN ('manual', 'fixed', 'inherited')
+                   OR NOT (REPLACE(TRIM(exchange_rate), ',', '.')::numeric = 1 AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1))
+               THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1))
+               ELSE NULL
+             END
+           ELSE NULL
+         END,
+         exchange_rate_milli::numeric / 1000.0
+       ))
+   WHERE currency <> 'CZK'
+     AND total_czk_minor = 0
+     AND total_minor <> 0
+     AND (vat_breakdown_json IS NULL OR TRIM(vat_breakdown_json) = '')
+     AND proforma_deduction_minor = 0
+     AND (
+       (exchange_rate_milli > 0 AND (exchange_rate_milli <> 1000 OR exchange_rate_source IN ('manual', 'fixed', 'inherited')))
+       OR (
+         CASE
+           WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+           ELSE NULL
+         END > 0
+         AND (
+           COALESCE(exchange_rate_source, '') IN ('manual', 'fixed', 'inherited')
+           OR NOT (
+             CASE
+               WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+                 THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+               ELSE NULL
+             END = 1
+             AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1
+           )
+         )
+       )
+     )`,
+  `DROP INDEX IF EXISTS invoices_company_number_idx`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS invoices_company_doctype_number_idx ON invoices(company_id, doc_type, number)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS invoices_source_payment_active_idx ON invoices(company_id, source_payment_id) WHERE source_payment_id IS NOT NULL AND status <> 'cancelled'`,
+  `CREATE INDEX IF NOT EXISTS invoices_company_duzp_idx ON invoices(company_id, duzp)`,
+  `ALTER TABLE recurring_invoices ADD COLUMN IF NOT EXISTS vat_regime TEXT NOT NULL DEFAULT 'domestic'`,
+  `ALTER TABLE recurring_invoices ADD COLUMN IF NOT EXISTS pdp_code TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS tax_category TEXT NOT NULL DEFAULT 'standard'`,
+  `ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS pdp_code TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS exchange_rate TEXT NOT NULL DEFAULT '1'`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS exchange_rate_amount INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS exchange_rate_date TEXT`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS exchange_rate_source TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS vat_regime TEXT NOT NULL DEFAULT 'domestic'`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS cancelled_at TEXT`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS cancel_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS subtotal_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS vat_total_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS total_czk_minor BIGINT NOT NULL DEFAULT 0`,
+  `UPDATE purchases SET subtotal_czk_minor = subtotal_minor, vat_total_czk_minor = vat_total_minor, total_czk_minor = total_minor WHERE currency = 'CZK' AND total_czk_minor = 0 AND total_minor <> 0`,
+  // Bezpečná deterministická deduplikace případných starších kolizí před unikátním indexem
+  `WITH ranked AS (
+      SELECT id, number, ROW_NUMBER() OVER (PARTITION BY company_id, number ORDER BY created_at, id) AS rn
+      FROM purchases
+    )
+    UPDATE purchases p SET number = p.number || '-DUP' || r.rn
+    FROM ranked r WHERE p.id = r.id AND r.rn > 1`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS purchases_company_number_idx ON purchases(company_id, number)`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS cancelled_at TEXT`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS cancel_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS vat_rate INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS subtotal_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS vat_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS items_json TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS exchange_rate TEXT NOT NULL DEFAULT '1'`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS exchange_rate_amount INTEGER NOT NULL DEFAULT 1`,
+  `WITH ranked AS (
+      SELECT id, number, ROW_NUMBER() OVER (PARTITION BY company_id, number ORDER BY created_at, id) AS rn
+      FROM cash_vouchers
+    )
+    UPDATE cash_vouchers c SET number = c.number || '-DUP' || r.rn
+    FROM ranked r WHERE c.id = r.id AND r.rn > 1`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS cash_vouchers_company_number_idx ON cash_vouchers(company_id, number)`,
+  `CREATE TABLE IF NOT EXISTS document_audit_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    doc_kind TEXT NOT NULL DEFAULT 'invoice',
+    document_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor_user_id TEXT,
+    actor_label TEXT NOT NULL DEFAULT 'system',
+    reason TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS doc_audit_company_idx ON document_audit_events(company_id)`,
+  `CREATE INDEX IF NOT EXISTS doc_audit_doc_idx ON document_audit_events(company_id, document_id)`,
+  `ALTER TABLE document_audit_events ENABLE ROW LEVEL SECURITY`,
+  `CREATE TABLE IF NOT EXISTS invoice_advance_deductions (
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    source_proforma_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+    source_tax_document_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+    source_number TEXT NOT NULL,
+    tax_rate INTEGER NOT NULL DEFAULT 21,
+    base_minor BIGINT NOT NULL DEFAULT 0,
+    vat_minor BIGINT NOT NULL DEFAULT 0,
+    total_minor BIGINT NOT NULL DEFAULT 0,
+    base_czk_minor BIGINT NOT NULL DEFAULT 0,
+    vat_czk_minor BIGINT NOT NULL DEFAULT 0,
+    source_date TEXT NOT NULL DEFAULT '',
+    was_taxed BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TEXT NOT NULL
+  )`,
+  `ALTER TABLE invoice_advance_deductions ADD COLUMN IF NOT EXISTS source_date TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE payments ADD COLUMN IF NOT EXISTS purchase_id TEXT REFERENCES purchases(id) ON DELETE SET NULL`,
+  `CREATE INDEX IF NOT EXISTS payments_purchase_idx ON payments(company_id, purchase_id) WHERE purchase_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS inv_adv_ded_company_idx ON invoice_advance_deductions(company_id)`,
+  `CREATE INDEX IF NOT EXISTS inv_adv_ded_invoice_idx ON invoice_advance_deductions(invoice_id)`,
+  `ALTER TABLE invoice_advance_deductions ENABLE ROW LEVEL SECURITY`,
+  `CREATE TABLE IF NOT EXISTS cnb_rates (
+    id TEXT PRIMARY KEY NOT NULL,
+    requested_date TEXT NOT NULL,
+    published_date TEXT NOT NULL,
+    list_number TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 1,
+    rate TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS cnb_rates_date_currency_idx ON cnb_rates(requested_date, currency)`,
+  `ALTER TABLE cnb_rates ENABLE ROW LEVEL SECURITY`,
+  `CREATE TABLE IF NOT EXISTS closed_periods (
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    closed_through_duzp TEXT NOT NULL,
+    closed_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS closed_periods_company_idx ON closed_periods(company_id)`,
+  `ALTER TABLE closed_periods ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS idempotency_key TEXT`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS invoices_company_idempotency_idx ON invoices(company_id, idempotency_key) WHERE idempotency_key IS NOT NULL`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS is_internal_transfer BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS exchange_rate_source TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE payments ADD COLUMN IF NOT EXISTS origin_invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL`,
+  `ALTER TABLE payments ADD COLUMN IF NOT EXISTS counterparty_snapshot_json TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE invoice_advance_deductions ADD COLUMN IF NOT EXISTS has_historical_czk BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS legacy_paid_minor BIGINT`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS legacy_paid_at TEXT`,
+  `UPDATE invoice_advance_deductions d
+   SET base_czk_minor = d.base_minor,
+       vat_czk_minor = d.vat_minor,
+       has_historical_czk = TRUE
+   FROM invoices inv
+   WHERE d.invoice_id = inv.id
+     AND UPPER(COALESCE(inv.currency, 'CZK')) = 'CZK'
+     AND (d.has_historical_czk = FALSE OR d.base_czk_minor <> d.base_minor OR d.vat_czk_minor <> d.vat_minor)`,
+  `UPDATE invoice_advance_deductions d
+   SET has_historical_czk = FALSE
+   FROM invoices inv
+   WHERE d.invoice_id = inv.id
+     AND UPPER(COALESCE(inv.currency, 'CZK')) <> 'CZK'
+     AND d.has_historical_czk = TRUE
+     AND d.source_tax_document_id IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM invoices td
+       WHERE td.id = d.source_tax_document_id
+         AND COALESCE(td.exchange_rate_source, '') NOT IN ('manual', 'fixed', 'inherited')
+         AND COALESCE(td.exchange_rate_milli, 1000) = 1000
+         AND (
+           CASE
+             WHEN REPLACE(TRIM(COALESCE(td.exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+               THEN REPLACE(TRIM(td.exchange_rate), ',', '.')::numeric
+             ELSE NULL
+           END IS NULL
+           OR CASE
+             WHEN REPLACE(TRIM(COALESCE(td.exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+               THEN REPLACE(TRIM(td.exchange_rate), ',', '.')::numeric
+             ELSE NULL
+           END <= 0
+           OR (
+             CASE
+               WHEN REPLACE(TRIM(COALESCE(td.exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+                 THEN REPLACE(TRIM(td.exchange_rate), ',', '.')::numeric
+               ELSE NULL
+             END = 1
+             AND GREATEST(1, COALESCE(td.exchange_rate_amount, 1)) = 1
+           )
+         )
+     )`,
+  `UPDATE invoice_advance_deductions d
+   SET has_historical_czk = TRUE
+   FROM invoices inv
+   WHERE d.invoice_id = inv.id
+     AND UPPER(COALESCE(inv.currency, 'CZK')) <> 'CZK'
+     AND d.has_historical_czk = FALSE
+     AND d.source_tax_document_id IS NOT NULL
+     AND (d.base_czk_minor <> 0 OR d.vat_czk_minor <> 0)
+     AND EXISTS (
+       SELECT 1 FROM invoices td
+       WHERE td.id = d.source_tax_document_id
+         AND (
+           (COALESCE(td.exchange_rate_milli, 1000) > 0 AND COALESCE(td.exchange_rate_milli, 1000) <> 1000)
+           OR (
+             CASE
+               WHEN REPLACE(TRIM(COALESCE(td.exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+                 THEN REPLACE(TRIM(td.exchange_rate), ',', '.')::numeric
+               ELSE NULL
+             END > 0
+             AND (
+               COALESCE(td.exchange_rate_source, '') IN ('manual', 'fixed', 'inherited')
+               OR NOT (
+                 CASE
+                   WHEN REPLACE(TRIM(COALESCE(td.exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+                     THEN REPLACE(TRIM(td.exchange_rate), ',', '.')::numeric
+                   ELSE NULL
+                 END = 1
+                 AND GREATEST(1, COALESCE(td.exchange_rate_amount, 1)) = 1
+               )
+             )
+           )
+         )
+     )`,
+  `UPDATE invoices
+   SET subtotal_czk_minor = 0,
+       vat_total_czk_minor = 0,
+       total_czk_minor = 0
+   WHERE UPPER(COALESCE(currency, 'CZK')) <> 'CZK'
+     AND COALESCE(exchange_rate_source, '') NOT IN ('manual', 'fixed', 'inherited')
+     AND COALESCE(exchange_rate_milli, 1000) = 1000
+     AND (
+       CASE
+         WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+           THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+         ELSE NULL
+       END IS NULL
+       OR CASE
+         WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+           THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+         ELSE NULL
+       END <= 0
+       OR (
+         CASE
+           WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+           ELSE NULL
+         END = 1
+         AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) = 1
+       )
+     )
+     AND (subtotal_czk_minor <> 0 OR vat_total_czk_minor <> 0 OR total_czk_minor <> 0)`,
+  `ALTER TABLE invoice_advance_deductions ADD COLUMN IF NOT EXISTS target_tax_rate INTEGER`,
+  // Oprava nepřesného milli-zaokrouhlení u starších cizoměnových dokladů se sazbou na 100 jednotek (např. HUF) bez zmrazeného rozpisu DPH
+  `UPDATE invoices
+   SET subtotal_czk_minor = round(subtotal_minor::numeric * REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1))),
+       vat_total_czk_minor = round(vat_total_minor::numeric * REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1))),
+       total_czk_minor = round(total_minor::numeric * REPLACE(TRIM(exchange_rate), ',', '.')::numeric / GREATEST(1, COALESCE(exchange_rate_amount, 1)))
+   WHERE UPPER(COALESCE(currency, 'CZK')) <> 'CZK'
+     AND GREATEST(1, COALESCE(exchange_rate_amount, 1)) > 1
+     AND (vat_breakdown_json IS NULL OR TRIM(vat_breakdown_json) = '')
+     AND proforma_deduction_minor = 0
+     AND exported_at IS NULL
+     AND CASE
+       WHEN REPLACE(TRIM(COALESCE(exchange_rate, '')), ',', '.') ~ '^[0-9]+(\\.[0-9]+)?$'
+         THEN REPLACE(TRIM(exchange_rate), ',', '.')::numeric
+       ELSE NULL
+     END > 0`,
+  `UPDATE invoices
+   SET legacy_paid_minor = 0,
+       legacy_paid_at = NULL
+   WHERE legacy_paid_minor IS NULL
+     AND paid_minor = 0`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pending_import_paid_minor BIGINT NOT NULL DEFAULT 0`,
 ];
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 28;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

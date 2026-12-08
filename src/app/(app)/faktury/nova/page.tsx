@@ -17,6 +17,11 @@ import {
 } from "@/lib/domain/czech";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, previewNextNumber } from "@/lib/domain/numbering";
+import {
+  deriveRegimeFromLegacyVatMode,
+  normalizeCompanyVatStatus,
+  type VatRegime,
+} from "@/lib/domain/tax";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 
 export const dynamic = "force-dynamic";
@@ -82,15 +87,25 @@ export default async function NewInvoicePage({
     docType,
     year,
   });
-  const typeSequences = seqRows
-    .filter((s) => s.docType === docType)
-    .sort((a, b) => (a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b)));
+  const sortedSequences = [...seqRows].sort((a, b) =>
+    a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b),
+  );
 
   const preselectedContact = sp.contactId
     ? contactRows.find((c) => c.id === sp.contactId)
     : tpl?.contactId
       ? contactRows.find((c) => c.id === tpl.contactId)
       : undefined;
+
+  const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
+  const initialVatMode: VatMode =
+    vatStatus === "vat_payer" ? ((tpl?.vatMode as VatMode) || "standard") : "non_vat";
+  const initialVatRegime: VatRegime = deriveRegimeFromLegacyVatMode(
+    initialVatMode,
+    vatStatus,
+    preselectedContact?.country,
+    preselectedContact?.dic,
+  );
 
   const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
   const tplItems = tpl
@@ -113,7 +128,8 @@ export default async function NewInvoicePage({
         name: company.name,
         ico: company.ico,
         dic: company.dic,
-        vatPayer: company.vatPayer,
+        vatPayer: vatStatus === "vat_payer",
+        vatStatus,
         street: company.street,
         city: company.city,
         zip: company.zip,
@@ -125,9 +141,12 @@ export default async function NewInvoicePage({
       contacts={contactRows}
       bankAccounts={bankRows}
       catalogItems={catalogRows}
-      sequences={typeSequences.map((s) => ({
+      sequences={sortedSequences.map((s) => ({
         id: s.id,
+        docType: s.docType as SalesDocType,
+        year: s.year,
         name: s.name,
+        isDefault: s.isDefault,
         nextFormatted: formatInvoiceNumber(
           s.prefix,
           s.year,
@@ -179,14 +198,17 @@ export default async function NewInvoicePage({
           defaultBank?.iban ||
           czechAccountToIban(defaultBank?.accountNumber ?? ""),
         bankSwift: defaultBank?.swift ?? "",
-        variableSymbol: extractVariableSymbol(nextNumber),
+        variableSymbol: extractVariableSymbol(nextNumber, docType),
         constantSymbol: "0308",
+        specificSymbol: "",
         orderNumber: "",
         discountPercent: tpl?.discountPercent ?? preselectedContact?.defaultDiscountPercent ?? 0,
         currency: tpl?.currency || company.defaultCurrency || "CZK",
-        vatMode: company.vatPayer ? ((tpl?.vatMode as VatMode) || "standard") : "non_vat",
-        roundToWhole: company.defaultRounding,
-        showQr: docType !== "quote" && docType !== "credit_note",
+        vatMode: initialVatMode,
+        vatRegime: initialVatRegime,
+        pdpCode: "",
+        roundToWhole: (tpl?.currency || company.defaultCurrency || "CZK") === "CZK" ? company.defaultRounding : false,
+        showQr: docType !== "quote" && docType !== "credit_note" && docType !== "tax_document",
         noteBefore: tpl?.noteBefore ?? company.defaultNoteBefore,
         noteAfter: tpl?.noteAfter ?? (company.defaultNoteAfter || "Děkujeme za spolupráci."),
         items:

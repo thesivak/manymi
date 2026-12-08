@@ -357,6 +357,8 @@ export const companies = pgTable("companies", {
   ico: text("ico").notNull().default(""),
   dic: text("dic").notNull().default(""),
   vatPayer: boolean("vat_payer").notNull().default(true),
+  /** Režim plátcovství DPH: vat_payer | identified_person | non_vat_payer */
+  vatStatus: text("vat_status").notNull().default("vat_payer"),
   vatPeriod: text("vat_period").notNull().default("monthly"),
   street: text("street").notNull().default(""),
   city: text("city").notNull().default(""),
@@ -492,6 +494,11 @@ export const contacts = pgTable(
     defaultDiscountPercent: integer("default_discount_percent").notNull().default(0),
     note: text("note").notNull().default(""),
     aresVerifiedAt: text("ares_verified_at"),
+    adisVerifiedAt: text("adis_verified_at"),
+    unreliableVatPayer: boolean("unreliable_vat_payer"),
+    publishedBankAccountsJson: text("published_bank_accounts_json").notNull().default("[]"),
+    viesVerifiedAt: text("vies_verified_at"),
+    viesConsultationNumber: text("vies_consultation_number"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -514,7 +521,7 @@ export const invoices = pgTable(
     contactId: text("contact_id").references(() => contacts.id, {
       onDelete: "set null",
     }),
-    docType: text("doc_type").notNull().default("invoice"), // invoice | proforma | tax_document | credit_note | quote | sales_receipt
+    docType: text("doc_type").notNull().default("invoice"), // invoice | proforma | tax_document | credit_note | debit_note | quote | sales_receipt
     number: text("number").notNull(),
     status: text("status").notNull().default("draft"), // draft | issued | cancelled
     quoteStatus: text("quote_status").notNull().default("open"), // open | accepted | rejected | converted
@@ -525,26 +532,52 @@ export const invoices = pgTable(
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
     variableSymbol: text("variable_symbol").notNull().default(""),
     constantSymbol: text("constant_symbol").notNull().default(""),
+    specificSymbol: text("specific_symbol").notNull().default(""),
     orderNumber: text("order_number").notNull().default(""),
     discountPercent: integer("discount_percent").notNull().default(0),
     currency: text("currency").notNull().default("CZK"),
     exchangeRateMilli: bigint("exchange_rate_milli", { mode: "number" })
       .notNull()
       .default(1000),
+    /** Přesný kurz ČNB/ECB jako desetinný řetězec (např. "25.125" nebo "6.234" pro 100 HUF). */
+    exchangeRate: text("exchange_rate").notNull().default("1"),
+    /** Množství cizí měny v kurzu (např. 1 pro EUR, 100 pro HUF/JPY). */
+    exchangeRateAmount: integer("exchange_rate_amount").notNull().default(1),
+    /** Datum kurzovního lístku (ISO YYYY-MM-DD). */
+    exchangeRateDate: text("exchange_rate_date"),
+    /** Zdroj kurzu: cnb | ecb | fixed | manual | inherited */
+    exchangeRateSource: text("exchange_rate_source").notNull().default("cnb"),
     printLanguage: text("print_language").notNull().default("cs"), // cs | en
     priceType: text("price_type").notNull().default("without_vat"), // without_vat | with_vat
-    vatMode: text("vat_mode").notNull().default("standard"), // standard | reverse_charge | non_vat
+    vatMode: text("vat_mode").notNull().default("standard"), // standard | reverse_charge | non_vat (odvozené zpětně kompatibilní)
+    /** Zákonný daňový režim: domestic | domestic_rc_92a | eu_service_rc | eu_goods_exempt | export_goods_exempt | third_country_service | exempt_without_credit | non_vat */
+    vatRegime: text("vat_regime").notNull().default("domestic"),
+    /** Kód předmětu plnění pro tuzemské PDP (§ 92a–92g ZDPH). */
+    pdpCode: text("pdp_code").notNull().default(""),
+    /** Zákonná doložka zmrazená v době vystavení (např. „Daň odvede zákazník“). */
+    vatClause: text("vat_clause").notNull().default(""),
     roundToWhole: boolean("round_to_whole").notNull().default(false),
     showQr: boolean("show_qr").notNull().default(true),
     noteBefore: text("note_before").notNull().default(""),
     noteAfter: text("note_after").notNull().default(""),
+    internalNote: text("internal_note").notNull().default(""),
     tagsJson: text("tags_json").notNull().default("[]"),
     relatedDocumentId: text("related_document_id"),
+    /** Pro daňový doklad k přijaté platbě: odkaz na konkrétní přijatou platbu (prevence duplicity). */
+    sourcePaymentId: text("source_payment_id"),
+    /** Strukturované údaje opravného daňového dokladu (§ 42–45 ZDPH). */
+    originalDocumentNumber: text("original_document_number").notNull().default(""),
+    originalDuzp: text("original_duzp"),
+    correctionReason: text("correction_reason").notNull().default(""),
+    correctionType: text("correction_type").notNull().default(""), // base_42 | tax_43 | ""
     proformaDeductionMinor: bigint("proforma_deduction_minor", { mode: "number" })
       .notNull()
       .default(0),
     recurringId: text("recurring_id"),
     exportedAt: text("exported_at"),
+    sentAt: text("sent_at"),
+    cancelledAt: text("cancelled_at"),
+    cancelReason: text("cancel_reason").notNull().default(""),
     supplierSnapshotJson: text("supplier_snapshot_json").notNull(),
     customerSnapshotJson: text("customer_snapshot_json").notNull(),
     bankSnapshotJson: text("bank_snapshot_json").notNull(),
@@ -552,16 +585,35 @@ export const invoices = pgTable(
     vatTotalMinor: bigint("vat_total_minor", { mode: "number" }).notNull().default(0),
     roundingMinor: bigint("rounding_minor", { mode: "number" }).notNull().default(0),
     totalMinor: bigint("total_minor", { mode: "number" }).notNull().default(0),
+    subtotalCzkMinor: bigint("subtotal_czk_minor", { mode: "number" }).notNull().default(0),
+    vatTotalCzkMinor: bigint("vat_total_czk_minor", { mode: "number" }).notNull().default(0),
+    totalCzkMinor: bigint("total_czk_minor", { mode: "number" }).notNull().default(0),
+    /** Neměnný rozpis DPH po sazbách (v měně dokladu i v Kč, včetně odpočtu zdaněných záloh § 37a). */
+    vatBreakdownJson: text("vat_breakdown_json"),
     paidMinor: bigint("paid_minor", { mode: "number" }).notNull().default(0),
+    /** Nezávisle evidovaný nealokovaný historický zůstatek úhrad (např. bez řádků v `payments`) a jeho datum. */
+    legacyPaidMinor: bigint("legacy_paid_minor", { mode: "number" }),
+    legacyPaidAt: text("legacy_paid_at"),
+    /** Část `paidMinor` importovaná v 1. fázi (`importPayments: false`), kterou ještě může pohltit 2. fáze importu plateb. */
+    pendingImportPaidMinor: bigint("pending_import_paid_minor", { mode: "number" })
+      .notNull()
+      .default(0),
     spaydString: text("spayd_string").notNull().default(""),
+    /** Klientský idempotency klíč pro prevenci duplicitního vystavení při dvojkliku / síťovém retry. */
+    idempotencyKey: text("idempotency_key"),
     issuedAt: text("issued_at"),
     paidAt: text("paid_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
-    uniqueIndex("invoices_company_number_idx").on(table.companyId, table.number),
+    uniqueIndex("invoices_company_doctype_number_idx").on(
+      table.companyId,
+      table.docType,
+      table.number,
+    ),
     index("invoices_company_issue_idx").on(table.companyId, table.issueDate),
+    index("invoices_company_duzp_idx").on(table.companyId, table.duzp),
     index("invoices_contact_idx").on(table.contactId),
   ],
 );
@@ -581,6 +633,9 @@ export const invoiceItems = pgTable(
     priceType: text("price_type").notNull().default("without_vat"),
     catalogItemId: text("catalog_item_id"),
     vatRate: integer("vat_rate").notNull().default(21),
+    /** Řádková daňová kategorie: standard | exempt_books_71i | exempt_without_credit | domestic_rc_92a | eu_service_rc | eu_goods_exempt | export_goods_exempt | third_country_service | out_of_scope | non_vat */
+    taxCategory: text("tax_category").notNull().default("standard"),
+    pdpCode: text("pdp_code").notNull().default(""),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
     totalMinor: bigint("total_minor", { mode: "number" }).notNull().default(0),
@@ -662,6 +717,8 @@ export const recurringInvoices = pgTable(
     constantSymbol: text("constant_symbol").notNull().default("0308"),
     currency: text("currency").notNull().default("CZK"),
     vatMode: text("vat_mode").notNull().default("standard"),
+    vatRegime: text("vat_regime").notNull().default("domestic"),
+    pdpCode: text("pdp_code").notNull().default(""),
     priceType: text("price_type").notNull().default("without_vat"),
     printLanguage: text("print_language").notNull().default("cs"),
     discountPercent: integer("discount_percent").notNull().default(0),
@@ -721,10 +778,21 @@ export const purchases = pgTable(
     variableSymbol: text("variable_symbol").notNull().default(""),
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
     currency: text("currency").notNull().default("CZK"),
+    exchangeRate: text("exchange_rate").notNull().default("1"),
+    exchangeRateAmount: integer("exchange_rate_amount").notNull().default(1),
+    exchangeRateDate: text("exchange_rate_date"),
+    exchangeRateSource: text("exchange_rate_source").notNull().default(""),
     vatMode: text("vat_mode").notNull().default("standard"),
+    vatRegime: text("vat_regime").notNull().default("domestic"),
+    status: text("status").notNull().default("active"), // active | cancelled
+    cancelledAt: text("cancelled_at"),
+    cancelReason: text("cancel_reason").notNull().default(""),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatTotalMinor: bigint("vat_total_minor", { mode: "number" }).notNull().default(0),
     totalMinor: bigint("total_minor", { mode: "number" }).notNull().default(0),
+    subtotalCzkMinor: bigint("subtotal_czk_minor", { mode: "number" }).notNull().default(0),
+    vatTotalCzkMinor: bigint("vat_total_czk_minor", { mode: "number" }).notNull().default(0),
+    totalCzkMinor: bigint("total_czk_minor", { mode: "number" }).notNull().default(0),
     paidMinor: bigint("paid_minor", { mode: "number" }).notNull().default(0),
     paidAt: text("paid_at"),
     itemsJson: text("items_json").notNull().default("[]"),
@@ -732,7 +800,10 @@ export const purchases = pgTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
-  (table) => [index("purchases_company_idx").on(table.companyId)],
+  (table) => [
+    index("purchases_company_idx").on(table.companyId),
+    uniqueIndex("purchases_company_number_idx").on(table.companyId, table.number),
+  ],
 );
 
 export const inboxItems = pgTable(
@@ -815,6 +886,13 @@ export const payments = pgTable(
     paidAt: text("paid_at").notNull(),
     method: text("method").notNull().default("bank_transfer"),
     variableSymbol: text("variable_symbol").notNull().default(""),
+    purchaseId: text("purchase_id").references(() => purchases.id, {
+      onDelete: "set null",
+    }),
+    originInvoiceId: text("origin_invoice_id").references(() => invoices.id, {
+      onDelete: "set null",
+    }),
+    counterpartySnapshotJson: text("counterparty_snapshot_json").notNull().default(""),
     note: text("note").notNull().default(""),
     createdAt: text("created_at").notNull(),
   },
@@ -938,11 +1016,22 @@ export const cashVouchers = pgTable(
       .references(() => cashRegisters.id, { onDelete: "cascade" }),
     number: text("number").notNull(),
     direction: text("direction").notNull().default("in"), // in | out
+    status: text("status").notNull().default("active"), // active | cancelled
+    cancelledAt: text("cancelled_at"),
+    cancelReason: text("cancel_reason").notNull().default(""),
     amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    vatRate: integer("vat_rate").notNull().default(0),
+    subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
+    vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
+    itemsJson: text("items_json").notNull().default(""),
     currency: text("currency").notNull().default("CZK"),
+    exchangeRate: text("exchange_rate").notNull().default("1"),
+    exchangeRateAmount: integer("exchange_rate_amount").notNull().default(1),
+    exchangeRateSource: text("exchange_rate_source").notNull().default(""),
     issuedAt: text("issued_at").notNull(),
     counterpartyName: text("counterparty_name").notNull().default(""),
     description: text("description").notNull().default(""),
+    isInternalTransfer: boolean("is_internal_transfer").notNull().default(false),
     invoiceId: text("invoice_id").references(() => invoices.id, {
       onDelete: "set null",
     }),
@@ -951,7 +1040,10 @@ export const cashVouchers = pgTable(
     }),
     createdAt: text("created_at").notNull(),
   },
-  (table) => [index("cash_vouchers_company_idx").on(table.companyId)],
+  (table) => [
+    index("cash_vouchers_company_idx").on(table.companyId),
+    uniqueIndex("cash_vouchers_company_number_idx").on(table.companyId, table.number),
+  ],
 );
 
 export const apiKeys = pgTable(
@@ -974,6 +1066,104 @@ export const apiKeys = pgTable(
   ],
 );
 
+/** Neměnný auditní záznam životního cyklu dokladů (vystavení, odeslání, export, storno, oprava). */
+export const documentAuditEvents = pgTable(
+  "document_audit_events",
+  {
+    id: text("id").primaryKey(),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    docKind: text("doc_kind").notNull().default("invoice"), // invoice | purchase | cash_voucher
+    documentId: text("document_id").notNull(),
+    action: text("action").notNull(), // issued | sent | exported | cancelled | credited | settled | tax_doc_created
+    actorUserId: text("actor_user_id"),
+    actorLabel: text("actor_label").notNull().default("system"),
+    reason: text("reason").notNull().default(""),
+    detailJson: text("detail_json").notNull().default("{}"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("doc_audit_company_idx").on(table.companyId),
+    index("doc_audit_doc_idx").on(table.companyId, table.documentId),
+  ],
+);
+
+/**
+ * Strukturované odpočty záloh na konečné vyúčtovací faktuře (§ 37a ZDPH).
+ * Uchovává vazbu na zálohovou fakturu a/nebo daňový doklad k přijaté platbě po sazbách DPH.
+ */
+export const invoiceAdvanceDeductions = pgTable(
+  "invoice_advance_deductions",
+  {
+    id: text("id").primaryKey(),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    invoiceId: text("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "cascade" }),
+    sourceProformaId: text("source_proforma_id").references(() => invoices.id, {
+      onDelete: "set null",
+    }),
+    sourceTaxDocumentId: text("source_tax_document_id").references(() => invoices.id, {
+      onDelete: "set null",
+    }),
+    sourceNumber: text("source_number").notNull(),
+    taxRate: integer("tax_rate").notNull().default(21),
+    targetTaxRate: integer("target_tax_rate"),
+    baseMinor: bigint("base_minor", { mode: "number" }).notNull().default(0),
+    vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
+    totalMinor: bigint("total_minor", { mode: "number" }).notNull().default(0),
+    baseCzkMinor: bigint("base_czk_minor", { mode: "number" }).notNull().default(0),
+    vatCzkMinor: bigint("vat_czk_minor", { mode: "number" }).notNull().default(0),
+    hasHistoricalCzk: boolean("has_historical_czk").notNull().default(false),
+    sourceDate: text("source_date").notNull().default(""),
+    wasTaxed: boolean("was_taxed").notNull().default(false),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("inv_adv_ded_company_idx").on(table.companyId),
+    index("inv_adv_ded_invoice_idx").on(table.invoiceId),
+  ],
+);
+
+/** Sdílená DB cache historických kurzovních lístků ČNB (funguje napříč serverless instancemi). */
+export const cnbRates = pgTable(
+  "cnb_rates",
+  {
+    id: text("id").primaryKey(),
+    /** Požadované datum (ISO YYYY-MM-DD, např. DUZP). */
+    requestedDate: text("requested_date").notNull(),
+    /** Skutečné datum vyhlášení kurzovního lístku ČNB (ISO YYYY-MM-DD). */
+    publishedDate: text("published_date").notNull(),
+    listNumber: text("list_number").notNull().default(""),
+    currency: text("currency").notNull(),
+    amount: integer("amount").notNull().default(1),
+    rate: text("rate").notNull(),
+    fetchedAt: text("fetched_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("cnb_rates_date_currency_idx").on(table.requestedDate, table.currency),
+  ],
+);
+
+/** Účetní uzávěrka období dle DUZP — brání zpětnému vystavování/stornu do uzavřeného období. */
+export const closedPeriods = pgTable(
+  "closed_periods",
+  {
+    id: text("id").primaryKey(),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    closedThroughDuzp: text("closed_through_duzp").notNull(),
+    closedBy: text("closed_by").notNull().default(""),
+    note: text("note").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [index("closed_periods_company_idx").on(table.companyId)],
+);
+
 export type Company = typeof companies.$inferSelect;
 export type BankAccount = typeof bankAccounts.$inferSelect;
 export type NumberSequence = typeof numberSequences.$inferSelect;
@@ -992,3 +1182,7 @@ export type RecurringInvoice = typeof recurringInvoices.$inferSelect;
 export type InvoiceTemplate = typeof invoiceTemplates.$inferSelect;
 export type EmailLog = typeof emailLogs.$inferSelect;
 export type InboxItem = typeof inboxItems.$inferSelect;
+export type DocumentAuditEvent = typeof documentAuditEvents.$inferSelect;
+export type InvoiceAdvanceDeduction = typeof invoiceAdvanceDeductions.$inferSelect;
+export type CnbRateRow = typeof cnbRates.$inferSelect;
+export type ClosedPeriod = typeof closedPeriods.$inferSelect;

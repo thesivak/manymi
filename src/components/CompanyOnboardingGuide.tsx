@@ -17,7 +17,7 @@ interface CompanyOnboardingGuideProps {
   company: Company;
 }
 
-type VatMode = "monthly" | "quarterly" | "none";
+type VatMode = "monthly" | "quarterly" | "identified" | "none";
 
 export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps) {
   const router = useRouter();
@@ -71,6 +71,7 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
         street: string;
         city: string;
         zip: string;
+        registryNote?: string;
       };
       setIco(d.ico);
       setName(d.name || "");
@@ -79,6 +80,7 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
       setStreet(d.street || "");
       setCity(d.city || "");
       setZip(d.zip || "");
+      setRegistryNote(d.registryNote || "");
       setShowManualFields(true);
       setAresStatus("found");
       setAresMessage(
@@ -133,9 +135,24 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
       return;
     }
 
+    if (!registryNote.trim()) {
+      setError(
+        "Doplňte zápis v rejstříku (např. „Fyzická osoba zapsaná v živnostenském rejstříku“ nebo údaj z OR) — je vyžadován na všech dokladech dle § 435 NOZ.",
+      );
+      setShowManualFields(true);
+      return;
+    }
+
     setSaving(true);
     setError("");
-    const vatPayer = vatMode !== "none";
+    const vatStatus =
+      vatMode === "identified"
+        ? "identified_person"
+        : vatMode === "none"
+          ? "non_vat_payer"
+          : "vat_payer";
+    const vatPayer = vatStatus === "vat_payer";
+    let navigated = false;
 
     try {
       const res = await fetch("/api/settings", {
@@ -144,9 +161,10 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
         body: JSON.stringify({
           name: trimmedName,
           ico: icoCheck.normalized,
-          dic: vatPayer ? dic.trim() : "",
+          dic: vatStatus !== "non_vat_payer" ? dic.trim() : "",
           vatPayer,
-          vatPeriod: vatPayer ? vatMode : "none",
+          vatStatus,
+          vatPeriod: vatPayer ? (vatMode as "monthly" | "quarterly") : "none",
           street: street.trim(),
           city: city.trim(),
           zip: zip.trim(),
@@ -169,12 +187,19 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
         setError(json.error ?? "Nepodařilo se uložit údaje firmy.");
         return;
       }
-      if (addAnotherAfter) {
-        router.push("/nastaveni?tab=companies");
+      navigated = true;
+      if (typeof window !== "undefined") {
+        window.location.assign(addAnotherAfter ? "/nastaveni?tab=companies" : "/");
+      } else {
+        if (addAnotherAfter) router.push("/nastaveni?tab=companies");
+        router.refresh();
       }
-      router.refresh();
+    } catch {
+      setError("Nepodařilo se spojit se serverem — zkontrolujte připojení a zkuste uložit znovu.");
     } finally {
-      setSaving(false);
+      if (!navigated) {
+        setSaving(false);
+      }
     }
   }
 
@@ -183,7 +208,7 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
   return (
     <div className="container pb-20">
       <section className="hero pb-9">
-        <p className="eyebrow">První nastavení · Krok 1 z 2</p>
+        <p className="eyebrow">První nastavení firmy</p>
         <h1 className="display h-hero hero__title">
           Nejdříve přidejte svou
           <br />
@@ -329,6 +354,7 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
                         onChange={(e) => setVatMode(e.target.value as VatMode)}
                       >
                         <option value="none">Neplátce DPH</option>
+                        <option value="identified">Identifikovaná osoba</option>
                         <option value="monthly">Plátce DPH (měsíční)</option>
                         <option value="quarterly">Plátce DPH (čtvrtletní)</option>
                       </Select>
@@ -377,10 +403,11 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="onb-reg">Zápis v rejstříku (patička faktury, volitelné)</Label>
+                    <Label htmlFor="onb-reg">Zápis v rejstříku (§ 435 NOZ — vyžadováno na dokladech)</Label>
                     <Input
                       id="onb-reg"
-                      placeholder="Podnikatel zapsán v živnostenském rejstříku / Zapsána v OR u MS v Praze…"
+                      required
+                      placeholder="Fyzická osoba zapsaná v živnostenském rejstříku / Zapsána v OR u MS v Praze…"
                       value={registryNote}
                       onChange={(e) => setRegistryNote(e.target.value)}
                     />
@@ -398,7 +425,7 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
                         <Input
                           id="onb-acc"
                           className="num"
-                          placeholder="2104891234/2010"
+                          placeholder="19-2000145399/0800"
                           value={bankAccountNumber}
                           onChange={(e) => setBankAccountNumber(e.target.value)}
                         />

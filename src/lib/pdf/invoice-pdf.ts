@@ -1,23 +1,38 @@
 import path from "node:path";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
-import { formatIban } from "@/lib/domain/czech";
+import { buildEpcSepaQr, buildSpayd, formatIban } from "@/lib/domain/czech";
 import {
   calculateInvoiceTotals,
-  DOC_TYPE_LABELS,
   formatCzk,
   formatDateCz,
   formatQuantity,
+  roundMinor,
+  type AdvanceDeductionInput,
   type PriceType,
   type SalesDocType,
+  type StoredVatBreakdownSnapshot,
   type VatMode,
 } from "@/lib/domain/money";
+import {
+  deriveRegimeFromLegacyVatMode,
+  getDocumentPdfTitle,
+  getStatutoryVatClauses,
+  isVatTaxDocument,
+  normalizeCompanyVatStatus,
+  shouldDisplayDuzp,
+  shouldDisplaySupplierDic,
+  type CompanyVatStatus,
+  type LineTaxCategory,
+  type VatRegime,
+} from "@/lib/domain/tax";
 
 export interface PartySnapshot {
   name: string;
   ico: string;
   dic: string;
   vatPayer: boolean;
+  vatStatus?: CompanyVatStatus;
   street: string;
   city: string;
   zip: string;
@@ -39,25 +54,47 @@ export interface InvoicePdfItem {
   quantityMilli: number;
   unit: string;
   unitPriceMinor: number;
+  priceType?: PriceType;
   vatRate: number;
+  taxCategory?: LineTaxCategory;
+  subtotalMinor?: number;
+  vatMinor?: number;
+  totalMinor?: number;
 }
 
 export interface InvoicePdfData {
   number: string;
+  status?: string; // draft | issued | cancelled
+  quoteStatus?: string; // open | converted | ...
+  paidMinor?: number;
   docType?: SalesDocType;
   printLanguage?: "cs" | "en";
   priceType?: PriceType;
   proformaDeductionMinor?: number;
+  advanceDeductions?: AdvanceDeductionInput[];
+  storedBreakdown?: StoredVatBreakdownSnapshot | null;
   issueDate: string;
   duzp: string;
   dueDate: string;
   paymentMethod: string;
   variableSymbol: string;
   constantSymbol: string;
+  specificSymbol?: string;
   orderNumber?: string;
   discountPercent?: number;
   currency: string;
+  exchangeRate?: string | number;
+  exchangeRateAmount?: number;
+  exchangeRateDate?: string | null;
+  exchangeRateSource?: string | null;
+  exchangeRateMilli?: number;
   vatMode: VatMode;
+  vatRegime?: VatRegime;
+  pdpCode?: string;
+  vatClause?: string;
+  originalDocumentNumber?: string;
+  originalDuzp?: string | null;
+  correctionReason?: string;
   roundToWhole: boolean;
   showQr: boolean;
   spaydString: string;
@@ -89,26 +126,55 @@ const PDF_LABELS = {
     ico: "IČO",
     dic: "DIČ",
     nonVat: "Neplátce DPH",
+    identifiedPerson: "Identifikovaná osoba",
     issueDate: "Datum vystavení",
     duzp: "DUZP",
+    paymentReceiptDate: "Datum přijetí platby (DUZP)",
     dueDate: "Datum splatnosti",
+    refundDueDate: "Splatnost vrácení",
+    orderNumber: "Objednávka",
     paymentMethod: "Forma úhrady",
     account: "Číslo účtu",
     iban: "IBAN",
     vs: "Variabilní symbol",
     ks: "Konstantní symbol",
+    ss: "Specifický symbol",
     item: "Položka",
     qty: "Množství",
+    unitPriceNet: "Cena / MJ bez DPH",
     unitPrice: "Cena / MJ",
     vat: "DPH",
     exclVat: "Bez DPH",
     total: "Celkem",
-    reverseCharge: "Daň odvede zákazník (režim přenesení daňové povinnosti).",
     qrPayment: "QR Platba",
+    sepaQr: "SEPA QR (EUR)",
     rate: "Sazba",
     base: "Základ",
+    discount: "Sleva na doklad",
+    subtotalBeforeDiscount: "Mezisoučet před slevou",
+    advanceDeduction: "Odpočet zaplacené zálohy",
+    alreadyTaxedAdvance: "Zdaněná záloha",
+    vatDifference: "Rozdíl k zdanění (§ 37a ZDPH)",
+    czkVatRecap: "Rekapitulace DPH v Kč (§ 29 odst. 1 písm. k) ZDPH)",
+    exchangeRateCnb: "Kurz ČNB",
+    exchangeRateGeneric: "Směnný kurz",
     rounding: "Zaokrouhlení",
     totalDue: "Celkem k úhradě",
+    invoiceTotal: "Celkem s DPH",
+    creditedPaid: "Již uhrazeno",
+    remainingDue: "Zbývá uhradit",
+    totalPaidReceipt: "Celkem uhrazeno",
+    totalRefund: "Celkem k vrácení",
+    alreadyPaid: "Uhrazeno — neplaťte",
+    endCustomer: "Koncový zákazník",
+    quoteTotal: "Celkem",
+    originalDoc: "Původní doklad č.",
+    originalDuzp: "Původní DUZP",
+    correctionReason: "Důvod opravy",
+    continuation: "pokračování",
+    page: "Strana",
+    watermarkDraft: "KONCEPT",
+    watermarkCancelled: "STORNOVÁNO",
     issuedBy: "Vystaveno v aplikaci Manymi",
   },
   en: {
@@ -117,35 +183,108 @@ const PDF_LABELS = {
     ico: "Company ID",
     dic: "VAT ID",
     nonVat: "Non-VAT payer",
+    identifiedPerson: "Identified person for VAT",
     issueDate: "Issue date",
     duzp: "Tax point date",
+    paymentReceiptDate: "Payment receipt date (Tax point)",
     dueDate: "Due date",
+    refundDueDate: "Refund due date",
+    orderNumber: "Order ref.",
     paymentMethod: "Payment method",
     account: "Account number",
     iban: "IBAN",
     vs: "Variable symbol",
     ks: "Constant symbol",
+    ss: "Specific symbol",
     item: "Item",
     qty: "Quantity",
+    unitPriceNet: "Unit price excl. VAT",
     unitPrice: "Unit price",
     vat: "VAT",
     exclVat: "Excl. VAT",
     total: "Total",
-    reverseCharge: "Reverse charge — VAT to be accounted for by the recipient.",
     qrPayment: "QR Payment",
+    sepaQr: "SEPA QR (EUR)",
     rate: "Rate",
     base: "Base",
+    discount: "Document discount",
+    subtotalBeforeDiscount: "Subtotal before discount",
+    advanceDeduction: "Advance payment deduction",
+    alreadyTaxedAdvance: "Taxed advance",
+    vatDifference: "Taxable difference (§ 37a)",
+    czkVatRecap: "VAT Summary in CZK (§ 29(1)(k) Czech VAT Act)",
+    exchangeRateCnb: "CNB exchange rate",
+    exchangeRateGeneric: "Exchange rate",
     rounding: "Rounding",
     totalDue: "Total due",
+    invoiceTotal: "Invoice total",
+    creditedPaid: "Already paid",
+    remainingDue: "Remaining due",
+    totalPaidReceipt: "Total paid",
+    totalRefund: "Total to refund",
+    alreadyPaid: "Paid — do not pay",
+    endCustomer: "End customer",
+    quoteTotal: "Total",
+    originalDoc: "Original document No.",
+    originalDuzp: "Original tax point",
+    correctionReason: "Reason for correction",
+    continuation: "continued",
+    page: "Page",
+    watermarkDraft: "DRAFT",
+    watermarkCancelled: "CANCELLED",
     issuedBy: "Issued with Manymi",
   },
 };
+
+const COUNTRY_EN_MAP: Record<string, string> = {
+  "česká republika": "Czech Republic",
+  "česko": "Czech Republic",
+  "německo": "Germany",
+  "slovensko": "Slovakia",
+  "rakousko": "Austria",
+  "polsko": "Poland",
+  "francie": "France",
+  "itálie": "Italy",
+  "španělsko": "Spain",
+  "nizozemsko": "Netherlands",
+  "belgie": "Belgium",
+  "bulharsko": "Bulgaria",
+  "kypr": "Cyprus",
+  "estonsko": "Estonia",
+  "řecko": "Greece",
+  "chorvatsko": "Croatia",
+  "litva": "Lithuania",
+  "lucembursko": "Luxembourg",
+  "lotyšsko": "Latvia",
+  "malta": "Malta",
+  "rumunsko": "Romania",
+  "slovinsko": "Slovenia",
+  "švýcarsko": "Switzerland",
+  "velká británie": "United Kingdom",
+  "spojené království": "United Kingdom",
+  "spojené státy": "United States",
+  "maďarsko": "Hungary",
+  "švédsko": "Sweden",
+  "dánsko": "Denmark",
+  "finsko": "Finland",
+  "irsko": "Ireland",
+  "portugalsko": "Portugal",
+};
+
+function localizeCountryForPdf(country: string | undefined, lang: "cs" | "en"): string {
+  const clean = (country ?? "").trim();
+  if (!clean) return "";
+  if (lang === "cs") return clean;
+  return COUNTRY_EN_MAP[clean.toLowerCase()] ?? clean;
+}
 
 const INK = "#0B1220";
 const TEXT2 = "#4B5563";
 const MUTED = "#6B7280";
 const LINE = "#E5E7EB";
 const LINE_STRONG = "#D1D5DB";
+const WATERMARK_DRAFT = "#E5E7EB";
+const WATERMARK_CANCELLED = "#FECACA";
 
 export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Buffer> {
   const fontsDir = path.resolve(process.cwd(), "src/assets/fonts");
@@ -154,33 +293,148 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
   const interBold = path.join(fontsDir, "Inter-700.ttf");
   const archivoBold = path.join(fontsDir, "Archivo-800.ttf");
 
-  const totals = calculateInvoiceTotals({
+  const lang = data.printLanguage === "en" ? "en" : "cs";
+  const t = PDF_LABELS[lang];
+  const docType: SalesDocType = data.docType ?? "invoice";
+  const currency = (data.currency || "CZK").trim().toUpperCase();
+  const vatStatus = normalizeCompanyVatStatus(data.supplier.vatStatus, data.supplier.vatPayer);
+  const vatRegime: VatRegime =
+    data.vatRegime ??
+    deriveRegimeFromLegacyVatMode(data.vatMode, vatStatus, data.customer.country, data.customer.dic);
+
+  const rawAmount = data.exchangeRateAmount && data.exchangeRateAmount > 0 ? data.exchangeRateAmount : 1;
+  const parsedRate =
+    data.exchangeRate !== undefined &&
+    data.exchangeRate !== null &&
+    String(data.exchangeRate).trim() !== ""
+      ? Number(String(data.exchangeRate).replace(",", "."))
+      : NaN;
+  const isExplicitFx =
+    data.exchangeRateSource === "manual" ||
+    data.exchangeRateSource === "fixed" ||
+    data.exchangeRateSource === "inherited";
+  const hasExplicitForeignRate =
+    Number.isFinite(parsedRate) &&
+    parsedRate > 0 &&
+    !(currency !== "CZK" && parsedRate === 1 && rawAmount === 1 && !isExplicitFx);
+  const exchangeRateStr = hasExplicitForeignRate
+    ? String(data.exchangeRate).trim().replace(",", ".")
+    : data.exchangeRateMilli && data.exchangeRateMilli > 0 && data.exchangeRateMilli !== 1000 && currency !== "CZK"
+      ? (data.exchangeRateMilli / 1000).toFixed(3)
+      : currency === "CZK"
+        ? "1"
+        : "0";
+  const exchangeRateAmount = hasExplicitForeignRate ? rawAmount : 1;
+
+  const computedTotals = calculateInvoiceTotals({
     items: data.items,
     vatMode: data.vatMode,
+    vatRegime,
     roundToWhole: data.roundToWhole,
     discountPercent: data.discountPercent ?? 0,
     priceType: data.priceType ?? "without_vat",
     proformaDeductionMinor: data.proformaDeductionMinor ?? 0,
+    advanceDeductions: data.advanceDeductions,
+    duzp: data.duzp || data.issueDate,
+    currency,
+    exchangeRate: exchangeRateStr,
+    exchangeRateAmount,
+    exchangeRateMilli: data.exchangeRateMilli,
   });
-  const lang = data.printLanguage === "en" ? "en" : "cs";
-  const docType: SalesDocType = data.docType ?? "invoice";
+
+  // Pro uložený vystavený doklad vykreslíme přímo zamražený rozpis DPH (nulový rozpor s DB/XML).
+  const stored =
+    data.storedBreakdown && data.storedBreakdown.vatBreakdown.length > 0
+      ? data.storedBreakdown
+      : null;
+  const vatBreakdown = stored ? stored.vatBreakdown : computedTotals.vatBreakdown;
+  const rawSubtotalMinor = stored ? stored.rawSubtotalMinor : computedTotals.rawSubtotalMinor;
+  const discountMinor = stored ? stored.discountMinor : computedTotals.discountMinor;
+  const proformaDeductionMinor = stored
+    ? stored.proformaDeductionMinor
+    : computedTotals.proformaDeductionMinor;
+  const roundingMinor = stored ? stored.roundingMinor : computedTotals.roundingMinor;
+  const totalMinor = stored ? stored.totalMinor : computedTotals.totalMinor;
+
+  const isSettledProforma = docType === "proforma" && data.quoteStatus === "converted";
+  const creditedPaidMinor =
+    data.status !== "cancelled" &&
+    data.status !== "draft" &&
+    !isSettledProforma &&
+    docType !== "tax_document" &&
+    docType !== "sales_receipt" &&
+    docType !== "quote" &&
+    docType !== "credit_note" &&
+    totalMinor > 0 &&
+    typeof data.paidMinor === "number" &&
+    data.paidMinor > 0
+      ? Math.min(totalMinor, data.paidMinor)
+      : 0;
+  const remainingDueMinor = Math.max(0, totalMinor - creditedPaidMinor);
+
+  // QR kód vždy sestavujeme z aktuálního zbývajícího nedoplatku (pokud známe IBAN), aby po
+  // částečné úhradě i po případném zrušení platby vždy souhlasil s vypsanou částkou k úhradě.
+  const effectiveQrPayload = (() => {
+    if (remainingDueMinor <= 0) return "";
+    if (data.bank.iban) {
+      const compactIban = data.bank.iban.replace(/\s+/g, "").toUpperCase();
+      const msg = `${data.number}`;
+      if (currency === "EUR") {
+        return buildEpcSepaQr({
+          iban: compactIban,
+          bic: data.bank.swift || "",
+          beneficiaryName: data.supplier.name,
+          amountMinor: remainingDueMinor,
+          currency: "EUR",
+          remittanceText: msg,
+        });
+      }
+      return buildSpayd({
+        iban: compactIban,
+        bic: data.bank.swift || "",
+        amountMinor: remainingDueMinor,
+        currency,
+        dueDate: data.dueDate,
+        variableSymbol: data.variableSymbol,
+        constantSymbol: data.constantSymbol,
+        specificSymbol: data.specificSymbol,
+        message: msg,
+      });
+    }
+    return data.spaydString;
+  })();
+
+  const canShowQr =
+    data.showQr &&
+    Boolean(effectiveQrPayload) &&
+    data.status !== "cancelled" &&
+    data.status !== "draft" &&
+    !isSettledProforma &&
+    data.paymentMethod === "bank_transfer" &&
+    docType !== "quote" &&
+    docType !== "credit_note" &&
+    docType !== "tax_document" &&
+    docType !== "sales_receipt" &&
+    remainingDueMinor > 0;
 
   let qrPng: Buffer | null = null;
-  if (data.showQr && data.spaydString) {
-    qrPng = await QRCode.toBuffer(data.spaydString, {
+  if (canShowQr) {
+    qrPng = await QRCode.toBuffer(effectiveQrPayload, {
       errorCorrectionLevel: "M",
       margin: 0,
       width: 220,
       color: { dark: INK, light: "#FFFFFF" },
     });
   }
+  const isSepaQr = Boolean(effectiveQrPayload && effectiveQrPayload.startsWith("BCD\n"));
 
   return new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
       size: "A4",
-      margin: 44,
+      margins: { top: 44, bottom: 68, left: 44, right: 44 },
+      bufferPages: true,
       info: {
-        Title: `Faktura ${data.number}`,
+        Title: `${getDocumentPdfTitle(docType, vatStatus, vatRegime, lang)} ${data.number}`,
         Author: data.supplier.name || "Manymi",
         Creator: "Manymi",
       },
@@ -197,9 +451,30 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     doc.registerFont("Archivo", archivoBold);
 
     const pageW = doc.page.width;
+    const pageH = doc.page.height;
     const left = 44;
     const right = pageW - 44;
     const contentW = right - left;
+    const contentBottom = pageH - 76;
+
+    const drawWatermark = () => {
+      if (data.status !== "draft" && data.status !== "cancelled") return;
+      const text =
+        data.status === "cancelled" ? t.watermarkCancelled : t.watermarkDraft;
+      doc.save();
+      doc.translate(pageW / 2, pageH / 2);
+      doc.rotate(-32);
+      doc
+        .font("Archivo")
+        .fontSize(52)
+        .fillColor(data.status === "cancelled" ? WATERMARK_CANCELLED : WATERMARK_DRAFT)
+        .fillOpacity(0.45)
+        .text(text, -300, -26, { width: 600, align: "center", lineBreak: false });
+      doc.restore();
+      doc.fillOpacity(1);
+    };
+
+    drawWatermark();
 
     // 1. Header: Supplier brand left, Document title + number right
     let y = 44;
@@ -207,81 +482,101 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       .font("Archivo")
       .fontSize(15)
       .fillColor(INK)
-      .text(data.supplier.name || "Dodavatel", left, y, { width: contentW * 0.52 });
+      .text(data.supplier.name || "Dodavatel", left, y, { width: contentW * 0.5 });
+    const brandBottomY = doc.y;
 
-    const docLabel =
-      docType === "invoice" && data.vatMode === "non_vat"
-        ? lang === "en"
-          ? "INVOICE"
-          : "FAKTURA"
-        : DOC_TYPE_LABELS[docType][lang];
+    const docLabel = getDocumentPdfTitle(docType, vatStatus, vatRegime, lang);
     doc
       .font("Inter-Semi")
       .fontSize(8)
       .fillColor(MUTED)
-      .text(docLabel, left + contentW * 0.5, y, {
-        width: contentW * 0.5,
+      .text(docLabel, left + contentW * 0.48, y, {
+        width: contentW * 0.52,
         align: "right",
       });
 
     doc
       .font("Archivo")
-      .fontSize(22)
+      .fontSize(20)
       .fillColor(INK)
-      .text(data.number, left + contentW * 0.5, y + 11, {
-        width: contentW * 0.5,
+      .text(data.number, left + contentW * 0.48, y + 12, {
+        width: contentW * 0.52,
         align: "right",
       });
 
-    y = 84;
-    // 2. Heavy ink rule (1.5pt)
+    y = Math.max(brandBottomY + 10, 84);
     doc.strokeColor(INK).lineWidth(1.5).moveTo(left, y).lineTo(right, y).stroke();
-    y += 16;
+    y += 14;
 
-    // 3. Supplier | Customer columns
+    // 2. Supplier | Customer columns
     const colGap = 24;
     const colW = (contentW - colGap) / 2;
     const rightColX = left + colW + colGap;
 
-    const renderParty = (title: string, party: PartySnapshot, x: number, startY: number) => {
+    const renderParty = (
+      title: string,
+      party: PartySnapshot,
+      isSupplier: boolean,
+      x: number,
+      startY: number,
+    ) => {
       let cy = startY;
       doc.font("Inter-Semi").fontSize(7.5).fillColor(MUTED).text(title.toUpperCase(), x, cy);
-      cy += 12;
+      cy += 11;
+      const displayPartyName =
+        party.name?.trim() || (!isSupplier && docType === "sales_receipt" ? t.endCustomer : "—");
       doc
         .font("Inter-Bold")
         .fontSize(10.5)
         .fillColor(INK)
-        .text(party.name || "—", x, cy, { width: colW });
+        .text(displayPartyName, x, cy, { width: colW });
       cy = doc.y + 3;
 
+      const localizedCountry = localizeCountryForPdf(party.country, lang);
+      const isDomesticCz =
+        !party.country ||
+        party.country === "Česká republika" ||
+        party.country === "Česko" ||
+        party.country === "Czech Republic";
       const addrLines = [
         party.street,
         [party.zip, party.city].filter(Boolean).join(" "),
-        party.country && party.country !== "Česká republika" ? party.country : "",
+        !isDomesticCz ? localizedCountry : "",
       ].filter(Boolean);
 
       if (addrLines.length > 0) {
         doc
           .font("Inter")
-          .fontSize(9)
+          .fontSize(8.8)
           .fillColor(TEXT2)
-          .text(addrLines.join("\n"), x, cy, { width: colW, lineGap: 2 });
-        cy = doc.y + 5;
+          .text(addrLines.join("\n"), x, cy, { width: colW, lineGap: 1.5 });
+        cy = doc.y + 4;
       }
 
       const idLines: string[] = [];
-      const t = PDF_LABELS[lang];
       if (party.ico) idLines.push(`${t.ico}: ${party.ico}`);
-      if (party.vatPayer && party.dic) {
-        idLines.push(`${t.dic}: ${party.dic}`);
-      } else if (!party.vatPayer) {
-        idLines.push(t.nonVat);
+      if (isSupplier) {
+        if (shouldDisplaySupplierDic(vatStatus, vatRegime, party.dic)) {
+          idLines.push(`${t.dic}: ${party.dic}`);
+        }
+        if (vatStatus === "non_vat_payer") {
+          idLines.push(t.nonVat);
+        } else if (vatStatus === "identified_person") {
+          idLines.push(t.identifiedPerson);
+        }
+      } else {
+        // Odběratel: DIČ zobrazit VŽDY, když je vyplněno (včetně EU VAT ID bez ohledu na tuzemský příznak vatPayer!).
+        if (party.dic && party.dic.trim()) {
+          idLines.push(`${t.dic}: ${party.dic.trim()}`);
+        } else if (!party.vatPayer && party.ico && isDomesticCz) {
+          idLines.push(t.nonVat);
+        }
       }
 
       if (idLines.length > 0) {
         doc
           .font("Inter")
-          .fontSize(8.5)
+          .fontSize(8.3)
           .fillColor(MUTED)
           .text(idLines.join("   ·   "), x, cy, { width: colW });
         cy = doc.y;
@@ -290,256 +585,606 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       return cy;
     };
 
-    const t = PDF_LABELS[lang];
-    const yLeft = renderParty(t.supplier, data.supplier, left, y);
-    const yRight = renderParty(t.customer, data.customer, rightColX, y);
-    y = Math.max(yLeft, yRight) + 16;
+    const yLeft = renderParty(t.supplier, data.supplier, true, left, y);
+    const yRight = renderParty(t.customer, data.customer, false, rightColX, y);
+    y = Math.max(yLeft, yRight) + 14;
 
-    // 4. Dates band
+    // 3. Dates band
     doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
-    y += 9;
+    y += 8;
 
+    const showDuzp = shouldDisplayDuzp(docType, vatStatus, vatRegime);
     const metaCells: Array<{ label: string; value: string; bold?: boolean }> = [
       { label: t.issueDate, value: formatDateCz(data.issueDate) },
-      ...(data.vatMode !== "non_vat"
-        ? [{ label: t.duzp, value: formatDateCz(data.duzp) }]
+      ...(showDuzp
+        ? [
+            {
+              label: docType === "tax_document" ? t.paymentReceiptDate : t.duzp,
+              value: formatDateCz(data.duzp),
+            },
+          ]
         : []),
-      { label: t.dueDate, value: formatDateCz(data.dueDate), bold: true },
+      ...(docType !== "tax_document" && docType !== "sales_receipt"
+        ? [
+            {
+              label: docType === "credit_note" ? t.refundDueDate : t.dueDate,
+              value: formatDateCz(data.dueDate),
+              bold: true,
+            },
+          ]
+        : []),
       {
         label: t.paymentMethod,
         value: PAYMENT_METHOD_LABEL[lang][data.paymentMethod] ?? data.paymentMethod,
       },
+      ...(data.orderNumber?.trim()
+        ? [{ label: t.orderNumber, value: data.orderNumber.trim() }]
+        : []),
     ];
 
     const metaW = contentW / metaCells.length;
     metaCells.forEach((cell, i) => {
       const cx = left + i * metaW;
-      doc.font("Inter").fontSize(7.5).fillColor(MUTED).text(cell.label, cx, y, { width: metaW - 6 });
-      doc
-        .font(cell.bold ? "Inter-Bold" : "Inter-Semi")
-        .fontSize(9.5)
-        .fillColor(INK)
-        .text(cell.value, cx, y + 11, { width: metaW - 6 });
-    });
-
-    y += 32;
-
-    // 5. Payment band
-    doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
-    y += 9;
-
-    const payCells: Array<{ label: string; value: string; bold?: boolean }> = [
-      { label: t.account, value: data.bank.accountNumber || "—", bold: true },
-      { label: t.iban, value: data.bank.iban ? formatIban(data.bank.iban) : "—" },
-      { label: t.vs, value: data.variableSymbol || "—", bold: true },
-      { label: t.ks, value: data.constantSymbol || "—" },
-    ];
-    const payWidths = [contentW * 0.27, contentW * 0.37, contentW * 0.2, contentW * 0.16];
-    let px = left;
-    payCells.forEach((cell, i) => {
-      const w = payWidths[i];
-      doc.font("Inter").fontSize(7.5).fillColor(MUTED).text(cell.label, px, y, { width: w - 6 });
+      doc.font("Inter").fontSize(7.3).fillColor(MUTED).text(cell.label, cx, y, { width: metaW - 6 });
       doc
         .font(cell.bold ? "Inter-Bold" : "Inter-Semi")
         .fontSize(9)
         .fillColor(INK)
-        .text(cell.value, px, y + 11, { width: w - 6 });
-      px += w;
+        .text(cell.value, cx, y + 10, { width: metaW - 6 });
     });
 
-    y += 32;
-    doc.strokeColor(INK).lineWidth(1).moveTo(left, y).lineTo(right, y).stroke();
-    y += 12;
+    y += 30;
 
-    if (data.noteBefore) {
-      doc
-        .font("Inter")
-        .fontSize(8.8)
-        .fillColor(TEXT2)
-        .text(data.noteBefore, left, y, { width: contentW });
-      y = doc.y + 12;
-    }
+    // 4. Payment band (jen pro bankovní převod a ne pro tax_document / quote / storno / vyúčtovanou zálohu)
+    const showBankBand =
+      data.paymentMethod === "bank_transfer" &&
+      data.status !== "cancelled" &&
+      !isSettledProforma &&
+      docType !== "tax_document" &&
+      docType !== "quote";
+    if (showBankBand) {
+      doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
+      y += 8;
 
-    // 6. Items table
-    const showVatCol = data.vatMode === "standard";
-    const cols = showVatCol
-      ? {
-          desc: { x: left, w: contentW * 0.44 },
-          qty: { x: left + contentW * 0.44, w: contentW * 0.13 },
-          unit: { x: left + contentW * 0.57, w: contentW * 0.15 },
-          vat: { x: left + contentW * 0.72, w: contentW * 0.1 },
-          total: { x: left + contentW * 0.82, w: contentW * 0.18 },
-        }
-      : {
-          desc: { x: left, w: contentW * 0.52 },
-          qty: { x: left + contentW * 0.52, w: contentW * 0.14 },
-          unit: { x: left + contentW * 0.66, w: contentW * 0.16 },
-          vat: null,
-          total: { x: left + contentW * 0.82, w: contentW * 0.18 },
-        };
-
-    doc.font("Inter-Semi").fontSize(8).fillColor(MUTED);
-    doc.text(t.item, cols.desc.x, y, { width: cols.desc.w });
-    doc.text(t.qty, cols.qty.x, y, { width: cols.qty.w, align: "right" });
-    doc.text(t.unitPrice, cols.unit.x, y, { width: cols.unit.w, align: "right" });
-    if (cols.vat) {
-      doc.text(t.vat, cols.vat.x, y, { width: cols.vat.w, align: "right" });
-    }
-    doc.text(showVatCol ? t.exclVat : t.total, cols.total.x, y, {
-      width: cols.total.w,
-      align: "right",
-    });
-
-    y += 14;
-    doc.strokeColor(INK).lineWidth(1).moveTo(left, y).lineTo(right, y).stroke();
-    y += 8;
-
-    data.items.forEach((item, idx) => {
-      const calc = totals.items[idx];
-      const startY = y;
-      doc.font("Inter").fontSize(9.2).fillColor(INK);
-      doc.text(item.description || "—", cols.desc.x, startY, {
-        width: cols.desc.w - 8,
-      });
-      const rowBottom = Math.max(doc.y, startY + 13);
-
-      doc.text(
-        `${formatQuantity(item.quantityMilli)} ${item.unit}`,
-        cols.qty.x,
-        startY,
-        { width: cols.qty.w, align: "right" },
-      );
-      doc.text(
-        formatCzk(item.unitPriceMinor, { currency: data.currency }),
-        cols.unit.x,
-        startY,
-        { width: cols.unit.w, align: "right" },
-      );
-      if (cols.vat) {
-        doc.text(`${calc.effectiveVatRate} %`, cols.vat.x, startY, {
-          width: cols.vat.w,
-          align: "right",
-        });
+      const hasSs = Boolean(data.specificSymbol);
+      const payCells: Array<{ label: string; value: string; bold?: boolean; frac: number }> = [
+        { label: t.account, value: data.bank.accountNumber || "—", bold: true, frac: hasSs ? 0.23 : 0.25 },
+        {
+          label: t.iban,
+          value: data.bank.iban ? formatIban(data.bank.iban) : "—",
+          frac: hasSs ? 0.31 : 0.41,
+        },
+        { label: t.vs, value: data.variableSymbol || "—", bold: true, frac: hasSs ? 0.16 : 0.18 },
+        { label: t.ks, value: data.constantSymbol || "—", frac: hasSs ? 0.15 : 0.16 },
+        ...(hasSs
+          ? [{ label: t.ss, value: data.specificSymbol!, frac: 0.15 }]
+          : []),
+      ];
+      let px = left;
+      let maxBandH = 22;
+      for (const cell of payCells) {
+        const w = contentW * cell.frac;
+        doc.font("Inter").fontSize(7.2).fillColor(MUTED);
+        const labelH = doc.heightOfString(cell.label, { width: w - 6 });
+        doc.text(cell.label, px, y, { width: w - 6 });
+        const valY = y + Math.max(10, Math.ceil(labelH) + 2);
+        doc
+          .font(cell.bold ? "Inter-Bold" : "Inter-Semi")
+          .fontSize(8.8)
+          .fillColor(INK)
+          .text(cell.value, px, valY, { width: w - 6 });
+        maxBandH = Math.max(maxBandH, valY - y + 13);
+        px += w;
       }
+      y += maxBandH + 6;
+    } else if (isSettledProforma) {
+      doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
+      y += 8;
       doc
-        .font("Inter-Semi")
+        .font("Inter-Bold")
+        .fontSize(8.8)
+        .fillColor(INK)
         .text(
-          formatCzk(calc.subtotalMinor, { currency: data.currency }),
-          cols.total.x,
-          startY,
-          { width: cols.total.w, align: "right" },
+          lang === "en"
+            ? "Proforma invoice settled by final invoice — do not pay."
+            : "Zálohová faktura byla vyúčtována konečnou fakturou — neplaťte.",
+          left,
+          y,
+          { width: contentW },
         );
+      y += 18;
+    } else if (docType === "tax_document") {
+      doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
+      y += 8;
+      doc
+        .font("Inter-Bold")
+        .fontSize(8.8)
+        .fillColor(INK)
+        .text(t.alreadyPaid, left, y, { width: contentW });
+      y += 18;
+    }
 
-      y = rowBottom + 7;
-      doc.strokeColor(LINE).lineWidth(0.6).moveTo(left, y).lineTo(right, y).stroke();
-      y += 7;
-    });
+    doc.strokeColor(INK).lineWidth(1).moveTo(left, y).lineTo(right, y).stroke();
+    y += 11;
 
-    if (data.vatMode === "reverse_charge") {
-      y += 4;
+    // 5. Opravný doklad — povinné údaje dle § 45 ZDPH
+    if (
+      (docType === "credit_note" || docType === "debit_note") &&
+      (data.originalDocumentNumber || data.correctionReason)
+    ) {
+      const refParts: string[] = [];
+      if (data.originalDocumentNumber) {
+        refParts.push(`${t.originalDoc}: ${data.originalDocumentNumber}`);
+      }
+      if (data.originalDuzp) {
+        refParts.push(`${t.originalDuzp}: ${formatDateCz(data.originalDuzp)}`);
+      }
+      const reasonLine = data.correctionReason
+        ? `${t.correctionReason}: ${data.correctionReason}`
+        : "";
+      const boxText = [refParts.join("   ·   "), reasonLine].filter(Boolean).join("\n");
+      const boxH = doc.heightOfString(boxText, { width: contentW - 18 }) + 12;
+      doc.rect(left, y, contentW, boxH).strokeColor(LINE_STRONG).lineWidth(0.75).stroke();
       doc
         .font("Inter-Semi")
         .fontSize(8.5)
         .fillColor(INK)
-        .text(t.reverseCharge, left, y);
+        .text(boxText, left + 9, y + 6, { width: contentW - 18 });
+      y += boxH + 10;
+    }
+
+    if (data.noteBefore) {
+      doc
+        .font("Inter")
+        .fontSize(8.6)
+        .fillColor(TEXT2)
+        .text(data.noteBefore, left, y, { width: contentW });
+      y = doc.y + 10;
+    }
+
+    // 6. Items table with proper multi-page pagination
+    const showVatCol =
+      vatStatus === "vat_payer" && (vatRegime === "domestic" || data.vatMode === "standard");
+    const cols = showVatCol
+      ? {
+          desc: { x: left, w: contentW * 0.42 },
+          qty: { x: left + contentW * 0.42, w: contentW * 0.13 },
+          unit: { x: left + contentW * 0.55, w: contentW * 0.17 },
+          vat: { x: left + contentW * 0.72, w: contentW * 0.1 },
+          total: { x: left + contentW * 0.82, w: contentW * 0.18 },
+        }
+      : {
+          desc: { x: left, w: contentW * 0.5 },
+          qty: { x: left + contentW * 0.5, w: contentW * 0.14 },
+          unit: { x: left + contentW * 0.64, w: contentW * 0.18 },
+          vat: null,
+          total: { x: left + contentW * 0.82, w: contentW * 0.18 },
+        };
+
+    const drawTableHeader = () => {
+      doc.font("Inter-Semi").fontSize(7.8).fillColor(MUTED);
+      doc.text(t.item, cols.desc.x, y, { width: cols.desc.w });
+      doc.text(t.qty, cols.qty.x, y, { width: cols.qty.w, align: "right" });
+      doc.text(showVatCol ? t.unitPriceNet : t.unitPrice, cols.unit.x, y, {
+        width: cols.unit.w,
+        align: "right",
+      });
+      if (cols.vat) {
+        doc.text(t.vat, cols.vat.x, y, { width: cols.vat.w, align: "right" });
+      }
+      doc.text(showVatCol ? t.exclVat : t.total, cols.total.x, y, {
+        width: cols.total.w,
+        align: "right",
+      });
+      y += 13;
+      doc.strokeColor(INK).lineWidth(1).moveTo(left, y).lineTo(right, y).stroke();
+      y += 7;
+    };
+
+    const startNextPage = (withTableHeader: boolean) => {
+      doc.addPage();
+      drawWatermark();
+      y = 44;
+      doc
+        .font("Inter-Semi")
+        .fontSize(8)
+        .fillColor(MUTED)
+        .text(`${docLabel}  ${data.number}  (${t.continuation})`, left, y, {
+          width: contentW,
+          align: "right",
+        });
+      y += 15;
+      doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, y).lineTo(right, y).stroke();
+      y += 10;
+      if (withTableHeader) drawTableHeader();
+    };
+
+    drawTableHeader();
+
+    data.items.forEach((item, idx) => {
+      const calc = computedTotals.items[idx];
+      const desc = item.description || "—";
+      const lineNet =
+        stored && typeof item.subtotalMinor === "number" ? item.subtotalMinor : calc.subtotalMinor;
+      // § 29 odst. 1 písm. j) ZDPH: jednotková cena bez daně!
+      const effectiveMode = item.priceType ?? data.priceType ?? "without_vat";
+      const displayUnitPrice =
+        showVatCol && effectiveMode === "with_vat" && calc.effectiveVatRate > 0
+          ? roundMinor((item.unitPriceMinor * 100) / (100 + calc.effectiveVatRate))
+          : item.unitPriceMinor;
+
+      doc.font("Inter").fontSize(9);
+      const descHeight = doc.heightOfString(desc, { width: cols.desc.w - 8 });
+      const rowHeight = Math.max(descHeight, 13) + 13;
+
+      if (y + rowHeight > contentBottom) {
+        startNextPage(true);
+      }
+
+      const startY = y;
+      doc.font("Inter").fontSize(9).fillColor(INK);
+      doc.text(desc, cols.desc.x, startY, { width: cols.desc.w - 8 });
+      const rowBottom = Math.max(doc.y, startY + 12);
+
+      doc.text(`${formatQuantity(item.quantityMilli)} ${item.unit}`, cols.qty.x, startY, {
+        width: cols.qty.w,
+        align: "right",
+        lineBreak: false,
+      });
+      doc.text(formatCzk(displayUnitPrice, { currency }), cols.unit.x, startY, {
+        width: cols.unit.w,
+        align: "right",
+        lineBreak: false,
+      });
+      if (cols.vat) {
+        doc.text(`${calc.effectiveVatRate} %`, cols.vat.x, startY, {
+          width: cols.vat.w,
+          align: "right",
+          lineBreak: false,
+        });
+      }
+      doc.font("Inter-Semi").text(formatCzk(lineNet, { currency }), cols.total.x, startY, {
+        width: cols.total.w,
+        align: "right",
+        lineBreak: false,
+      });
+
+      y = rowBottom + 6;
+      doc.strokeColor(LINE).lineWidth(0.6).moveTo(left, y).lineTo(right, y).stroke();
+      y += 6;
+    });
+
+    // Statutory VAT clauses (§ 29 odst. 2, § 92a, § 9(1), § 64, § 66, § 71i, § 51)
+    const clauseText =
+      data.vatClause?.trim() ||
+      getStatutoryVatClauses(
+        vatStatus,
+        vatRegime,
+        computedTotals.items.map((i) => i.taxCategory),
+        lang,
+        data.pdpCode ?? "",
+      ).join(" ");
+
+    if (clauseText) {
+      doc.font("Inter-Semi").fontSize(8.3);
+      const clauseH = doc.heightOfString(clauseText, { width: contentW }) + 10;
+      if (y + clauseH > contentBottom) startNextPage(false);
+      y += 4;
+      doc.fillColor(INK).text(clauseText, left, y, { width: contentW });
       y = doc.y + 8;
     }
 
-    y += 10;
+    // 7. Bottom split: QR left, VAT summary + advances + CZK recap + Total right
+    const hasTaxedAdvances = vatBreakdown.some(
+      (b) => b.alreadyClaimedBaseMinor !== 0 || b.alreadyClaimedVatMinor !== 0,
+    );
+    const isForeignTaxDoc = currency !== "CZK" && isVatTaxDocument(docType, vatStatus, vatRegime);
 
-    // 7. Bottom split: QR Platba left, VAT summary + Total right
+    // Odhadem spočítat výšku souhrnného bloku, aby se neroztrhl přes stránku
+    const estRightH =
+      (discountMinor !== 0 ? 32 : 0) +
+      (showVatCol ? 24 + vatBreakdown.length * 14 : 0) +
+      (hasTaxedAdvances
+        ? 28 + vatBreakdown.reduce((h, b) => h + (b.alreadyClaimedTotalMinor !== 0 ? 32 : 16), 0)
+        : 0) +
+      (proformaDeductionMinor > 0 ? 18 : 0) +
+      (roundingMinor !== 0 ? 16 : 0) +
+      (creditedPaidMinor > 0 ? 28 : 0) +
+      44 +
+      (isForeignTaxDoc ? 48 + vatBreakdown.length * 14 : 0);
+    const estBlockH = Math.max(estRightH, qrPng ? 132 : 60);
+
+    if (y + estBlockH > contentBottom) {
+      startNextPage(false);
+    }
+
+    y += 8;
     const summaryStartY = y;
 
     if (qrPng) {
       const qrSize = 86;
-      doc.rect(left, summaryStartY, qrSize + 12, qrSize + 24).strokeColor(LINE_STRONG).lineWidth(0.75).stroke();
+      doc
+        .rect(left, summaryStartY, qrSize + 12, qrSize + 24)
+        .strokeColor(LINE_STRONG)
+        .lineWidth(0.75)
+        .stroke();
       doc.image(qrPng, left + 6, summaryStartY + 6, { width: qrSize, height: qrSize });
       doc
         .font("Inter-Semi")
         .fontSize(7.5)
         .fillColor(INK)
-        .text(t.qrPayment, left + 6, summaryStartY + qrSize + 10, {
+        .text(isSepaQr ? t.sepaQr : t.qrPayment, left + 6, summaryStartY + qrSize + 10, {
           width: qrSize,
           align: "center",
+          lineBreak: false,
         });
       if (data.bank.swift) {
         doc
           .font("Inter")
           .fontSize(7.5)
           .fillColor(MUTED)
-          .text(`SWIFT: ${data.bank.swift}`, left, summaryStartY + qrSize + 30);
+          .text(`SWIFT: ${data.bank.swift}`, left, summaryStartY + qrSize + 30, {
+            lineBreak: false,
+          });
       }
     }
 
-    const sumX = left + contentW * 0.48;
-    const sumW = contentW * 0.52;
+    const sumX = left + contentW * 0.38;
+    const sumW = contentW * 0.62;
     let sy = summaryStartY;
 
-    if (data.vatMode === "standard") {
+    // Sleva na doklad (§ 29 odst. 1 písm. j) ZDPH)
+    if ((data.discountPercent ?? 0) > 0 && discountMinor !== 0) {
+      doc.font("Inter").fontSize(8.3).fillColor(MUTED);
+      doc.text(t.subtotalBeforeDiscount, sumX, sy, { width: sumW * 0.62 });
+      doc.text(formatCzk(rawSubtotalMinor, { currency }), sumX + sumW * 0.62, sy, {
+        width: sumW * 0.38,
+        align: "right",
+      });
+      sy += 13;
+      doc.text(`${t.discount} (${data.discountPercent} %)`, sumX, sy, { width: sumW * 0.62 });
+      doc.text(formatCzk(-discountMinor, { currency }), sumX + sumW * 0.62, sy, {
+        width: sumW * 0.38,
+        align: "right",
+      });
+      sy += 15;
+    }
+
+    // Rekapitulace DPH v měně dokladu
+    if (showVatCol) {
+      const colLabelW = sumW * 0.31;
+      const colBaseX = sumX + colLabelW;
+      const colBaseW = sumW * 0.24;
+      const colVatX = colBaseX + colBaseW;
+      const colVatW = sumW * 0.21;
+      const colTotX = colVatX + colVatW;
+      const colTotW = sumW - colLabelW - colBaseW - colVatW;
+
       doc.font("Inter-Semi").fontSize(7.5).fillColor(MUTED);
-      doc.text(t.rate, sumX, sy, { width: sumW * 0.22 });
-      doc.text(t.base, sumX + sumW * 0.22, sy, { width: sumW * 0.26, align: "right" });
-      doc.text(t.vat, sumX + sumW * 0.48, sy, { width: sumW * 0.24, align: "right" });
-      doc.text(t.total, sumX + sumW * 0.72, sy, { width: sumW * 0.28, align: "right" });
+      doc.text(t.rate, sumX, sy, { width: colLabelW });
+      doc.text(t.base, colBaseX, sy, { width: colBaseW, align: "right" });
+      doc.text(t.vat, colVatX, sy, { width: colVatW, align: "right" });
+      doc.text(t.total, colTotX, sy, { width: colTotW, align: "right" });
       sy += 12;
       doc.strokeColor(LINE).lineWidth(0.75).moveTo(sumX, sy).lineTo(right, sy).stroke();
-      sy += 6;
+      sy += 5;
 
-      for (const bucket of totals.vatBreakdown) {
-        doc.font("Inter").fontSize(8.5).fillColor(TEXT2);
-        doc.text(`${bucket.rate} %`, sumX, sy, { width: sumW * 0.22 });
-        doc.text(formatCzk(bucket.baseMinor, { currency: data.currency }), sumX + sumW * 0.22, sy, {
-          width: sumW * 0.26,
+      for (const bucket of vatBreakdown) {
+        doc.font("Inter").fontSize(8.3).fillColor(TEXT2);
+        doc.text(`${bucket.rate} %`, sumX, sy, { width: colLabelW });
+        doc.text(formatCzk(bucket.baseMinor, { currency }), colBaseX, sy, {
+          width: colBaseW,
           align: "right",
         });
-        doc.text(formatCzk(bucket.vatMinor, { currency: data.currency }), sumX + sumW * 0.48, sy, {
-          width: sumW * 0.24,
+        doc.text(formatCzk(bucket.vatMinor, { currency }), colVatX, sy, {
+          width: colVatW,
           align: "right",
         });
-        doc.text(formatCzk(bucket.totalMinor, { currency: data.currency }), sumX + sumW * 0.72, sy, {
-          width: sumW * 0.28,
+        doc.text(formatCzk(bucket.totalMinor, { currency }), colTotX, sy, {
+          width: colTotW,
           align: "right",
         });
-        sy += 14;
+        sy += 13;
+      }
+
+      // § 37a ZDPH: odpočet zdaněných záloh a rozdíl k zdanění
+      if (hasTaxedAdvances) {
+        sy += 4;
+        doc.font("Inter-Semi").fontSize(7.5).fillColor(MUTED).text(t.vatDifference, sumX, sy, { width: sumW });
+        sy += 12;
+        for (const bucket of vatBreakdown) {
+          if (
+            bucket.alreadyClaimedTotalMinor === 0 &&
+            bucket.differenceBaseMinor === 0 &&
+            bucket.differenceVatMinor === 0
+          ) {
+            continue;
+          }
+          if (bucket.alreadyClaimedTotalMinor !== 0) {
+            const advLabel = `${bucket.rate} % ${t.alreadyTaxedAdvance}`;
+            doc.font("Inter").fontSize(7.5).fillColor(MUTED);
+            const advLabelH = doc.heightOfString(advLabel, { width: colLabelW - 4 });
+            doc.text(advLabel, sumX, sy, { width: colLabelW - 4 });
+            doc.text(formatCzk(-bucket.alreadyClaimedBaseMinor, { currency }), colBaseX, sy, {
+              width: colBaseW,
+              align: "right",
+            });
+            doc.text(formatCzk(-bucket.alreadyClaimedVatMinor, { currency }), colVatX, sy, {
+              width: colVatW,
+              align: "right",
+            });
+            doc.text(formatCzk(-bucket.alreadyClaimedTotalMinor, { currency }), colTotX, sy, {
+              width: colTotW,
+              align: "right",
+            });
+            sy += Math.max(13, Math.ceil(advLabelH) + 3);
+          }
+
+          doc.font("Inter-Semi").fontSize(8.1).fillColor(INK);
+          doc.text(`${bucket.rate} %`, sumX, sy, { width: colLabelW });
+          doc.text(formatCzk(bucket.differenceBaseMinor, { currency }), colBaseX, sy, {
+            width: colBaseW,
+            align: "right",
+          });
+          doc.text(formatCzk(bucket.differenceVatMinor, { currency }), colVatX, sy, {
+            width: colVatW,
+            align: "right",
+          });
+          doc.text(formatCzk(bucket.differenceTotalMinor, { currency }), colTotX, sy, {
+            width: colTotW,
+            align: "right",
+          });
+          sy += 14;
+        }
       }
     }
 
-    if (totals.roundingMinor !== 0) {
-      doc.font("Inter").fontSize(8.5).fillColor(MUTED);
-      doc.text(t.rounding, sumX, sy, { width: sumW * 0.5 });
-      doc.text(
-        formatCzk(totals.roundingMinor, { alwaysDecimals: true, currency: data.currency }),
-        sumX + sumW * 0.5,
-        sy,
-        { width: sumW * 0.5, align: "right" },
-      );
+    // Odpočet zaplacené zálohy z celkové částky k úhradě
+    if (proformaDeductionMinor > 0) {
+      sy += 2;
+      doc.font("Inter-Semi").fontSize(8.3).fillColor(TEXT2);
+      doc.text(t.advanceDeduction, sumX, sy, { width: sumW * 0.62 });
+      doc.text(formatCzk(-proformaDeductionMinor, { currency }), sumX + sumW * 0.62, sy, {
+        width: sumW * 0.38,
+        align: "right",
+      });
+      sy += 14;
+    }
+
+    if (roundingMinor !== 0) {
+      doc.font("Inter").fontSize(8.3).fillColor(MUTED);
+      doc.text(t.rounding, sumX, sy, { width: sumW * 0.55 });
+      doc.text(formatCzk(roundingMinor, { alwaysDecimals: true, currency }), sumX + sumW * 0.55, sy, {
+        width: sumW * 0.45,
+        align: "right",
+      });
+      sy += 14;
+    }
+
+    if (creditedPaidMinor > 0) {
+      doc.font("Inter-Semi").fontSize(8.3).fillColor(TEXT2);
+      doc.text(t.invoiceTotal, sumX, sy, { width: sumW * 0.62 });
+      doc.text(formatCzk(totalMinor, { currency }), sumX + sumW * 0.62, sy, {
+        width: sumW * 0.38,
+        align: "right",
+      });
+      sy += 13;
+      doc.text(t.creditedPaid, sumX, sy, { width: sumW * 0.62 });
+      doc.text(formatCzk(-creditedPaidMinor, { currency }), sumX + sumW * 0.62, sy, {
+        width: sumW * 0.38,
+        align: "right",
+      });
       sy += 15;
     }
 
     sy += 4;
     doc.strokeColor(INK).lineWidth(1.5).moveTo(sumX, sy).lineTo(right, sy).stroke();
-    sy += 10;
+    sy += 9;
 
-    doc.font("Inter-Semi").fontSize(9).fillColor(MUTED).text(t.totalDue, sumX, sy + 5);
+    const totalLabel =
+      creditedPaidMinor > 0
+        ? remainingDueMinor === 0
+          ? t.alreadyPaid
+          : t.remainingDue
+        : docType === "tax_document"
+          ? t.alreadyPaid
+          : docType === "sales_receipt"
+            ? t.totalPaidReceipt
+            : docType === "credit_note"
+              ? t.totalRefund
+              : docType === "quote"
+                ? t.quoteTotal
+                : t.totalDue;
+
+    const displayedFinalMinor = creditedPaidMinor > 0 ? remainingDueMinor : totalMinor;
+    doc.font("Inter-Semi").fontSize(8.8).fillColor(MUTED).text(totalLabel, sumX, sy + 5);
     doc
       .font("Archivo")
-      .fontSize(20)
+      .fontSize(19)
       .fillColor(INK)
-      .text(formatCzk(totals.totalMinor, { currency: data.currency }), sumX, sy, {
+      .text(formatCzk(displayedFinalMinor, { currency }), sumX, sy, {
         width: sumW,
         align: "right",
       });
 
-    y = Math.max(sy + 34, qrPng ? summaryStartY + 128 : sy + 34);
+    sy += 28;
 
-    // 8. Note after with left editorial ink bar
-    if (data.noteAfter) {
-      const noteStartY = y;
+    // § 29 odst. 1 písm. k) ZDPH: povinný přepočet DPH do Kč u cizoměnových daňových dokladů!
+    if (isForeignTaxDoc) {
+      sy += 6;
+      doc.strokeColor(LINE).lineWidth(0.75).moveTo(sumX, sy).lineTo(right, sy).stroke();
+      sy += 6;
+      doc.font("Inter-Semi").fontSize(7.5).fillColor(INK).text(t.czkVatRecap, sumX, sy, {
+        width: sumW,
+      });
+      sy += 11;
+      const rateDatePart = data.exchangeRateDate ? ` (${formatDateCz(data.exchangeRateDate)})` : "";
+      const rateLabel =
+        !data.exchangeRateSource || data.exchangeRateSource === "cnb"
+          ? t.exchangeRateCnb
+          : t.exchangeRateGeneric;
       doc
         .font("Inter")
-        .fontSize(9)
-        .fillColor(TEXT2)
-        .text(data.noteAfter, left + 12, noteStartY + 1, { width: contentW - 12 });
+        .fontSize(7.5)
+        .fillColor(MUTED)
+        .text(
+          `${rateLabel}: ${exchangeRateAmount} ${currency} = ${exchangeRateStr} Kč${rateDatePart}`,
+          sumX,
+          sy,
+          { width: sumW },
+        );
+      sy += 12;
+
+      // Hlavička sloupců CZK rekapitulace
+      doc.font("Inter-Semi").fontSize(7.3).fillColor(MUTED);
+      doc.text(t.rate, sumX, sy, { width: sumW * 0.22 });
+      doc.text(`${t.base} (CZK)`, sumX + sumW * 0.22, sy, { width: sumW * 0.39, align: "right" });
+      doc.text(`${t.vat} (CZK)`, sumX + sumW * 0.61, sy, { width: sumW * 0.39, align: "right" });
+      sy += 11;
+
+      for (const bucket of vatBreakdown) {
+        doc.font("Inter").fontSize(8).fillColor(TEXT2);
+        doc.text(`${bucket.rate} %`, sumX, sy, { width: sumW * 0.22 });
+        doc.text(formatCzk(bucket.differenceBaseCzkMinor, { alwaysDecimals: true }), sumX + sumW * 0.22, sy, {
+          width: sumW * 0.39,
+          align: "right",
+        });
+        doc.text(formatCzk(bucket.differenceVatCzkMinor, { alwaysDecimals: true }), sumX + sumW * 0.61, sy, {
+          width: sumW * 0.39,
+          align: "right",
+        });
+        sy += 12;
+      }
+      const czkDiffBaseTotal = vatBreakdown.reduce((a, b) => a + b.differenceBaseCzkMinor, 0);
+      const czkDiffVatTotal = vatBreakdown.reduce((a, b) => a + b.differenceVatCzkMinor, 0);
+      doc.font("Inter-Semi").fontSize(8.2).fillColor(INK);
+      doc.text(`${t.total} (CZK)`, sumX, sy, { width: sumW * 0.22 });
+      doc.text(formatCzk(czkDiffBaseTotal, { alwaysDecimals: true }), sumX + sumW * 0.22, sy, {
+        width: sumW * 0.39,
+        align: "right",
+      });
+      doc.text(formatCzk(czkDiffVatTotal, { alwaysDecimals: true }), sumX + sumW * 0.61, sy, {
+        width: sumW * 0.39,
+        align: "right",
+      });
+      sy += 14;
+    }
+
+    y = Math.max(sy + 10, qrPng ? summaryStartY + 126 : sy + 10);
+
+    // 8. Note after with left editorial ink bar
+    const effectiveNoteAfter =
+      lang === "en" && data.noteAfter.trim() === "Děkujeme za spolupráci."
+        ? "Thank you for your business."
+        : data.noteAfter;
+    if (effectiveNoteAfter) {
+      doc.font("Inter").fontSize(8.8);
+      const noteH = doc.heightOfString(effectiveNoteAfter, { width: contentW - 12 }) + 8;
+      if (y + noteH > contentBottom) startNextPage(false);
+      const noteStartY = y;
+      doc.fillColor(TEXT2).text(effectiveNoteAfter, left + 12, noteStartY + 1, {
+        width: contentW - 12,
+      });
       const noteEndY = doc.y;
       doc
         .strokeColor(INK)
@@ -549,24 +1194,42 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         .stroke();
     }
 
-    // 9. Footer
-    const footerY = doc.page.height - 56;
-    doc.strokeColor(LINE).lineWidth(0.75).moveTo(left, footerY - 8).lineTo(right, footerY - 8).stroke();
+    // 9. Footer + page numbers on EVERY buffered page (with bottom margin temporarily 0 to prevent extra pages!)
+    const pageRange = doc.bufferedPageRange();
     const footerParts = [
       data.supplier.registryNote,
       data.supplier.email,
       data.supplier.phone,
     ].filter(Boolean);
-    doc
-      .font("Inter")
-      .fontSize(7.5)
-      .fillColor(MUTED)
-      .text(
-        footerParts.join("   ·   ") || `Vystaveno v aplikaci Manymi`,
-        left,
-        footerY,
-        { width: contentW },
-      );
+    const footerLeftText = footerParts.join("   ·   ") || t.issuedBy;
+
+    for (let i = 0; i < pageRange.count; i++) {
+      doc.switchToPage(pageRange.start + i);
+      const prevBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+      const footerY = doc.page.height - 46;
+      doc
+        .strokeColor(LINE)
+        .lineWidth(0.75)
+        .moveTo(left, footerY - 7)
+        .lineTo(right, footerY - 7)
+        .stroke();
+      doc
+        .font("Inter")
+        .fontSize(7.3)
+        .fillColor(MUTED)
+        .text(footerLeftText, left, footerY, {
+          width: contentW - 76,
+          lineBreak: false,
+          ellipsis: true,
+        });
+      doc.text(`${t.page} ${i + 1} / ${pageRange.count}`, right - 72, footerY, {
+        width: 72,
+        align: "right",
+        lineBreak: false,
+      });
+      doc.page.margins.bottom = prevBottom;
+    }
 
     doc.end();
   });

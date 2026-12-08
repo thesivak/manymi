@@ -5,11 +5,19 @@ import { z } from "zod";
 import { db } from "@/db";
 import { contacts, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { validateDic } from "@/lib/domain/czech";
+import { isReceivableDocType, isRevenueDocType, resolveStoredCzkMinor } from "@/lib/domain/money";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const contactSchema = z.object({
   name: z.string().trim().min(1, "Vyplňte název odběratele."),
   ico: z.string().trim().optional().default(""),
-  dic: z.string().trim().optional().default(""),
+  dic: z
+    .string()
+    .trim()
+    .optional()
+    .default("")
+    .refine((v) => !v || validateDic(v), "Neplatný formát DIČ (např. CZ12345678 nebo DE123456789)."),
   vatPayer: z.boolean().optional().default(false),
   street: z.string().trim().optional().default(""),
   city: z.string().trim().optional().default(""),
@@ -18,7 +26,13 @@ const contactSchema = z.object({
   email: z.string().trim().optional().default(""),
   phone: z.string().trim().optional().default(""),
   web: z.string().trim().optional().default(""),
-  defaultDueDays: z.number().int().min(0).max(365).nullable().optional(),
+  defaultDueDays: z
+    .number({ message: "Výchozí splatnost musí být celé číslo." })
+    .int("Výchozí splatnost musí být celé číslo.")
+    .min(0, "Výchozí splatnost musí být 0 až 365 dní.")
+    .max(365, "Výchozí splatnost musí být 0 až 365 dní.")
+    .nullable()
+    .optional(),
   note: z.string().trim().optional().default(""),
   aresVerifiedAt: z.string().nullable().optional(),
 });
@@ -38,8 +52,15 @@ export async function GET() {
     db
       .select({
         contactId: invoices.contactId,
+        docType: invoices.docType,
         status: invoices.status,
+        currency: invoices.currency,
+        exchangeRateMilli: invoices.exchangeRateMilli,
+        exchangeRate: invoices.exchangeRate,
+        exchangeRateAmount: invoices.exchangeRateAmount,
+        exchangeRateSource: invoices.exchangeRateSource,
         totalMinor: invoices.totalMinor,
+        totalCzkMinor: invoices.totalCzkMinor,
         paidMinor: invoices.paidMinor,
       })
       .from(invoices)
@@ -51,15 +72,36 @@ export async function GET() {
     { invoiceCount: number; turnoverMinor: number; unpaidMinor: number }
   >();
   for (const inv of companyInvoices) {
-    if (!inv.contactId || inv.status === "cancelled" || inv.status === "draft") continue;
+    if (!inv.contactId || inv.status !== "issued") continue;
     const prev = statsMap.get(inv.contactId) ?? {
       invoiceCount: 0,
       turnoverMinor: 0,
       unpaidMinor: 0,
     };
-    prev.invoiceCount += 1;
-    prev.turnoverMinor += inv.totalMinor;
-    prev.unpaidMinor += Math.max(0, inv.totalMinor - inv.paidMinor);
+    if (isRevenueDocType(inv.docType)) {
+      prev.invoiceCount += 1;
+      prev.turnoverMinor += resolveStoredCzkMinor({
+        minor: inv.totalMinor,
+        storedCzkMinor: inv.totalCzkMinor,
+        currency: inv.currency,
+        exchangeRate: inv.exchangeRate,
+        exchangeRateAmount: inv.exchangeRateAmount,
+        exchangeRateMilli: inv.exchangeRateMilli,
+        exchangeRateSource: inv.exchangeRateSource,
+      });
+    }
+    if (isReceivableDocType(inv.docType)) {
+      const rem = Math.max(0, inv.totalMinor - inv.paidMinor);
+      prev.unpaidMinor += resolveStoredCzkMinor({
+        minor: rem,
+        storedCzkMinor: null,
+        currency: inv.currency,
+        exchangeRate: inv.exchangeRate,
+        exchangeRateAmount: inv.exchangeRateAmount,
+        exchangeRateMilli: inv.exchangeRateMilli,
+        exchangeRateSource: inv.exchangeRateSource,
+      });
+    }
     statsMap.set(inv.contactId, prev);
   }
 
@@ -80,6 +122,8 @@ export async function POST(req: Request) {
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
 
   const body = await req.json().catch(() => null);
   const parsed = contactSchema.safeParse(body);

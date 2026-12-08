@@ -9,6 +9,8 @@ export interface AresSubjectResult {
   city: string;
   zip: string;
   country: string;
+  /** Údaj o zápisu v obchodním / živnostenském rejstříku (§ 435 NOZ). */
+  registryNote: string;
   verifiedAt: string;
 }
 
@@ -92,6 +94,42 @@ export async function lookupAresByIco(rawIco: string): Promise<AresSubjectResult
     // DIČ samo o sobě nedokazuje registraci k DPH (má ho i identifikovaná osoba) — audit N14.
     const vatPayer = dphReg === "AKTIVNI";
 
+    // Pokus o sestavení údaje o zápisu v rejstříku dle § 435 NOZ z odpovědi ARES.
+    const REGISTRY_BY_SECTION: Record<string, string> = {
+      A: "obchodním rejstříku",
+      B: "obchodním rejstříku",
+      C: "obchodním rejstříku",
+      DR: "obchodním rejstříku",
+      L: "spolkovém rejstříku",
+      N: "nadačním rejstříku",
+      O: "rejstříku obecně prospěšných společností",
+      S: "rejstříku společenství vlastníků jednotek",
+      U: "rejstříku ústavů",
+    };
+    let registryNote = "";
+    const dalsiUdaje = Array.isArray(body.dalsiUdaje)
+      ? (body.dalsiUdaje as Array<Record<string, unknown>>)
+      : [];
+    for (const udaj of dalsiUdaje) {
+      if (typeof udaj.spisovaZnacka === "string" && udaj.spisovaZnacka.trim()) {
+        const spZn = udaj.spisovaZnacka.trim();
+        const sectionMatch = /^([A-Za-z]{1,2})\s+\d/.exec(spZn);
+        const section = sectionMatch ? sectionMatch[1].toUpperCase() : "";
+        const regName = REGISTRY_BY_SECTION[section] ?? "veřejném rejstříku";
+        registryNote = `Zapsáno v ${regName}, sp. zn. ${spZn}`;
+        break;
+      }
+    }
+    const NATURAL_PERSON_FORMS = new Set(["101", "102", "105", "107", "108"]);
+    const rzpReg = typeof registrace.stavZdrojeRzp === "string" ? registrace.stavZdrojeRzp : "";
+    // Zápis v živnostenském rejstříku uvádíme jen při pozitivním potvrzení z ARES (stavZdrojeRzp === "AKTIVNI"),
+    // nikoli naslepo pro svobodná povolání (105) či zemědělské podnikatele (107) mimo ŽR.
+    if (!registryNote && typeof body.pravniForma === "string") {
+      if (NATURAL_PERSON_FORMS.has(body.pravniForma) && rzpReg === "AKTIVNI") {
+        registryNote = "Fyzická osoba zapsaná v živnostenském rejstříku";
+      }
+    }
+
     const result: AresSubjectResult = {
       ico,
       name: typeof body.obchodniJmeno === "string" ? body.obchodniJmeno.trim() : "",
@@ -104,6 +142,7 @@ export async function lookupAresByIco(rawIco: string): Promise<AresSubjectResult
         typeof sidlo.nazevStatu === "string" && sidlo.nazevStatu.trim()
           ? sidlo.nazevStatu.trim()
           : "Česká republika",
+      registryNote,
       verifiedAt: new Date().toISOString(),
     };
 

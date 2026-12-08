@@ -6,11 +6,13 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, Plus, Printer, Search, Trash2 } from "lucide-react";
 import {
   addDaysIso,
+  buildEpcSepaQr,
   buildSpayd,
   czechAccountToIban,
   daysBetweenIso,
   extractVariableSymbol,
   formatIban,
+  validateDic,
   validateIco,
 } from "@/lib/domain/czech";
 import {
@@ -18,12 +20,25 @@ import {
   DOC_TYPE_LABELS,
   formatCzk,
   formatDateCz,
+  isStatutoryCzechVatRateChange,
   parseCzechAmountToMinor,
   parseCzechQuantityToMilli,
+  rateToMilli,
+  type AdvanceDeductionInput,
   type PriceType,
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
+import {
+  defaultLineTaxCategoryForRegime,
+  deriveRegimeFromLegacyVatMode,
+  deriveVatModeFromRegime,
+  normalizeCompanyVatStatus,
+  PDP_SUBJECT_CODES,
+  VAT_REGIME_LABELS,
+  type LineTaxCategory,
+  type VatRegime,
+} from "@/lib/domain/tax";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -59,6 +74,9 @@ interface BankOption {
 
 interface SequenceOption {
   id: string;
+  docType?: SalesDocType;
+  year?: number;
+  isDefault?: boolean;
   name: string;
   nextFormatted: string;
 }
@@ -79,6 +97,7 @@ interface EditableItem {
   unit: string;
   unitPriceStr: string;
   vatRate: number;
+  taxCategory?: LineTaxCategory;
   catalogItemId?: string | null;
   /** Režim ceny načtený z uloženého řádku (např. z importu); zachová se, dokud uživatel nezmění režim dokladu. */
   priceType?: PriceType;
@@ -97,6 +116,10 @@ export interface InvoiceEditorProps {
     priceType?: PriceType;
     printLanguage?: "cs" | "en";
     exchangeRateMilli?: number;
+    exchangeRate?: number;
+    exchangeRateAmount?: number;
+    exchangeRateDate?: string;
+    exchangeRateSource?: string;
     sequenceId: string;
     number: string;
     contactId: string;
@@ -112,10 +135,19 @@ export interface InvoiceEditorProps {
     bankSwift: string;
     variableSymbol: string;
     constantSymbol: string;
+    specificSymbol?: string;
     orderNumber: string;
     discountPercent: number;
+    proformaDeductionMinor?: number;
+    advanceDeductions?: AdvanceDeductionInput[];
     currency: string;
     vatMode: VatMode;
+    vatRegime?: VatRegime;
+    pdpCode?: string;
+    originalDocumentNumber?: string;
+    originalDuzp?: string;
+    correctionReason?: string;
+    correctionType?: string;
     roundToWhole: boolean;
     showQr: boolean;
     noteBefore: string;
@@ -125,6 +157,36 @@ export interface InvoiceEditorProps {
 }
 
 const DUE_PRESETS = [7, 14, 30, 60];
+
+const EU_PREFIX_COUNTRY: Record<string, string> = {
+  AT: "Rakousko",
+  BE: "Belgie",
+  BG: "Bulharsko",
+  CY: "Kypr",
+  CZ: "Česká republika",
+  DE: "Německo",
+  DK: "Dánsko",
+  EE: "Estonsko",
+  EL: "Řecko",
+  ES: "Španělsko",
+  FI: "Finsko",
+  FR: "Francie",
+  HR: "Chorvatsko",
+  HU: "Maďarsko",
+  IE: "Irsko",
+  IT: "Itálie",
+  LT: "Litva",
+  LU: "Lucembursko",
+  LV: "Lotyšsko",
+  MT: "Malta",
+  NL: "Nizozemsko",
+  PL: "Polsko",
+  PT: "Portugalsko",
+  RO: "Rumunsko",
+  SE: "Švédsko",
+  SI: "Slovinsko",
+  SK: "Slovensko",
+};
 
 export function InvoiceEditorClient({
   mode,
@@ -137,12 +199,39 @@ export function InvoiceEditorClient({
   initialData,
 }: InvoiceEditorProps) {
   const router = useRouter();
-  const [docType, setDocType] = useState<SalesDocType>(initialData.docType ?? "invoice");
-  const [currency, setCurrency] = useState(initialData.currency || "CZK");
-  const [exchangeRateMilli, setExchangeRateMilli] = useState(
-    initialData.exchangeRateMilli ?? 1000,
+  const idempotencyKeyRef = useRef<string>(
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `inv-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
-  const [cnbDate, setCnbDate] = useState<string>("");
+  const submitLockRef = useRef(false);
+  const supplierVatStatus = normalizeCompanyVatStatus(supplier.vatStatus, supplier.vatPayer);
+  const [docType, setDocType] = useState<SalesDocType>(initialData.docType ?? "invoice");
+  const [currency, setCurrency] = useState((initialData.currency || "CZK").trim().toUpperCase());
+  const initialRateNum =
+    initialData.exchangeRate ?? (initialData.exchangeRateMilli ?? 1000) / 1000;
+  const [exchangeRate, setExchangeRate] = useState<number>(initialRateNum);
+  const [exchangeRateInput, setExchangeRateInput] = useState<string>(
+    initialRateNum > 0 ? String(initialRateNum) : "",
+  );
+  const [exchangeRateAmount, setExchangeRateAmount] = useState<number>(
+    initialData.exchangeRateAmount ?? 1,
+  );
+  const [exchangeRateSource, setExchangeRateSource] = useState<string>(() => {
+    const rawSrc = initialData.exchangeRateSource;
+    if ((initialData.currency || "CZK").trim().toUpperCase() === "CZK") return "czk";
+    if (rawSrc === "import" || rawSrc === "ecb") {
+      return initialRateNum > 0 ? "manual" : "cnb";
+    }
+    return rawSrc || "cnb";
+  });
+  const [advanceDeductions, setAdvanceDeductions] = useState<AdvanceDeductionInput[]>(
+    () => initialData.advanceDeductions ?? [],
+  );
+  const [cnbDate, setCnbDate] = useState<string>(initialData.exchangeRateDate ?? "");
+  const [cnbError, setCnbError] = useState<string>("");
+  const [cnbLoading, setCnbLoading] = useState(false);
+  const cnbFetchSeqRef = useRef(0);
   const initialPriceType: PriceType = initialData.priceType ?? "without_vat";
   const [priceType, setPriceType] = useState<PriceType>(
     initialData.priceType ?? "without_vat",
@@ -166,11 +255,28 @@ export function InvoiceEditorClient({
   const [vsTouched, setVsTouched] = useState(false);
   const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
+  const [specificSymbol, setSpecificSymbol] = useState(initialData.specificSymbol ?? "");
   const [orderNumber, setOrderNumber] = useState(initialData.orderNumber);
   const [discountPercent, setDiscountPercent] = useState(initialData.discountPercent);
-  const [vatMode, setVatMode] = useState<VatMode>(
-    supplier.vatPayer ? initialData.vatMode : "non_vat",
+  const [vatRegime, setVatRegime] = useState<VatRegime>(
+    initialData.vatRegime ??
+      deriveRegimeFromLegacyVatMode(
+        initialData.vatMode,
+        supplierVatStatus,
+        initialData.customer.country,
+        initialData.customer.dic,
+      ),
   );
+  const [pdpCode, setPdpCode] = useState(initialData.pdpCode || "4");
+  const [originalDocumentNumber, setOriginalDocumentNumber] = useState(
+    initialData.originalDocumentNumber ?? "",
+  );
+  const [originalDuzp, setOriginalDuzp] = useState(initialData.originalDuzp ?? "");
+  const [correctionReason, setCorrectionReason] = useState(initialData.correctionReason ?? "");
+  const [correctionType, setCorrectionType] = useState<"base_42" | "tax_43">(
+    initialData.correctionType === "tax_43" ? "tax_43" : "base_42",
+  );
+  const vatMode: VatMode = deriveVatModeFromRegime(vatRegime);
   const [roundToWhole, setRoundToWhole] = useState(initialData.roundToWhole);
   const [showQr, setShowQr] = useState(initialData.showQr);
   const [noteBefore, setNoteBefore] = useState(initialData.noteBefore);
@@ -180,6 +286,8 @@ export function InvoiceEditorClient({
   const [aresLoading, setAresLoading] = useState(false);
   const [aresStatus, setAresStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [aresFlash, setAresFlash] = useState(false);
+  const [taxVerifyLoading, setTaxVerifyLoading] = useState(false);
+  const [taxVerifyStatus, setTaxVerifyStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [formError, updateFormError] = useState("");
   function setFormError(message: string) {
     updateFormError(message);
@@ -208,7 +316,29 @@ export function InvoiceEditorClient({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  const effectiveRound = paymentMethod === "cash" ? true : roundToWhole;
+  // § 36 odst. 5 ZDPH: zaokrouhlování na celé koruny pouze pro CZK (hotovost automaticky, jinak volitelně).
+  const effectiveRound = currency === "CZK" ? (paymentMethod === "cash" ? true : roundToWhole) : false;
+
+  const allowedVatRegimes = useMemo<VatRegime[]>(() => {
+    if (supplierVatStatus === "non_vat_payer") return ["non_vat"];
+    if (supplierVatStatus === "identified_person") {
+      return ["non_vat", "eu_service_rc", "third_country_service"];
+    }
+    return [
+      "domestic",
+      "domestic_rc_92a",
+      "eu_service_rc",
+      "eu_goods_exempt",
+      "export_goods_exempt",
+      "third_country_service",
+      "exempt_without_credit",
+    ];
+  }, [supplierVatStatus]);
+
+  const sequencesForDocType = useMemo(() => {
+    const filtered = sequences.filter((s) => !s.docType || s.docType === docType);
+    return filtered;
+  }, [sequences, docType]);
 
   const parsedItems = useMemo(
     () =>
@@ -224,8 +354,22 @@ export function InvoiceEditorClient({
         priceType: it.priceType && priceType === initialPriceType ? it.priceType : priceType,
         catalogItemId: it.catalogItemId ?? null,
         vatRate: it.vatRate,
+        taxCategory:
+          vatRegime === "domestic"
+            ? it.vatRate === 0
+              ? (it.taxCategory ?? "standard")
+              : "standard"
+            : defaultLineTaxCategoryForRegime(vatRegime, it.vatRate),
       })),
-    [items, priceType, docType, initialPriceType],
+    [items, priceType, docType, initialPriceType, vatRegime],
+  );
+
+  const exchangeRateMilli = useMemo(
+    () =>
+      currency === "CZK"
+        ? 1000
+        : rateToMilli(exchangeRate, exchangeRateAmount),
+    [currency, exchangeRate, exchangeRateAmount],
   );
 
   const totals = useMemo(
@@ -233,63 +377,265 @@ export function InvoiceEditorClient({
       calculateInvoiceTotals({
         items: parsedItems,
         vatMode,
+        vatRegime,
         roundToWhole: effectiveRound,
         discountPercent,
         priceType,
+        proformaDeductionMinor: initialData.proformaDeductionMinor,
+        advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
+        duzp,
+        currency,
+        exchangeRate: currency === "CZK" ? 1 : exchangeRate,
+        exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
       }),
-    [parsedItems, vatMode, effectiveRound, discountPercent, priceType],
+    [
+      parsedItems,
+      vatMode,
+      vatRegime,
+      effectiveRound,
+      discountPercent,
+      priceType,
+      initialData.proformaDeductionMinor,
+      advanceDeductions,
+      duzp,
+      currency,
+      exchangeRate,
+      exchangeRateAmount,
+    ],
   );
+
+  const configurableDeductionTargets = useMemo(() => {
+    if (advanceDeductions.length === 0) return [];
+    // Vycházíme ze zdrojových položek před § 37a přepočtem (shodně s `findAmbiguousAdvanceTargetRates`),
+    // aby výběr cílové sazby nikdy neskryl ani nezkreslil volby po spotřebování příslušného pásma.
+    const baseByRate = new Map<number, number>();
+    for (const it of totals.items) {
+      baseByRate.set(
+        it.effectiveVatRate,
+        (baseByRate.get(it.effectiveVatRate) ?? 0) + it.subtotalMinor,
+      );
+    }
+    const positiveSupplyRates = Array.from(baseByRate.entries())
+      .filter(([, base]) => base > 0)
+      .map(([r]) => r)
+      .sort((a, b) => b - a);
+    if (positiveSupplyRates.length < 2) return [];
+    return advanceDeductions
+      .map((d, idx) => {
+        if (!d.wasTaxed || d.totalMinor === 0 || d.taxRate <= 0) return null;
+        const candidates = positiveSupplyRates.filter(
+          (r) =>
+            r === d.taxRate ||
+            isStatutoryCzechVatRateChange(d.taxRate, d.sourceDate ?? "", r, duzp),
+        );
+        if (candidates.length < 2 && typeof d.targetTaxRate !== "number") return null;
+        return { idx, deduction: d, candidates };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }, [advanceDeductions, totals.items, duzp]);
 
   const computedIban = useMemo(
     () => bankIban || czechAccountToIban(bankAccountNumber),
     [bankIban, bankAccountNumber],
   );
 
-  const effectiveVs = vsTouched ? variableSymbol : extractVariableSymbol(number);
+  const effectiveVs = vsTouched
+    ? variableSymbol
+    : number.trim().toUpperCase().startsWith("KONCEPT-")
+      ? variableSymbol
+      : extractVariableSymbol(number, docType);
 
-  const spaydString = useMemo(
-    () =>
-      showQr && computedIban && totals.totalMinor > 0 && docType !== "quote" && docType !== "credit_note"
-        ? buildSpayd({
-            iban: computedIban,
-            amountMinor: totals.totalMinor,
-            currency,
-            dueDate,
-            variableSymbol: effectiveVs,
-            constantSymbol,
-            message: `${DOC_TYPE_LABELS[docType].short} ${number}`,
-          })
-        : "",
-    [
-      showQr,
-      computedIban,
-      totals.totalMinor,
+  const spaydString = useMemo(() => {
+    if (
+      !showQr ||
+      !computedIban ||
+      paymentMethod !== "bank_transfer" ||
+      totals.totalMinor <= 0 ||
+      docType === "quote" ||
+      docType === "credit_note" ||
+      docType === "tax_document" ||
+      docType === "sales_receipt"
+    ) {
+      return "";
+    }
+    const compactIban = computedIban.replace(/\s+/g, "").toUpperCase();
+    const msg = `${DOC_TYPE_LABELS[docType].short} ${number}`;
+    if (currency === "EUR") {
+      return buildEpcSepaQr({
+        iban: compactIban,
+        bic: bankSwift,
+        beneficiaryName: supplier.name,
+        amountMinor: totals.totalMinor,
+        currency: "EUR",
+        remittanceText: msg,
+      });
+    }
+    return buildSpayd({
+      iban: compactIban,
+      bic: bankSwift,
+      amountMinor: totals.totalMinor,
       currency,
-      docType,
       dueDate,
-      effectiveVs,
+      variableSymbol: effectiveVs,
       constantSymbol,
-      number,
-    ],
-  );
+      specificSymbol,
+      message: msg,
+    });
+  }, [
+    showQr,
+    computedIban,
+    bankSwift,
+    supplier.name,
+    paymentMethod,
+    totals.totalMinor,
+    currency,
+    docType,
+    dueDate,
+    effectiveVs,
+    constantSymbol,
+    specificSymbol,
+    number,
+  ]);
+
+  async function fetchCnbRateForDate(targetCurrency: string, targetDate: string) {
+    const seq = ++cnbFetchSeqRef.current;
+    if (targetCurrency === "CZK") {
+      setExchangeRate(1);
+      setExchangeRateInput("1");
+      setExchangeRateAmount(1);
+      setExchangeRateSource("czk");
+      setCnbDate("");
+      setCnbError("");
+      setCnbLoading(false);
+      return;
+    }
+    setCnbLoading(true);
+    setCnbError("");
+    try {
+      const qs = new URLSearchParams({ currency: targetCurrency });
+      if (targetDate) qs.set("date", targetDate);
+      const res = await fetch(`/api/cnb?${qs.toString()}`);
+      const json = await res.json();
+      if (seq !== cnbFetchSeqRef.current) return;
+      if (!res.ok) {
+        setCnbError(json.error ?? `Nepodařilo se načíst kurz ČNB pro ${targetCurrency}.`);
+        return;
+      }
+      const q = json.quote ?? json.quotes?.[targetCurrency];
+      const rateNum =
+        typeof q?.rateNumeric === "number"
+          ? q.rateNumeric
+          : typeof q?.rate === "number"
+            ? q.rate
+            : Number(String(q?.rate ?? "").replace(",", "."));
+      if (q && Number.isFinite(rateNum) && rateNum > 0) {
+        setExchangeRate(rateNum);
+        setExchangeRateInput(String(rateNum));
+        setExchangeRateAmount(q.amount || 1);
+        setExchangeRateSource("cnb");
+        setCnbDate(json.publishedDate || json.date || "");
+      } else {
+        setCnbError(`Kurz ČNB pro ${targetCurrency} nebyl nalezen.`);
+      }
+    } catch {
+      if (seq !== cnbFetchSeqRef.current) return;
+      setCnbError("Chyba spojení při načítání kurzu ČNB — zadejte kurz ručně.");
+    } finally {
+      if (seq === cnbFetchSeqRef.current) {
+        setCnbLoading(false);
+      }
+    }
+  }
 
   async function handleCurrencyChange(nextCurrency: string) {
     setCurrency(nextCurrency);
-    if (nextCurrency === "CZK") {
-      setExchangeRateMilli(1000);
+    if (nextCurrency !== "CZK") {
+      setExchangeRate(0);
+      setExchangeRateInput("");
+      setExchangeRateAmount(1);
+      setExchangeRateSource("cnb");
       setCnbDate("");
+    }
+    await fetchCnbRateForDate(nextCurrency, duzp);
+  }
+
+  async function handleVerifyDic() {
+    const dic = customer.dic.trim().toUpperCase();
+    if (!validateDic(dic)) {
+      setTaxVerifyStatus({
+        ok: false,
+        text: "Zadejte platné DIČ / EU VAT ID (např. CZ27082440 nebo DE123456789).",
+      });
       return;
     }
+    setTaxVerifyLoading(true);
+    setTaxVerifyStatus(null);
     try {
-      const res = await fetch("/api/cnb");
+      const res = await fetch("/api/tax-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dic, contactId: contactId || undefined }),
+      });
       const json = await res.json();
-      const rate = json.rates?.[nextCurrency];
-      if (typeof rate === "number" && rate > 0) {
-        setExchangeRateMilli(Math.round(rate * 1000));
-        setCnbDate(json.date || "");
+      if (!res.ok) {
+        setTaxVerifyStatus({ ok: false, text: json.error ?? "Ověření DIČ selhalo." });
+        return;
+      }
+      const okParts: string[] = [];
+      const errParts: string[] = [];
+
+      if (json.adis) {
+        if (json.adis.checked) {
+          if (json.adis.unreliable) {
+            errParts.push("ADIS: NESPOLEHLIVÝ PLÁTCE DPH (§ 109 ZDPH)");
+          } else if (json.adis.isVatPayer) {
+            okParts.push(
+              `ADIS: spolehlivý plátce DPH (${json.adis.publishedAccounts?.length ?? 0} zveř. účtů)`,
+            );
+          } else {
+            errParts.push("ADIS: subjekt není evidován jako plátce DPH");
+          }
+        } else {
+          errParts.push(`ADIS nedostupný: ${json.adis.error ?? "ověření neproběhlo"}`);
+        }
+      }
+
+      if (json.vies) {
+        if (json.vies.checked) {
+          if (json.vies.valid) {
+            okParts.push(
+              `VIES: platné EU DIČ${json.vies.consultationNumber ? ` (č. ${json.vies.consultationNumber})` : ""}`,
+            );
+          } else {
+            errParts.push("VIES: neplatné EU DIČ");
+          }
+        } else {
+          errParts.push(`VIES nedostupný: ${json.vies.error ?? "ověření neproběhlo"}`);
+        }
+      }
+
+      if (Array.isArray(json.warnings) && json.warnings.length > 0) {
+        for (const w of json.warnings as string[]) {
+          if (!errParts.some((e) => e.includes(w))) errParts.push(w);
+        }
+      }
+
+      const allText = [...okParts, ...errParts].join(" · ");
+      if (errParts.length > 0 || okParts.length === 0) {
+        setTaxVerifyStatus({
+          ok: false,
+          text: allText || "Registr ADIS / VIES nevrátil potvrzení ověření.",
+        });
+      } else {
+        setTaxVerifyStatus({
+          ok: true,
+          text: allText,
+        });
       }
     } catch {
-      // keep existing rate
+      setTaxVerifyStatus({ ok: false, text: "Chyba spojení s ADIS / VIES." });
+    } finally {
+      setTaxVerifyLoading(false);
     }
   }
 
@@ -412,7 +758,7 @@ export function InvoiceEditorClient({
 
   async function handleSubmit(action: "draft" | "issue") {
     setFormError("");
-    if (!customer.name.trim()) {
+    if (!customer.name.trim() && docType !== "sales_receipt") {
       setFormError("Vyplňte odběratele (nebo jej načtěte podle IČO z ARES).");
       return;
     }
@@ -422,11 +768,17 @@ export function InvoiceEditorClient({
       return;
     }
 
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setSubmitting(action);
+    let navigated = false;
     try {
+      const requestIdempotencyKey =
+        mode === "create" ? `${idempotencyKeyRef.current}:${action}` : undefined;
       const payload = {
         action: mode === "create" ? action : action === "issue" ? "issue" : "update",
         docType,
+        idempotencyKey: requestIdempotencyKey,
         sequenceId: sequenceId || null,
         number: number.trim(),
         contactId: contactId || null,
@@ -440,19 +792,46 @@ export function InvoiceEditorClient({
         bankAccountNumber,
         bankIban: computedIban,
         bankSwift,
-        variableSymbol: effectiveVs,
+        // Při novém dokladu bez ruční úpravy VS pošleme prázdný VS — server jej vždy
+        // odvodí ze skutečně přiděleného čísla (ochrana proti kolizi při souběžném vystavení).
+        variableSymbol: mode === "create" && !vsTouched ? "" : effectiveVs,
         constantSymbol,
+        specificSymbol,
         orderNumber,
         discountPercent,
         currency,
         exchangeRateMilli,
+        exchangeRate: currency === "CZK" ? "1" : String(exchangeRate),
+        exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
+        exchangeRateDate: currency === "CZK" ? null : cnbDate || null,
+        exchangeRateSource: currency === "CZK" ? "czk" : exchangeRateSource,
         printLanguage,
         priceType,
         vatMode,
+        vatRegime,
+        pdpCode: vatRegime === "domestic_rc_92a" ? pdpCode : "",
+        originalDocumentNumber:
+          docType === "credit_note" || docType === "debit_note" ? originalDocumentNumber : "",
+        originalDuzp:
+          docType === "credit_note" || docType === "debit_note" ? originalDuzp || null : null,
+        correctionReason:
+          docType === "credit_note" || docType === "debit_note" ? correctionReason : "",
+        correctionType:
+          docType === "credit_note" || docType === "debit_note" ? correctionType : "",
         roundToWhole: effectiveRound,
         showQr,
         noteBefore,
         noteAfter,
+        ...(advanceDeductions.length > 0
+          ? {
+              advanceDeductionTargets: advanceDeductions.map((d) => ({
+                sourceTaxDocumentId: d.sourceTaxDocumentId ?? null,
+                sourceNumber: d.sourceNumber ?? null,
+                taxRate: d.taxRate,
+                targetTaxRate: typeof d.targetTaxRate === "number" ? d.targetTaxRate : null,
+              })),
+            }
+          : {}),
         items: validItems,
       };
 
@@ -460,10 +839,13 @@ export function InvoiceEditorClient({
       const method = mode === "create" ? "POST" : "PATCH";
       const res = await fetch(url, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(requestIdempotencyKey ? { "Idempotency-Key": requestIdempotencyKey } : {}),
+        },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFormError(json.error ?? "Nepodařilo se uložit fakturu.");
         return;
@@ -471,12 +853,22 @@ export function InvoiceEditorClient({
 
       const targetId = mode === "create" ? json.id : invoiceId;
       dirtyRef.current = false;
-      router.push(`/faktury/${targetId}`);
-      router.refresh();
+      navigated = true;
+      // Tvrdý přechod zaručí, že tlačítka zůstanou zamčená po celou dobu navigace a u konceptu
+      // na téže URL (/faktury/[id]) se okamžitě zobrazí vystavený doklad místo editoru konceptu.
+      if (typeof window !== "undefined") {
+        window.location.assign(`/faktury/${targetId}`);
+      } else {
+        router.replace(`/faktury/${targetId}`);
+        router.refresh();
+      }
     } catch {
       setFormError("Chyba spojení se serverem.");
     } finally {
-      setSubmitting(null);
+      if (!navigated) {
+        submitLockRef.current = false;
+        setSubmitting(null);
+      }
     }
   }
 
@@ -531,7 +923,19 @@ export function InvoiceEditorClient({
             disabled={submitting !== null}
             onClick={() => handleSubmit("issue")}
           >
-            {submitting === "issue" ? "Vystavuji…" : "Vystavit fakturu"}
+            {submitting === "issue"
+              ? "Vystavuji…"
+              : docType === "credit_note"
+                ? "Vystavit dobropis"
+                : docType === "debit_note"
+                  ? "Vystavit vrubopis"
+                  : docType === "proforma"
+                    ? "Vystavit zálohu"
+                    : docType === "sales_receipt"
+                      ? "Vystavit prodejku"
+                      : docType === "quote"
+                        ? "Vystavit nabídku"
+                        : "Vystavit fakturu"}
           </Button>
         </div>
       </div>
@@ -631,20 +1035,51 @@ export function InvoiceEditorClient({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="cust-dic">DIČ (volitelné)</Label>
-                  <Input
-                    id="cust-dic"
-                    className={`num ${aresFlash ? "input--flash" : ""}`}
-                    value={customer.dic}
-                    onChange={(e) =>
-                      setCustomer((p) => ({
-                        ...p,
-                        dic: e.target.value,
-                        vatPayer: Boolean(e.target.value.trim()),
-                      }))
-                    }
-                    placeholder="CZ27082440"
-                  />
+                  <Label htmlFor="cust-dic">DIČ / EU VAT ID (volitelné)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="cust-dic"
+                      className={`num min-w-0 ${aresFlash ? "input--flash" : ""}`}
+                      value={customer.dic}
+                      onChange={(e) => {
+                        const rawDic = e.target.value;
+                        const prefix = rawDic.trim().toUpperCase().slice(0, 2);
+                        const inferredCountry = EU_PREFIX_COUNTRY[prefix];
+                        setCustomer((p) => ({
+                          ...p,
+                          dic: rawDic,
+                          vatPayer: Boolean(rawDic.trim()),
+                          country:
+                            inferredCountry &&
+                            (!p.country ||
+                              p.country === "Česká republika" ||
+                              p.country === "CZ")
+                              ? inferredCountry
+                              : p.country,
+                        }));
+                        setTaxVerifyStatus(null);
+                      }}
+                      placeholder="CZ27082440"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={taxVerifyLoading || !customer.dic.trim()}
+                      onClick={() => void handleVerifyDic()}
+                    >
+                      {taxVerifyLoading ? "Ověřuji…" : "ADIS / VIES"}
+                    </Button>
+                  </div>
+                  {taxVerifyStatus && (
+                    <p
+                      className={`text-xs ${
+                        taxVerifyStatus.ok ? "text-muted-foreground" : "text-destructive font-medium"
+                      }`}
+                    >
+                      {taxVerifyStatus.text}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="cust-email">E-mail (volitelné)</Label>
@@ -658,7 +1093,7 @@ export function InvoiceEditorClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="cust-street">Ulice</Label>
                   <Input
@@ -677,6 +1112,8 @@ export function InvoiceEditorClient({
                     onChange={(e) => setCustomer((p) => ({ ...p, city: e.target.value }))}
                   />
                 </div>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="cust-zip">PSČ</Label>
                   <Input
@@ -684,6 +1121,16 @@ export function InvoiceEditorClient({
                     className={`num ${aresFlash ? "input--flash" : ""}`}
                     value={customer.zip}
                     onChange={(e) => setCustomer((p) => ({ ...p, zip: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="cust-country">Země</Label>
+                  <Input
+                    id="cust-country"
+                    className={aresFlash ? "input--flash" : ""}
+                    value={customer.country ?? "Česká republika"}
+                    onChange={(e) => setCustomer((p) => ({ ...p, country: e.target.value }))}
+                    placeholder="Česká republika / Německo / USA"
                   />
                 </div>
               </div>
@@ -698,8 +1145,8 @@ export function InvoiceEditorClient({
             </div>
 
             <div className="space-y-4">
-              {mode === "create" && (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className={`grid grid-cols-1 gap-4 ${mode === "create" ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+                {mode === "create" && (
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-doctype">Typ dokladu</Label>
                     <Select
@@ -708,59 +1155,99 @@ export function InvoiceEditorClient({
                       onChange={(e) => {
                         const nextType = e.target.value as SalesDocType;
                         setDocType(nextType);
-                        const prefix = DOC_TYPE_LABELS[nextType].prefix;
-                        const yr = issueDate.slice(0, 4);
-                        if (nextType !== "invoice") {
+                        const yr = Number(issueDate.slice(0, 4));
+                        const matching =
+                          sequences.find((s) => s.docType === nextType && s.year === yr && s.isDefault) ??
+                          sequences.find((s) => s.docType === nextType && s.year === yr) ??
+                          sequences.find((s) => s.docType === nextType);
+                        if (matching) {
+                          setNumber(matching.nextFormatted);
+                          setSequenceId(matching.id);
+                        } else {
+                          const prefix = DOC_TYPE_LABELS[nextType].prefix;
                           setNumber(`${prefix}${yr}-0001`);
                           setSequenceId("");
-                        } else if (sequences[0]) {
-                          setNumber(sequences[0].nextFormatted);
-                          setSequenceId(sequences[0].id);
+                        }
+                        if (nextType === "sales_receipt") {
+                          setPaymentMethod("cash");
                         }
                       }}
                     >
                       <option value="invoice">Vydaná faktura</option>
                       <option value="proforma">Zálohová faktura</option>
-                      <option value="tax_document">Daňový doklad k platbě</option>
-                      <option value="credit_note">Dobropis</option>
+                      <option value="credit_note">Dobropis (opravný DD)</option>
+                      <option value="debit_note">Vrubopis (opravný DD)</option>
                       <option value="quote">Cenová nabídka</option>
-                      <option value="sales_receipt">Prodejka</option>
+                      <option value="sales_receipt">Prodejka (zjednodušený DD)</option>
                     </Select>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="inv-currency">Měna (kurz ČNB)</Label>
-                    <Select
-                      id="inv-currency"
-                      className="num"
-                      value={currency}
-                      onChange={(e) => void handleCurrencyChange(e.target.value)}
-                    >
-                      <option value="CZK">CZK (Kč)</option>
-                      <option value="EUR">EUR (€)</option>
-                      <option value="USD">USD ($)</option>
-                      <option value="GBP">GBP (£)</option>
-                      <option value="PLN">PLN (zł)</option>
-                    </Select>
-                    {currency !== "CZK" && (
-                      <p className="text-xs text-muted-foreground num">
-                        Kurz ČNB: {(exchangeRateMilli / 1000).toFixed(3)} Kč/{currency}
-                        {cnbDate ? ` (${cnbDate})` : ""}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="inv-lang">Jazyk tisku PDF</Label>
-                    <Select
-                      id="inv-lang"
-                      value={printLanguage}
-                      onChange={(e) => setPrintLanguage(e.target.value as "cs" | "en")}
-                    >
-                      <option value="cs">Čeština</option>
-                      <option value="en">Angličtina (EN)</option>
-                    </Select>
-                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label htmlFor="inv-currency">Měna (kurz ČNB k DUZP)</Label>
+                  <Select
+                    id="inv-currency"
+                    className="num"
+                    value={currency}
+                    onChange={(e) => void handleCurrencyChange(e.target.value)}
+                  >
+                    <option value="CZK">CZK (Kč)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="GBP">GBP (£)</option>
+                    <option value="PLN">PLN (zł)</option>
+                    <option value="CHF">CHF (Fr.)</option>
+                    <option value="HUF">HUF (Ft)</option>
+                  </Select>
+                  {currency !== "CZK" && (
+                    <div className="space-y-1 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label="Směnný kurz"
+                          className="h-7 w-24 num text-xs"
+                          value={exchangeRateInput}
+                          onChange={(e) => {
+                            // Zruší případný probíhající ČNB požadavek, aby nepřepsal ručně zadaný kurz
+                            cnbFetchSeqRef.current += 1;
+                            setCnbLoading(false);
+                            const raw = e.target.value;
+                            setExchangeRateInput(raw);
+                            const normalized = raw.trim().replace(",", ".");
+                            if (!normalized) {
+                              setExchangeRate(0);
+                              setExchangeRateSource("manual");
+                              return;
+                            }
+                            const v = Number(normalized);
+                            if (Number.isFinite(v) && v >= 0) {
+                              setExchangeRate(v);
+                              setExchangeRateSource("manual");
+                            }
+                          }}
+                        />
+                        <span className="text-xs text-muted-foreground num">
+                          Kč / {exchangeRateAmount} {currency}
+                          {cnbDate ? ` (${cnbDate})` : ""}
+                          {cnbLoading ? " · načítám…" : ""}
+                        </span>
+                      </div>
+                      {cnbError && <p className="text-xs text-destructive">{cnbError}</p>}
+                    </div>
+                  )}
                 </div>
-              )}
+                <div className="space-y-1.5">
+                  <Label htmlFor="inv-lang">Jazyk tisku PDF</Label>
+                  <Select
+                    id="inv-lang"
+                    value={printLanguage}
+                    onChange={(e) => setPrintLanguage(e.target.value as "cs" | "en")}
+                  >
+                    <option value="cs">Čeština</option>
+                    <option value="en">Angličtina (EN)</option>
+                  </Select>
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -772,7 +1259,7 @@ export function InvoiceEditorClient({
                     onChange={(e) => setNumber(e.target.value)}
                   />
                 </div>
-                {sequences.length > 0 && mode === "create" ? (
+                {sequencesForDocType.length > 0 && mode === "create" ? (
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-seq">Číselná řada</Label>
                     <Select
@@ -780,11 +1267,11 @@ export function InvoiceEditorClient({
                       value={sequenceId}
                       onChange={(e) => {
                         setSequenceId(e.target.value);
-                        const s = sequences.find((x) => x.id === e.target.value);
+                        const s = sequencesForDocType.find((x) => x.id === e.target.value);
                         if (s) setNumber(s.nextFormatted);
                       }}
                     >
-                      {sequences.map((s) => (
+                      {sequencesForDocType.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name} ({s.nextFormatted})
                         </option>
@@ -804,6 +1291,71 @@ export function InvoiceEditorClient({
                 )}
               </div>
 
+              {sequencesForDocType.length > 0 && mode === "create" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="inv-order-create">Číslo objednávky (volitelné)</Label>
+                  <Input
+                    id="inv-order-create"
+                    className="num"
+                    value={orderNumber}
+                    onChange={(e) => setOrderNumber(e.target.value)}
+                    placeholder="OBJ-2026-01"
+                  />
+                </div>
+              )}
+
+              {(docType === "credit_note" || docType === "debit_note") && (
+                <Card className="p-3.5 space-y-3 border-foreground/40">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Náležitosti opravného daňového dokladu (§ 45 ZDPH)
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="orig-num">Číslo původního dokladu</Label>
+                      <Input
+                        id="orig-num"
+                        className="num"
+                        value={originalDocumentNumber}
+                        onChange={(e) => setOriginalDocumentNumber(e.target.value)}
+                        placeholder="2026-0001"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="orig-duzp">DUZP původního dokladu</Label>
+                      <Input
+                        id="orig-duzp"
+                        type="date"
+                        className="num"
+                        value={originalDuzp}
+                        onChange={(e) => setOriginalDuzp(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="corr-type">Typ opravy (ZDPH)</Label>
+                      <Select
+                        id="corr-type"
+                        value={correctionType}
+                        onChange={(e) => setCorrectionType(e.target.value as "base_42" | "tax_43")}
+                      >
+                        <option value="base_42">§ 42 — Oprava základu daně</option>
+                        <option value="tax_43">§ 43 — Oprava výše daně</option>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="corr-reason">Důvod opravy</Label>
+                      <Input
+                        id="corr-reason"
+                        value={correctionReason}
+                        onChange={(e) => setCorrectionReason(e.target.value)}
+                        placeholder="např. Reklamace / vrácení zboží / dodatečná sleva"
+                      />
+                    </div>
+                  </div>
+                </Card>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="inv-issue">Datum vystavení</Label>
@@ -817,24 +1369,35 @@ export function InvoiceEditorClient({
                       setIssueDate(next);
                       setDuzp(next);
                       setDueDate(addDaysIso(next, dueDays));
+                      if (currency !== "CZK" && exchangeRateSource === "cnb") {
+                        void fetchCnbRateForDate(currency, next);
+                      }
                     }}
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="inv-duzp">DUZP</Label>
-                  <Input
-                    id="inv-duzp"
-                    type="date"
-                    className="num"
-                    value={duzp}
-                    onChange={(e) => setDuzp(e.target.value)}
-                  />
-                  {duzpGapDays > 15 && (
-                    <p className="text-xs text-destructive">
-                      Upozornění: daňový doklad má být vystaven do 15 dnů od DUZP ({duzpGapDays} dní).
-                    </p>
-                  )}
-                </div>
+                {docType !== "proforma" && docType !== "quote" && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="inv-duzp">DUZP</Label>
+                    <Input
+                      id="inv-duzp"
+                      type="date"
+                      className="num"
+                      value={duzp}
+                      onChange={(e) => {
+                        const nextDuzp = e.target.value;
+                        setDuzp(nextDuzp);
+                        if (currency !== "CZK" && exchangeRateSource === "cnb") {
+                          void fetchCnbRateForDate(currency, nextDuzp);
+                        }
+                      }}
+                    />
+                    {duzpGapDays > 15 && (
+                      <p className="text-xs text-destructive">
+                        Upozornění: daňový doklad má být vystaven do 15 dnů od DUZP ({duzpGapDays} dní).
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -862,20 +1425,38 @@ export function InvoiceEditorClient({
                 </div>
               </div>
 
-              {supplier.vatPayer && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="inv-vatmode">Daňový režim</Label>
-                  <Select
-                    id="inv-vatmode"
-                    value={vatMode}
-                    onChange={(e) => setVatMode(e.target.value as VatMode)}
-                  >
-                    <option value="standard">Standardní plátce DPH</option>
-                    <option value="reverse_charge">
-                      Přenesená daňová povinnost (daň odvede zákazník)
-                    </option>
-                    <option value="non_vat">Bez DPH (osvobozené / neplátce)</option>
-                  </Select>
+              {allowedVatRegimes.length > 1 && (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="inv-vatregime">Daňový režim (ZDPH)</Label>
+                    <Select
+                      id="inv-vatregime"
+                      value={vatRegime}
+                      onChange={(e) => setVatRegime(e.target.value as VatRegime)}
+                    >
+                      {allowedVatRegimes.map((reg) => (
+                        <option key={reg} value={reg}>
+                          {VAT_REGIME_LABELS[reg].cs}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  {vatRegime === "domestic_rc_92a" && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="inv-pdp">Kód předmětu plnění PDP (§ 92a–92g)</Label>
+                      <Select
+                        id="inv-pdp"
+                        value={pdpCode}
+                        onChange={(e) => setPdpCode(e.target.value)}
+                      >
+                        {PDP_SUBJECT_CODES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -932,13 +1513,13 @@ export function InvoiceEditorClient({
                         setBankAccountNumber(e.target.value);
                         setBankIban(czechAccountToIban(e.target.value));
                       }}
-                      placeholder="2104891234/2010"
+                      placeholder="19-2000145399/0800"
                     />
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="pay-vs">Variabilní symbol</Label>
                   <Input
@@ -953,7 +1534,7 @@ export function InvoiceEditorClient({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="pay-ks">Konstantní symbol (volitelné)</Label>
+                  <Label htmlFor="pay-ks">Konstantní symbol</Label>
                   <Input
                     id="pay-ks"
                     className="num"
@@ -961,6 +1542,17 @@ export function InvoiceEditorClient({
                     value={constantSymbol}
                     onChange={(e) => setConstantSymbol(e.target.value.replace(/\D/g, "").slice(0, 4))}
                     placeholder="0308"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-ss">Specifický symbol</Label>
+                  <Input
+                    id="pay-ss"
+                    className="num"
+                    inputMode="numeric"
+                    value={specificSymbol}
+                    onChange={(e) => setSpecificSymbol(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                    placeholder="volitelné"
                   />
                 </div>
               </div>
@@ -1063,6 +1655,31 @@ export function InvoiceEditorClient({
                         {formatCzk(calc.subtotalMinor, { currency })}
                       </span>
                     </div>
+
+                    {vatRegime === "domestic" && item.vatRate === 0 && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <span className="text-xs text-muted-foreground whitespace-nowrap">
+                          Důvod 0 % DPH:
+                        </span>
+                        <Select
+                          className="h-8 text-xs"
+                          aria-label="Kategorie 0 % DPH"
+                          value={item.taxCategory ?? "standard"}
+                          onChange={(e) =>
+                            updateItem(item.id, { taxCategory: e.target.value as LineTaxCategory })
+                          }
+                        >
+                          <option value="standard">Vyberte zákonný důvod 0 % DPH…</option>
+                          <option value="exempt_books_71i">Knihy — osvobozeno (§ 71i ZDPH)</option>
+                          <option value="exempt_without_credit">
+                            Osvobozeno bez nároku na odpočet (§ 51 ZDPH)
+                          </option>
+                          <option value="out_of_scope">
+                            Mimo předmět DPH / přeúčtování (§ 36 odst. 11)
+                          </option>
+                        </Select>
+                      </div>
+                    )}
                   </Card>
                 );
               })}
@@ -1097,7 +1714,7 @@ export function InvoiceEditorClient({
                 {vatMode === "standard" && (
                   <Select
                     aria-label="Typ zadávané ceny"
-                    className="h-8 w-36 text-xs"
+                    className="h-9 w-36 py-1 text-xs leading-normal"
                     value={priceType}
                     onChange={(e) => setPriceType(e.target.value as PriceType)}
                   >
@@ -1119,17 +1736,70 @@ export function InvoiceEditorClient({
                   />
                 </label>
 
-                <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <label
+                  className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer"
+                  title={
+                    currency !== "CZK"
+                      ? "Zaokrouhlování na celé koruny dle § 36 odst. 5 ZDPH platí pouze pro CZK."
+                      : undefined
+                  }
+                >
                   <input
                     type="checkbox"
                     checked={effectiveRound}
-                    disabled={paymentMethod === "cash"}
+                    disabled={currency !== "CZK" || paymentMethod === "cash"}
                     onChange={(e) => setRoundToWhole(e.target.checked)}
                   />
-                  Zaokrouhlit
+                  Zaokrouhlit{currency !== "CZK" ? " (jen CZK)" : ""}
                 </label>
               </div>
             </div>
+
+            {configurableDeductionTargets.length > 0 && (
+              <div className="mt-4 rounded-md border border-border bg-muted/30 p-3 space-y-2">
+                <p className="text-xs font-medium text-foreground">
+                  Cílová sazba DPH pro zdaněné zálohy (§ 37a ZDPH)
+                </p>
+                <div className="space-y-2">
+                  {configurableDeductionTargets.map(({ idx, deduction, candidates }) => (
+                    <div
+                      key={`${deduction.sourceTaxDocumentId ?? deduction.sourceNumber ?? idx}-${deduction.taxRate}`}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="text-muted-foreground">
+                        Záloha {deduction.sourceNumber || `#${idx + 1}`} (původně {deduction.taxRate} %)
+                      </span>
+                      <Select
+                        aria-label={`Cílová sazba DPH pro zálohu ${deduction.sourceNumber || idx + 1}`}
+                        className="h-8 w-36 py-1 text-xs"
+                        value={
+                          typeof deduction.targetTaxRate === "number" &&
+                          candidates.includes(deduction.targetTaxRate)
+                            ? String(deduction.targetTaxRate)
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const rawVal = e.target.value;
+                          const nextTarget = rawVal === "" ? null : Number(rawVal);
+                          setAdvanceDeductions((prev) =>
+                            prev.map((row, rIdx) =>
+                              rIdx === idx ? { ...row, targetTaxRate: nextTarget } : row,
+                            ),
+                          );
+                        }}
+                      >
+                        <option value="">Vyberte sazbu…</option>
+                        {candidates.map((r) => (
+                          <option key={r} value={String(r)}>
+                            {r} %
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="mt-5 flex items-baseline justify-between border-t border-border pt-4">
               <span className="font-semibold text-muted-foreground">Celkem k úhradě</span>
@@ -1174,17 +1844,35 @@ export function InvoiceEditorClient({
             label={`Náhled faktury ${number}`}
             data={{
               number,
+              status: "draft",
               docType,
               printLanguage,
               priceType,
+              proformaDeductionMinor: totals.proformaDeductionMinor,
+              advanceDeductions,
               issueDate,
               duzp,
               dueDate,
               paymentMethod,
               variableSymbol: effectiveVs,
               constantSymbol,
+              specificSymbol,
+              orderNumber,
               currency,
+              exchangeRate: currency === "CZK" ? 1 : exchangeRate,
+              exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
+              exchangeRateDate: currency === "CZK" ? null : cnbDate || null,
+              exchangeRateSource: currency === "CZK" ? "czk" : exchangeRateSource,
+              exchangeRateMilli,
               vatMode,
+              vatRegime,
+              pdpCode: vatRegime === "domestic_rc_92a" ? pdpCode : "",
+              originalDocumentNumber:
+                docType === "credit_note" || docType === "debit_note" ? originalDocumentNumber : "",
+              originalDuzp:
+                docType === "credit_note" || docType === "debit_note" ? originalDuzp || null : null,
+              correctionReason:
+                docType === "credit_note" || docType === "debit_note" ? correctionReason : "",
               roundToWhole: effectiveRound,
               discountPercent,
               showQr,

@@ -12,7 +12,7 @@ import {
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
-import type { SalesDocType } from "@/lib/domain/money";
+import { resolveTaxDocHistoricalRate, type SalesDocType } from "@/lib/domain/money";
 import { InvoicesClient, type InvoiceListRow } from "@/components/InvoicesClient";
 
 export const dynamic = "force-dynamic";
@@ -36,7 +36,11 @@ export default async function InvoicesPage() {
           dueDate: invoices.dueDate,
           currency: invoices.currency,
           exchangeRateMilli: invoices.exchangeRateMilli,
+          exchangeRate: invoices.exchangeRate,
+          exchangeRateAmount: invoices.exchangeRateAmount,
+          exchangeRateSource: invoices.exchangeRateSource,
           totalMinor: invoices.totalMinor,
+          totalCzkMinor: invoices.totalCzkMinor,
           paidMinor: invoices.paidMinor,
           paidAt: invoices.paidAt,
           exportedAt: invoices.exportedAt,
@@ -103,10 +107,20 @@ export default async function InvoicesPage() {
       dueDate: inv.dueDate,
       currency: inv.currency,
       exchangeRateMilli: inv.exchangeRateMilli,
+      exchangeRate:
+        inv.currency.toUpperCase() === "CZK"
+          ? 1
+          : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRate ?? 0),
+      exchangeRateAmount:
+        inv.currency.toUpperCase() === "CZK"
+          ? 1
+          : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRateAmount ?? 1),
+      exchangeRateSource: inv.exchangeRateSource,
       totalMinor: inv.totalMinor,
+      totalCzkMinor: inv.totalCzkMinor,
       paidMinor: inv.paidMinor,
       exportedAt: inv.exportedAt,
-      customerName: customer.name || "—",
+      customerName: customer.name || (inv.docType === "sales_receipt" ? "Koncový zákazník" : "—"),
       customerIco: customer.ico || "",
       customerEmail: customer.email || "",
       derived: deriveInvoiceStatus(inv),

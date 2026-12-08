@@ -4,6 +4,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { documentAttachments, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const MAX_FILES = 5;
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB (parita s iDoklad limitem 5 × 2 MB)
@@ -43,6 +44,8 @@ export async function POST(
 ) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const { id } = await context.params;
 
   const [inv] = await db
@@ -108,6 +111,8 @@ export async function DELETE(
 ) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const { id } = await context.params;
   const attId = new URL(req.url).searchParams.get("attachmentId");
   if (!attId) return NextResponse.json({ error: "Chybí attachmentId." }, { status: 400 });

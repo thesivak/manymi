@@ -12,11 +12,44 @@
  *   neúspěšné vložení dokladu číslo nespotřebuje.
  */
 import crypto from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { db } from "@/db";
-import { invoices, numberSequences, type NumberSequence } from "@/db/schema";
+import { cashVouchers, invoices, numberSequences, purchases, type NumberSequence } from "@/db/schema";
 import { formatInvoiceNumber, isRealIsoDate } from "./czech";
 import { DOC_TYPE_LABELS, type SalesDocType } from "./money";
+
+export type SequenceDocType =
+  | SalesDocType
+  | "received_invoice"
+  | "receipt"
+  | "cash_in"
+  | "cash_out";
+
+export const EXTRA_SEQ_LABELS: Record<
+  Exclude<SequenceDocType, SalesDocType>,
+  { short: string; prefix: string }
+> = {
+  received_invoice: { short: "Přijatá faktura", prefix: "PF-" },
+  receipt: { short: "Účtenka", prefix: "UC-" },
+  cash_in: { short: "Příjmový pokladní doklad", prefix: "PPD-" },
+  cash_out: { short: "Výdajový pokladní doklad", prefix: "VPD-" },
+};
+
+export function sequenceDocLabel(docType: SequenceDocType): { short: string; prefix: string } {
+  if (docType in DOC_TYPE_LABELS) {
+    return DOC_TYPE_LABELS[docType as SalesDocType];
+  }
+  return EXTRA_SEQ_LABELS[docType as Exclude<SequenceDocType, SalesDocType>];
+}
+
+/** Dočasné označení konceptu, které nespotřebovává pořadové číslo z číselné řady. */
+export function buildDraftPlaceholderNumber(draftId: string): string {
+  return `KONCEPT-${draftId.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+}
+
+export function isDraftPlaceholderNumber(number: string): boolean {
+  return /^KONCEPT-[A-F0-9]{8}$/.test(number.trim());
+}
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -47,7 +80,7 @@ type SequenceLike = Pick<
 
 export interface SequenceScope {
   companyId: string;
-  docType: SalesDocType;
+  docType: SequenceDocType;
   year: number;
 }
 
@@ -96,8 +129,8 @@ export function checkRequestedSequence(
   }
   if (seq.docType !== scope.docType) {
     return `Číselná řada „${seq.name}“ je určena pro jiný typ dokladu (${
-      DOC_TYPE_LABELS[seq.docType as SalesDocType]?.short ?? seq.docType
-    }), ne pro ${DOC_TYPE_LABELS[scope.docType].short.toLowerCase()}.`;
+      sequenceDocLabel(seq.docType as SequenceDocType)?.short ?? seq.docType
+    }), ne pro ${sequenceDocLabel(scope.docType).short.toLowerCase()}.`;
   }
   if (seq.year !== scope.year) {
     return `Číselná řada „${seq.name}“ je pro rok ${seq.year}, ale datum vystavení je v roce ${scope.year}. Zvolte řadu pro rok ${scope.year}.`;
@@ -134,12 +167,13 @@ export function buildNewSequenceValues(
   id: string,
   now: string,
 ): typeof numberSequences.$inferInsert {
+  const meta = sequenceDocLabel(scope.docType);
   return {
     id,
     companyId: scope.companyId,
     docType: scope.docType,
-    name: template?.name ?? DOC_TYPE_LABELS[scope.docType].short,
-    prefix: template?.prefix ?? DOC_TYPE_LABELS[scope.docType].prefix,
+    name: template?.name ?? meta.short,
+    prefix: template?.prefix ?? meta.prefix,
     separator: template?.separator ?? "-",
     year: scope.year,
     nextNumber: 1,
@@ -189,7 +223,7 @@ export function isUniqueViolation(err: unknown): boolean {
 async function loadSequencesForType(
   tx: DbTransaction,
   companyId: string,
-  docType: SalesDocType,
+  docType: SequenceDocType,
 ): Promise<NumberSequence[]> {
   return tx
     .select()
@@ -240,11 +274,47 @@ export async function resolveSequence(
 
 export interface AllocateNumberInput {
   companyId: string;
-  docType: SalesDocType;
+  docType: SequenceDocType;
   issueDate: string;
   sequenceId?: string | null;
   /** Číslo z formuláře. Prázdné = přidělit z řady. Mimo formát řady = ruční číslo. */
   requestedNumber?: string | null;
+}
+
+async function isNumberOccupied(
+  tx: DbTransaction,
+  companyId: string,
+  docType: SequenceDocType,
+  number: string,
+): Promise<boolean> {
+  if (docType === "received_invoice" || docType === "receipt") {
+    const [row] = await tx
+      .select({ id: purchases.id })
+      .from(purchases)
+      .where(and(eq(purchases.companyId, companyId), eq(purchases.number, number)))
+      .limit(1);
+    return Boolean(row);
+  }
+  if (docType === "cash_in" || docType === "cash_out") {
+    const [row] = await tx
+      .select({ id: cashVouchers.id })
+      .from(cashVouchers)
+      .where(and(eq(cashVouchers.companyId, companyId), eq(cashVouchers.number, number)))
+      .limit(1);
+    return Boolean(row);
+  }
+  const [row] = await tx
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.companyId, companyId),
+        eq(invoices.docType, docType),
+        eq(invoices.number, number),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }
 
 export interface AllocatedNumber {
@@ -281,12 +351,8 @@ export async function allocateDocumentNumber(
   for (let attempt = 0; attempt < MAX_OCCUPIED_SKIPS; attempt += 1) {
     const allocated = await bumpSequence(tx, input.companyId, seq.id, requestedN ?? 0);
     if (requestedN !== null) return allocated;
-    const [taken] = await tx
-      .select({ id: invoices.id })
-      .from(invoices)
-      .where(and(eq(invoices.companyId, input.companyId), eq(invoices.number, allocated.number)))
-      .limit(1);
-    if (!taken) return allocated;
+    const occupied = await isNumberOccupied(tx, input.companyId, input.docType, allocated.number);
+    if (!occupied) return allocated;
   }
   throw new NumberingError("V číselné řadě se nepodařilo najít volné číslo. Zkontrolujte nastavení řady.", 409);
 }
@@ -325,5 +391,121 @@ async function bumpSequence(
       row.separator,
     ),
     fromSequence: true,
+  };
+}
+
+export interface RollbackNumberResult {
+  /** Zda doklad patřil do číselné řady (false = ruční číslo mimo formát řady). */
+  belongsToSequence: boolean;
+  /** Zda je doklad posledním vystaveným číslem v řadě (`seq.nextNumber === n + 1`). */
+  isLatestInSequence: boolean;
+  sequenceId: string | null;
+  sequenceName: string | null;
+  /** Pořadové číslo dokladu v řadě (např. 5 pro 2026-0005). */
+  seriesNumber: number | null;
+  /** Aktuální `nextNumber` v řadě před případným vrácením. */
+  currentNextNumber: number | null;
+}
+
+/**
+ * Ověří, zda je doklad posledním číslem ve své číselné řadě (`seq.nextNumber === n + 1`),
+ * a při `commitRollback: true` atomicky vrátí čítač řady (`nextNumber`) zpět na `n`.
+ * Volejte uvnitř `db.transaction` (při `commitRollback: true` zamyká řádek řady `FOR UPDATE`).
+ */
+export async function inspectAndRollbackDocumentNumber(
+  executor: DbTransaction | typeof db,
+  params: {
+    companyId: string;
+    docType: SequenceDocType;
+    issueDate: string;
+    number: string;
+    sequenceId?: string | null;
+    commitRollback: boolean;
+  },
+): Promise<RollbackNumberResult> {
+  const docNum = params.number.trim();
+  let matchedSeq: NumberSequence | undefined;
+  let parsedN: number | null = null;
+
+  if (params.sequenceId) {
+    const baseQuery = executor
+      .select()
+      .from(numberSequences)
+      .where(
+        and(
+          eq(numberSequences.id, params.sequenceId),
+          eq(numberSequences.companyId, params.companyId),
+        ),
+      );
+    const [seq] = params.commitRollback ? await baseQuery.for("update") : await baseQuery;
+    if (seq) {
+      const n = parseSeriesNumber(seq, docNum);
+      if (n !== null) {
+        matchedSeq = seq;
+        parsedN = n;
+      }
+    }
+  }
+
+  if (!matchedSeq) {
+    const parsedYear = /^\d{4}-\d{2}-\d{2}$/.test(params.issueDate)
+      ? Number(params.issueDate.slice(0, 4))
+      : null;
+    if (parsedYear !== null) {
+      const baseQuery = executor
+        .select()
+        .from(numberSequences)
+        .where(
+          and(
+            eq(numberSequences.companyId, params.companyId),
+            eq(numberSequences.docType, params.docType),
+            eq(numberSequences.year, parsedYear),
+          ),
+        )
+        .orderBy(asc(numberSequences.id));
+      const candidates = params.commitRollback ? await baseQuery.for("update") : await baseQuery;
+      for (const seq of candidates) {
+        const n = parseSeriesNumber(seq, docNum);
+        if (n !== null) {
+          matchedSeq = seq;
+          parsedN = n;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!matchedSeq || parsedN === null) {
+    return {
+      belongsToSequence: false,
+      isLatestInSequence: true,
+      sequenceId: null,
+      sequenceName: null,
+      seriesNumber: null,
+      currentNextNumber: null,
+    };
+  }
+
+  const isLatestInSequence = matchedSeq.nextNumber === parsedN + 1;
+  if (params.commitRollback && isLatestInSequence) {
+    await executor
+      .update(numberSequences)
+      .set({ nextNumber: parsedN })
+      .where(
+        and(
+          eq(numberSequences.id, matchedSeq.id),
+          eq(numberSequences.companyId, params.companyId),
+          eq(numberSequences.nextNumber, parsedN + 1),
+        ),
+      );
+  }
+
+  return {
+    belongsToSequence: true,
+    isLatestInSequence,
+    sequenceId: matchedSeq.id,
+    sequenceName: matchedSeq.name,
+    seriesNumber: parsedN,
+    currentNextNumber: matchedSeq.nextNumber,
   };
 }

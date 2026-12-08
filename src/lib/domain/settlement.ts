@@ -7,12 +7,20 @@
  */
 
 import crypto from "node:crypto";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { db } from "@/db";
-import { bankTransactions, invoices, paymentAllocations, payments } from "@/db/schema";
+import {
+  bankTransactions,
+  invoiceAdvanceDeductions,
+  invoiceItems,
+  invoices,
+  paymentAllocations,
+  payments,
+} from "@/db/schema";
 import { auditBank } from "@/lib/bank-audit";
+import { reconcileProformaTaxDocsToSlots, resolveTaxDocumentGrossMinor } from "./advance-slots";
 import { isRealIsoDate } from "./czech";
-import { formatCzk } from "./money";
+import { formatCzk, parseVatBreakdownSnapshot } from "./money";
 
 export type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type InvoiceRow = typeof invoices.$inferSelect;
@@ -62,6 +70,7 @@ export type EligibilityResult =
 export function invoicePaymentEligibility(inv: {
   status: string;
   docType: string;
+  quoteStatus?: string | null;
   totalMinor: number;
   paidMinor: number;
 }): EligibilityResult {
@@ -77,6 +86,12 @@ export function invoicePaymentEligibility(inv: {
   if (inv.docType === "tax_document") {
     return { ok: false, error: "Daňový doklad k přijaté platbě již úhradu eviduje." };
   }
+  if (inv.docType === "proforma" && inv.quoteStatus === "converted") {
+    return {
+      ok: false,
+      error: "Zálohová faktura již byla vyúčtována konečnou fakturou — další úhradu zapište ke konečné faktuře.",
+    };
+  }
   const remainingMinor = documentRemainingMinor(inv);
   if (remainingMinor <= 0) {
     return { ok: false, error: "Doklad je již plně uhrazen." };
@@ -86,9 +101,13 @@ export function invoicePaymentEligibility(inv: {
 
 /** Lze k přijatému dokladu (nákupu) zapsat (další) úhradu? */
 export function purchasePaymentEligibility(p: {
+  status?: string | null;
   totalMinor: number;
   paidMinor: number;
 }): EligibilityResult {
+  if (p.status === "cancelled") {
+    return { ok: false, error: "Stornovaný přijatý doklad nelze uhradit." };
+  }
   const remainingMinor = documentRemainingMinor(p);
   if (remainingMinor <= 0) {
     return { ok: false, error: "Doklad je již plně uhrazen." };
@@ -142,6 +161,7 @@ export interface BankPairingDoc {
   /** Pouze vydané doklady. */
   status?: string;
   docType?: string;
+  quoteStatus?: string | null;
 }
 
 export type BankPairingResult =
@@ -180,6 +200,7 @@ export function checkBankPairing(tx: BankPairingTx, doc: BankPairingDoc): BankPa
       ? invoicePaymentEligibility({
           status: doc.status ?? "",
           docType: doc.docType ?? "invoice",
+          quoteStatus: doc.quoteStatus,
           totalMinor: doc.totalMinor,
           paidMinor: doc.paidMinor,
         })
@@ -228,18 +249,116 @@ export async function lockInvoice(
   return inv;
 }
 
+/** Spočítá čistý součet alokací zamčeného dokladu podle jeho primárního směru (in/out) a nejnovější datum primární úhrady. */
+export async function computeInvoiceAllocationSummary(
+  tx: DbTx,
+  companyId: string,
+  invoiceId: string,
+  primaryDir: "in" | "out",
+): Promise<{ netAllocMinor: number; latestPrimaryPaidAt: string | null }> {
+  const [agg] = await tx
+    .select({
+      netAllocMinor: sql<number>`COALESCE(SUM(CASE WHEN ${payments.direction} = ${primaryDir} THEN ABS(${paymentAllocations.amountMinor}) ELSE -ABS(${paymentAllocations.amountMinor}) END), 0)`.as(
+        "net_alloc_minor",
+      ),
+      latestPrimaryPaidAt: sql<string | null>`MAX(CASE WHEN ${payments.direction} = ${primaryDir} AND ${paymentAllocations.amountMinor} <> 0 THEN ${payments.paidAt} ELSE NULL END)`.as(
+        "latest_primary_paid_at",
+      ),
+    })
+    .from(paymentAllocations)
+    .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+    .where(and(eq(paymentAllocations.invoiceId, invoiceId), eq(payments.companyId, companyId)));
+  return {
+    netAllocMinor: Number(agg?.netAllocMinor) || 0,
+    latestPrimaryPaidAt: agg?.latestPrimaryPaidAt ?? null,
+  };
+}
+
+/**
+ * Odvodí nealokovaný historický zůstatek (`legacyMinor`) z uloženého `paidMinor` a aktuálního
+ * čistého součtu alokací PŘED mutací. Při `paidMinor === 0` vrací 0, aby nikdy nevznikla fantomová úhrada.
+ */
+export function deriveLegacyUnallocatedMinor(paidMinor: number, netAllocMinorBefore: number): number {
+  const absPaid = Math.abs(paidMinor);
+  if (absPaid === 0) return 0;
+  return Math.max(0, absPaid - netAllocMinorBefore);
+}
+
+/**
+ * Načte nebo poprvé inicializuje nezávislý nealokovaný historický zůstatek dokladu a jeho datum.
+ * Jakmile je uložen v `invoices.legacy_paid_minor`, přežije i přechodné clamped `paidMinor === 0`
+ * (např. při stornu příjmu před vratkou) a nikdy nezdědí datum smazané alokace.
+ */
+export function resolveLegacyPaidSnapshot(
+  inv: Pick<InvoiceRow, "paidMinor" | "paidAt" | "legacyPaidMinor" | "legacyPaidAt">,
+  netAllocMinorBefore: number,
+): { legacyMinor: number; legacyPaidAt: string | null } {
+  if (typeof inv.legacyPaidMinor === "number") {
+    const legacyMinor = Math.max(0, inv.legacyPaidMinor);
+    return {
+      legacyMinor,
+      legacyPaidAt: legacyMinor > 0 ? (inv.legacyPaidAt ?? null) : null,
+    };
+  }
+  const legacyMinor = deriveLegacyUnallocatedMinor(inv.paidMinor, netAllocMinorBefore);
+  return {
+    legacyMinor,
+    legacyPaidAt: legacyMinor > 0 ? (inv.paidAt ?? null) : null,
+  };
+}
+
+/**
+ * Spočítá přesný stav `paidMinor` / `paidAt` PO mutaci alokací tak, aby zachoval nealokovaný
+ * historický zůstatek i jeho původní datum a nikdy nezávisel na pořadí storna či zápisu plateb.
+ */
+export function computeReconciledPaidState(params: {
+  inv: Pick<InvoiceRow, "paidMinor" | "paidAt" | "totalMinor">;
+  legacyMinor: number;
+  legacyPaidAt?: string | null;
+  after: { netAllocMinor: number; latestPrimaryPaidAt: string | null };
+}): { paidMinor: number; paidAt: string | null } {
+  const nextMagnitude = Math.max(0, params.legacyMinor + params.after.netAllocMinor);
+  if (nextMagnitude === 0) {
+    return { paidMinor: 0, paidAt: null };
+  }
+  const sign =
+    params.inv.totalMinor < 0 || (params.inv.totalMinor === 0 && params.inv.paidMinor < 0)
+      ? -1
+      : 1;
+  const latest = params.after.latestPrimaryPaidAt;
+  const effectiveLegacyDate =
+    params.legacyPaidAt !== undefined ? params.legacyPaidAt : params.inv.paidAt;
+  let nextPaidAt: string | null;
+  if (params.legacyMinor === 0) {
+    nextPaidAt = latest ?? null;
+  } else if (latest && effectiveLegacyDate) {
+    nextPaidAt =
+      latest.slice(0, 10) >= effectiveLegacyDate.slice(0, 10) ? latest : effectiveLegacyDate;
+  } else {
+    nextPaidAt = latest ?? effectiveLegacyDate ?? null;
+  }
+  return { paidMinor: sign * nextMagnitude, paidAt: nextPaidAt };
+}
+
 /** Přepočte uhrazenou částku a datum úhrady zamčeného dokladu po změně alokací. */
 export async function applyInvoicePaidDelta(
   tx: DbTx,
-  inv: Pick<InvoiceRow, "id" | "paidMinor" | "paidAt">,
+  inv: Pick<InvoiceRow, "id" | "paidMinor" | "paidAt" | "totalMinor">,
   deltaMinor: number,
   now = new Date().toISOString(),
 ) {
+  const primaryDir = inv.totalMinor < 0 ? "out" : "in";
   const allocs = await tx
     .select({ paidAt: payments.paidAt })
     .from(paymentAllocations)
     .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
-    .where(eq(paymentAllocations.invoiceId, inv.id));
+    .where(
+      and(
+        eq(paymentAllocations.invoiceId, inv.id),
+        eq(payments.direction, primaryDir),
+        sql`${paymentAllocations.amountMinor} <> 0`,
+      ),
+    );
   const next = nextPaidState(
     { paidMinor: inv.paidMinor, paidAt: inv.paidAt },
     deltaMinor,
@@ -250,6 +369,66 @@ export async function applyInvoicePaidDelta(
     .set({ paidMinor: next.paidMinor, paidAt: next.paidAt, updatedAt: now })
     .where(eq(invoices.id, inv.id));
   return next;
+}
+
+/**
+ * Vyhledá první VYSTAVENOU (`status === "issued"`) vyúčtovací fakturu k dané zálohové faktuře
+ * (jak přes `relatedDocumentId`, tak přes řádky `invoice_advance_deductions.sourceProformaId`).
+ * Koncepty (`draft`) ani storna (`cancelled`) zálohu neuzavírají.
+ */
+export async function findIssuedSettlementForProforma(
+  runner: DbTx | typeof db,
+  companyId: string,
+  proformaId: string,
+): Promise<{ id: string; number: string; duzp: string } | null> {
+  const [byRelated] = await runner
+    .select({ id: invoices.id, number: invoices.number, duzp: invoices.duzp })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.companyId, companyId),
+        eq(invoices.docType, "invoice"),
+        eq(invoices.status, "issued"),
+        eq(invoices.relatedDocumentId, proformaId),
+      ),
+    )
+    .limit(1);
+  if (byRelated) return byRelated;
+
+  const [byDeduction] = await runner
+    .select({ id: invoices.id, number: invoices.number, duzp: invoices.duzp })
+    .from(invoiceAdvanceDeductions)
+    .innerJoin(invoices, eq(invoiceAdvanceDeductions.invoiceId, invoices.id))
+    .where(
+      and(
+        eq(invoiceAdvanceDeductions.companyId, companyId),
+        eq(invoices.companyId, companyId),
+        eq(invoiceAdvanceDeductions.sourceProformaId, proformaId),
+        eq(invoices.status, "issued"),
+      ),
+    )
+    .limit(1);
+  return byDeduction ?? null;
+}
+
+/**
+ * Ověří pod zámkem zálohové faktury, že k ní neexistuje žádná vystavená (`status === "issued"`)
+ * vyúčtovací faktura — chrání i před staršími/importovanými zálohami s quoteStatus="open",
+ * aniž by blokovala zálohu kvůli pouhému konceptu vyúčtování.
+ */
+export async function assertProformaNotSettled(
+  tx: DbTx,
+  companyId: string,
+  invoice: Pick<InvoiceRow, "id" | "docType" | "quoteStatus">,
+) {
+  if (invoice.docType !== "proforma") return;
+  const activeSettlement = await findIssuedSettlementForProforma(tx, companyId, invoice.id);
+  if (activeSettlement) {
+    throw new SettlementError(
+      `Zálohová faktura již byla vyúčtována fakturou č. ${activeSettlement.number} — další úhradu zapište ke konečné faktuře.`,
+      409,
+    );
+  }
 }
 
 /**
@@ -272,18 +451,30 @@ export async function recordInvoicePayment(
     now?: string;
   },
 ) {
+  await assertProformaNotSettled(tx, params.companyId, params.invoice);
   const now = params.now ?? new Date().toISOString();
+  const primaryDir = params.invoice.totalMinor < 0 ? "out" : "in";
+  const before = await computeInvoiceAllocationSummary(
+    tx,
+    params.companyId,
+    params.invoice.id,
+    primaryDir,
+  );
+  const legacy = resolveLegacyPaidSnapshot(params.invoice, before.netAllocMinor);
+
   const paymentId = crypto.randomUUID();
   await tx.insert(payments).values({
     id: paymentId,
     companyId: params.companyId,
     // Úhrada dobropisu (záporný doklad) je odchozí platba.
-    direction: params.invoice.totalMinor < 0 ? "out" : "in",
+    direction: primaryDir,
     amountMinor: params.paymentAmountMinor ?? params.allocMinor,
     currency: normalizeCurrency(params.currency),
     paidAt: params.paidAt,
     method: params.method,
     variableSymbol: params.variableSymbol,
+    originInvoiceId: params.invoice.id,
+    counterpartySnapshotJson: params.invoice.customerSnapshotJson ?? "",
     note: params.note,
     createdAt: now,
   });
@@ -294,7 +485,28 @@ export async function recordInvoicePayment(
     amountMinor: params.allocMinor,
     createdAt: now,
   });
-  const summary = await applyInvoicePaidDelta(tx, params.invoice, params.allocMinor, now);
+  const after = await computeInvoiceAllocationSummary(
+    tx,
+    params.companyId,
+    params.invoice.id,
+    primaryDir,
+  );
+  const summary = computeReconciledPaidState({
+    inv: params.invoice,
+    legacyMinor: legacy.legacyMinor,
+    legacyPaidAt: legacy.legacyPaidAt,
+    after,
+  });
+  await tx
+    .update(invoices)
+    .set({
+      paidMinor: summary.paidMinor,
+      paidAt: summary.paidAt,
+      legacyPaidMinor: legacy.legacyMinor,
+      legacyPaidAt: legacy.legacyPaidAt,
+      updatedAt: now,
+    })
+    .where(and(eq(invoices.id, params.invoice.id), eq(invoices.companyId, params.companyId)));
   return { paymentId, ...summary };
 }
 
@@ -309,6 +521,25 @@ export async function reverseInvoicePayment(
   paymentId: string,
   now = new Date().toISOString(),
 ) {
+  // Jednotné pořadí zámků (sdílené s vystavením daňového dokladu k záloze):
+  // nejprve zamkneme dotčené faktury (vzestupně podle ID), pak teprve řádek platby.
+  // Tím zamezíme deadlockům i souběhu mezi smazáním platby a vystavením DD k téže platbě.
+  const preAllocs = await tx
+    .select({ invoiceId: paymentAllocations.invoiceId })
+    .from(paymentAllocations)
+    .where(eq(paymentAllocations.paymentId, paymentId));
+  const preInvoiceIds = [...new Set(preAllocs.map((a) => a.invoiceId))].sort();
+
+  const locked =
+    preInvoiceIds.length > 0
+      ? await tx
+          .select()
+          .from(invoices)
+          .where(and(inArray(invoices.id, preInvoiceIds), eq(invoices.companyId, companyId)))
+          .orderBy(asc(invoices.id))
+          .for("update")
+      : [];
+
   const [payment] = await tx
     .select()
     .from(payments)
@@ -326,19 +557,135 @@ export async function reverseInvoicePayment(
     deltaByInvoice.set(a.invoiceId, (deltaByInvoice.get(a.invoiceId) ?? 0) + a.amountMinor);
   }
   const invoiceIds = [...deltaByInvoice.keys()].sort();
+  const lockedIds = new Set(locked.map((inv) => inv.id));
+  if (
+    lockedIds.size !== invoiceIds.length ||
+    invoiceIds.some((id) => !lockedIds.has(id)) ||
+    locked.some((inv) => inv.companyId !== companyId)
+  ) {
+    throw new SettlementError("Úhrada je alokována k dokladu jiné firmy nebo se doklad mezitím změnil.", 409);
+  }
 
-  // Zamknout dotčené doklady ve stálém pořadí (prevence deadlocku).
-  const locked =
-    invoiceIds.length > 0
-      ? await tx
-          .select()
-          .from(invoices)
-          .where(and(inArray(invoices.id, invoiceIds), eq(invoices.companyId, companyId)))
-          .orderBy(asc(invoices.id))
-          .for("update")
-      : [];
-  if (locked.some((inv) => inv.companyId !== companyId)) {
-    throw new SettlementError("Úhrada je alokována k dokladu jiné firmy.", 409);
+  // Kontrola závislých dokladů až PO získání zámků nad fakturou i platbou!
+  // Nelze smazat / odpárovat úhradu, ke které byl vystaven platný daňový doklad k přijaté platbě (§ 20a ZDPH)
+  const [dependentTaxDoc] = await tx
+    .select({ id: invoices.id, number: invoices.number })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.companyId, companyId),
+        eq(invoices.sourcePaymentId, paymentId),
+        sql`${invoices.status} <> 'cancelled'`,
+      ),
+    )
+    .limit(1);
+  if (dependentTaxDoc) {
+    throw new SettlementError(
+      `K této úhradě existuje daňový doklad k přijaté platbě č. ${dependentTaxDoc.number}. Nejprve jej stornujte nebo vystavte dobropis.`,
+      409,
+    );
+  }
+
+  // Nelze smazat / odpárovat úhradu zálohové faktury, ke které už existuje VYSTAVENÁ
+  // vyúčtovací faktura NEBO by po smazání zůstaly nepokryté daňové doklady k přijaté platbě
+  // (včetně historických nenavázaných DD bez `sourcePaymentId`, § 20a ZDPH).
+  const lockedProformas = locked.filter((inv) => inv.docType === "proforma");
+  for (const pf of lockedProformas) {
+    const pfId = pf.id;
+    const issuedSettlement = await findIssuedSettlementForProforma(tx, companyId, pfId);
+    if (issuedSettlement) {
+      throw new SettlementError(
+        `Zálohová faktura již byla vyúčtována fakturou č. ${issuedSettlement.number}. Úhradu zálohy nelze odebrat — nejprve stornujte vyúčtovací fakturu nebo vystavte dobropis.`,
+        409,
+      );
+    }
+    const activeTaxDocs = await tx
+      .select({
+        id: invoices.id,
+        number: invoices.number,
+        sourcePaymentId: invoices.sourcePaymentId,
+        duzp: invoices.duzp,
+        totalMinor: invoices.totalMinor,
+        roundingMinor: invoices.roundingMinor,
+        vatBreakdownJson: invoices.vatBreakdownJson,
+      })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, companyId),
+          eq(invoices.relatedDocumentId, pfId),
+          eq(invoices.docType, "tax_document"),
+          eq(invoices.status, "issued"),
+        ),
+      )
+      .orderBy(asc(invoices.duzp), asc(invoices.createdAt));
+    if (activeTaxDocs.length > 0 && payment.direction === "in") {
+      const remainingInAllocs = await tx
+        .select({
+          paymentId: paymentAllocations.paymentId,
+          amountMinor: paymentAllocations.amountMinor,
+          paidAt: payments.paidAt,
+        })
+        .from(paymentAllocations)
+        .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+        .where(
+          and(
+            eq(paymentAllocations.invoiceId, pfId),
+            eq(payments.companyId, companyId),
+            eq(payments.direction, "in"),
+            ne(paymentAllocations.paymentId, paymentId),
+          ),
+        )
+        .orderBy(asc(payments.paidAt), asc(paymentAllocations.createdAt));
+
+      const beforePf = await computeInvoiceAllocationSummary(tx, companyId, pfId, "in");
+      const pfLegacy = resolveLegacyPaidSnapshot(pf, beforePf.netAllocMinor);
+      const slotsForCheck =
+        pfLegacy.legacyMinor > 0 && pfLegacy.legacyPaidAt
+          ? [
+              ...remainingInAllocs,
+              {
+                paymentId: `legacy:${pfId}`,
+                amountMinor: pfLegacy.legacyMinor,
+                paidAt: pfLegacy.legacyPaidAt,
+              },
+            ]
+          : remainingInAllocs;
+
+      const tdIdsMissingSnap = activeTaxDocs
+        .filter((td) => {
+          const p = parseVatBreakdownSnapshot(td.vatBreakdownJson);
+          return !p || p.vatBreakdown.length === 0;
+        })
+        .map((td) => td.id);
+      const tdItemsByInv = new Map<string, Array<{ totalMinor: number }>>();
+      if (tdIdsMissingSnap.length > 0) {
+        const rows = await tx
+          .select({ invoiceId: invoiceItems.invoiceId, totalMinor: invoiceItems.totalMinor })
+          .from(invoiceItems)
+          .where(inArray(invoiceItems.invoiceId, tdIdsMissingSnap));
+        for (const r of rows) {
+          const list = tdItemsByInv.get(r.invoiceId) ?? [];
+          list.push({ totalMinor: r.totalMinor });
+          tdItemsByInv.set(r.invoiceId, list);
+        }
+      }
+      const projected = reconcileProformaTaxDocsToSlots(
+        slotsForCheck,
+        activeTaxDocs.map((td) => ({
+          sourcePaymentId: td.sourcePaymentId,
+          duzp: td.duzp,
+          totalMinor: resolveTaxDocumentGrossMinor(td, tdItemsByInv.get(td.id)),
+          number: td.number,
+        })),
+      );
+      if (!projected.ok) {
+        throw new SettlementError(
+          `Úhradu zálohové faktury nelze odebrat: po jejím zrušení by zůstal nepokrytý daňový doklad k přijaté platbě (${projected.error})`,
+          409,
+        );
+      }
+    }
   }
 
   const bankMovements = await tx.select().from(bankTransactions).where(and(
@@ -361,12 +708,87 @@ export async function reverseInvoicePayment(
       and(eq(bankTransactions.paymentId, paymentId), eq(bankTransactions.companyId, companyId)),
     );
 
+  // Snímek nezávislého historického zůstatku PŘED smazáním platby: zachová jej i přes
+  // přechodné clamped paidMinor=0 a uchová jeho vlastní datum (nikdy nezdědí datum smazané alokace).
+  const legacyByInvoice = new Map<string, { legacyMinor: number; legacyPaidAt: string | null }>();
+  for (const inv of locked) {
+    const primaryDir = inv.totalMinor < 0 ? "out" : "in";
+    const before = await computeInvoiceAllocationSummary(tx, companyId, inv.id, primaryDir);
+    legacyByInvoice.set(inv.id, resolveLegacyPaidSnapshot(inv, before.netAllocMinor));
+  }
+
   // Alokace se smažou kaskádou (payment_allocations.payment_id ON DELETE CASCADE).
   await tx.delete(payments).where(and(eq(payments.id, paymentId), eq(payments.companyId, companyId)));
 
   const summaries = new Map<string, { paidMinor: number; paidAt: string | null }>();
   for (const inv of locked) {
-    summaries.set(inv.id, await applyInvoicePaidDelta(tx, inv, -(deltaByInvoice.get(inv.id) ?? 0), now));
+    const primaryDir = inv.totalMinor < 0 ? "out" : "in";
+    const after = await computeInvoiceAllocationSummary(tx, companyId, inv.id, primaryDir);
+    const legacy = legacyByInvoice.get(inv.id) ?? { legacyMinor: 0, legacyPaidAt: null };
+    const next = computeReconciledPaidState({
+      inv,
+      legacyMinor: legacy.legacyMinor,
+      legacyPaidAt: legacy.legacyPaidAt,
+      after,
+    });
+    await tx
+      .update(invoices)
+      .set({
+        paidMinor: next.paidMinor,
+        paidAt: next.paidAt,
+        legacyPaidMinor: legacy.legacyMinor,
+        legacyPaidAt: legacy.legacyPaidAt,
+        updatedAt: now,
+      })
+      .where(and(eq(invoices.id, inv.id), eq(invoices.companyId, companyId)));
+    summaries.set(inv.id, next);
   }
   return { payment, summaries };
+}
+
+/**
+ * Pokud má přijatý doklad (nákup) neevidovaný historický zůstatek v `paidMinor` (např. z importu
+ * bez řádků v `payments`), zhmotní jej jako datovanou platbu k původnímu `paidAt` ještě PŘED
+ * zapsáním nové platby, aby posun `purchases.paidAt` na novější den nikdy nepřesunul historickou
+ * hotovostní úhradu na jiný kalendářní den (§ 4 zákona č. 254/2004 Sb.).
+ */
+export async function materializeLegacyPurchasePaymentIfNeeded(
+  tx: DbTx,
+  companyId: string,
+  p: {
+    id: string;
+    number: string;
+    paidMinor: number;
+    paidAt: string | null;
+    issueDate: string;
+    currency: string;
+    paymentMethod: string;
+    variableSymbol: string;
+  },
+  now: string,
+) {
+  if (p.paidMinor <= 0) return;
+  const [sumRow] = await tx
+    .select({
+      total: sql<number>`COALESCE(SUM(${payments.amountMinor}), 0)`.as("total"),
+    })
+    .from(payments)
+    .where(and(eq(payments.companyId, companyId), eq(payments.purchaseId, p.id)));
+  const recorded = Number(sumRow?.total) || 0;
+  const legacyRemainder = p.paidMinor - recorded;
+  if (legacyRemainder > 0) {
+    await tx.insert(payments).values({
+      id: crypto.randomUUID(),
+      companyId,
+      direction: "out",
+      amountMinor: legacyRemainder,
+      currency: normalizeCurrency(p.currency),
+      paidAt: (p.paidAt || p.issueDate).slice(0, 10),
+      method: p.paymentMethod || "bank_transfer",
+      variableSymbol: p.variableSymbol,
+      purchaseId: p.id,
+      note: `Historická úhrada přijatého dokladu ${p.number}`,
+      createdAt: now,
+    });
+  }
 }

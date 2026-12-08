@@ -11,9 +11,11 @@ import {
   Download,
   FileCode2,
   FileMinus,
+  FilePlus2,
   FileText,
   Mail,
   Printer,
+  Trash2,
 } from "lucide-react";
 import {
   DOC_TYPE_LABELS,
@@ -24,6 +26,11 @@ import {
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
+import {
+  normalizeCompanyVatStatus,
+  VAT_REGIME_LABELS,
+  type VatRegime,
+} from "@/lib/domain/tax";
 import type { InvoiceStatusInfo } from "@/lib/domain/invoice-status";
 import { todayIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
@@ -67,6 +74,34 @@ interface EmailRow {
   sentAt: string;
 }
 
+interface AdvanceDeductionRow {
+  id: string;
+  sourceNumber: string;
+  taxRate: number;
+  baseMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+  wasTaxed: boolean;
+}
+
+interface AuditEventRow {
+  id: string;
+  action: string;
+  actorLabel: string;
+  reason: string;
+  createdAt: string;
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  issued: "Vystaveno",
+  sent: "Odesláno e-mailem",
+  exported: "Exportováno",
+  cancelled: "Stornováno",
+  credited: "Vystaven opravný doklad",
+  settled: "Vyúčtováno",
+  tax_doc_created: "Vystaven daňový doklad k platbě",
+};
+
 interface InvoiceDetailProps {
   invoice: {
     id: string;
@@ -83,15 +118,33 @@ interface InvoiceDetailProps {
     paymentMethod: string;
     variableSymbol: string;
     constantSymbol: string;
+    specificSymbol?: string;
     discountPercent: number;
     currency: string;
+    exchangeRate?: number;
+    exchangeRateAmount?: number;
+    exchangeRateDate?: string | null;
+    exchangeRateSource?: string | null;
     vatMode: VatMode;
+    vatRegime?: VatRegime;
+    pdpCode?: string;
+    vatClause?: string;
+    originalDocumentNumber?: string;
+    originalDuzp?: string | null;
+    correctionReason?: string;
+    sentAt?: string | null;
+    exportedAt?: string | null;
+    cancelledAt?: string | null;
+    cancelReason?: string;
     roundToWhole: boolean;
     showQr: boolean;
     spaydString: string;
     noteBefore: string;
     noteAfter: string;
     totalMinor: number;
+    vatTotalMinor?: number;
+    totalCzkMinor?: number;
+    vatTotalCzkMinor?: number;
     paidMinor: number;
     supplier: PartySnapshot;
     customer: PartySnapshot;
@@ -100,11 +153,19 @@ interface InvoiceDetailProps {
     payments: RecordedPayment[];
     attachments: AttachmentRow[];
     emails: EmailRow[];
+    advanceDeductions?: AdvanceDeductionRow[];
+    auditEvents?: AuditEventRow[];
+    taxDocsByPayment?: Record<string, { id: string; number: string }>;
     derived: InvoiceStatusInfo;
+  };
+  deleteEligibility?: {
+    canDelete: boolean;
+    reason: string;
+    willRollbackSequence: boolean;
   };
 }
 
-export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
+export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetailProps) {
   const router = useRouter();
 
   // Changes whenever anything printed on the PDF changes, so the preview refetches
@@ -114,6 +175,9 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
       hashString(
         JSON.stringify([
           invoice.number,
+          invoice.status,
+          invoice.quoteStatus,
+          invoice.paidMinor,
           invoice.docType,
           invoice.printLanguage,
           invoice.priceType,
@@ -124,9 +188,19 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           invoice.paymentMethod,
           invoice.variableSymbol,
           invoice.constantSymbol,
+          invoice.specificSymbol,
           invoice.discountPercent,
           invoice.currency,
+          invoice.exchangeRate,
+          invoice.exchangeRateAmount,
+          invoice.exchangeRateDate,
           invoice.vatMode,
+          invoice.vatRegime,
+          invoice.pdpCode,
+          invoice.vatClause,
+          invoice.originalDocumentNumber,
+          invoice.originalDuzp,
+          invoice.correctionReason,
           invoice.roundToWhole,
           invoice.showQr,
           invoice.spaydString,
@@ -136,6 +210,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           invoice.customer,
           invoice.bank,
           invoice.items,
+          invoice.advanceDeductions,
         ]),
       ),
     [invoice],
@@ -191,6 +266,40 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
   const [emailTo, setEmailTo] = useState(invoice.customer.email || "");
   const [tplName, setTplName] = useState("");
   const [showTplForm, setShowTplForm] = useState(false);
+  const [showCancelForm, setShowCancelForm] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [showDeleteForm, setShowDeleteForm] = useState(false);
+
+  const canDeleteIssued =
+    invoice.status === "issued" && Boolean(deleteEligibility?.canDelete);
+  const deleteBlockedReason =
+    deleteEligibility?.reason ||
+    (invoice.status !== "issued" ? "Smazat lze pouze poslední neodeslaný vystavený doklad." : "");
+  const willRollbackSequence = Boolean(deleteEligibility?.willRollbackSequence);
+
+  const supplierVatStatus = normalizeCompanyVatStatus(
+    invoice.supplier.vatStatus,
+    invoice.supplier.vatPayer,
+  );
+  const isAutoPaidDoc =
+    invoice.docType === "sales_receipt" || invoice.docType === "tax_document";
+  const canCancel =
+    invoice.status === "issued" &&
+    !invoice.sentAt &&
+    !invoice.exportedAt &&
+    (invoice.paidMinor === 0 || isAutoPaidDoc);
+  const cancelBlockedReason =
+    invoice.status !== "issued"
+      ? "Stornovat lze pouze vystavený doklad."
+      : invoice.paidMinor !== 0 && !isAutoPaidDoc
+        ? "Doklad má zapsané úhrady — použijte dobropis."
+        : invoice.sentAt
+          ? "Doklad byl odeslán odběrateli — opravte jej dobropisem (§ 42 ZDPH)."
+          : invoice.exportedAt
+            ? "Doklad byl exportován do účetnictví — opravte jej dobropisem."
+            : "";
+  const canDownloadIsdoc =
+    invoice.status === "issued" && invoice.docType !== "quote";
 
   function showToast(msg: string) {
     setToast(msg);
@@ -211,7 +320,7 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ amountMinor: minor, paidAt, method, note }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         showToast(json.error ?? "Nepodařilo se zapsat úhradu.");
       } else {
@@ -219,53 +328,98 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
         showToast(`Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
         router.refresh();
       }
+    } catch {
+      showToast("Chyba spojení se serverem — úhrada nebyla zapsána.");
     } finally {
       setBusy(false);
     }
   }
 
   async function deletePayment(paymentId: string) {
+    if (!window.confirm("Opravdu chcete odebrat tuto zaznamenanou úhradu?")) return;
     setBusy(true);
     try {
-      await fetch(`/api/invoices/${invoice.id}/payments?paymentId=${paymentId}`, {
+      const res = await fetch(`/api/invoices/${invoice.id}/payments?paymentId=${paymentId}`, {
         method: "DELETE",
       });
-      showToast("Úhrada byla odebrána.");
-      router.refresh();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Úhradu se nepodařilo odebrat.");
+      } else {
+        showToast("Úhrada byla odebrána.");
+        router.refresh();
+      }
+    } catch {
+      showToast("Chyba spojení se serverem při odebírání úhrady.");
     } finally {
       setBusy(false);
     }
   }
 
-  async function toggleCancel() {
-    const action = invoice.status === "cancelled" ? "restore" : "cancel";
+  async function submitCancel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cancelReason.trim()) {
+      showToast("Uveďte prosím důvod storna dokladu.");
+      return;
+    }
     setBusy(true);
     try {
-      await fetch(`/api/invoices/${invoice.id}`, {
+      const res = await fetch(`/api/invoices/${invoice.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: "cancel", reason: cancelReason.trim() }),
       });
-      showToast(
-        action === "cancel"
-          ? `Doklad ${invoice.number} byl stornován.`
-          : `Doklad ${invoice.number} byl obnoven.`,
-      );
-      router.refresh();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Doklad se nepodařilo stornovat.");
+      } else {
+        setShowCancelForm(false);
+        setCancelReason("");
+        showToast(`Doklad ${invoice.number} byl stornován.`);
+        router.refresh();
+      }
+    } catch {
+      showToast("Chyba spojení se serverem při stornu dokladu.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitDelete() {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/invoices/${invoice.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason: "Smazání omylem vystaveného dokladu před předáním zákazníkovi",
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Doklad se nepodařilo smazat.");
+      } else {
+        setShowDeleteForm(false);
+        router.push("/faktury");
+        router.refresh();
+      }
+    } catch {
+      showToast("Chyba spojení se serverem při mazání dokladu.");
     } finally {
       setBusy(false);
     }
   }
 
   async function runDocAction(
-    action: "duplicate" | "credit_note" | "convert_to_invoice" | "tax_document",
+    action: "duplicate" | "credit_note" | "debit_note" | "convert_to_invoice" | "tax_document",
+    extra?: Record<string, unknown>,
   ) {
     setBusy(true);
     try {
       const res = await fetch(`/api/invoices/${invoice.id}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...extra }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -375,22 +529,63 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           <details className="list-export">
             <summary>Další akce</summary>
             <div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={invoice.status === "cancelled" ? "" : "text-muted-foreground hover:text-destructive"}
-                disabled={busy}
-                onClick={toggleCancel}
-              >
-                {invoice.status === "cancelled" ? "Obnovit" : "Stornovat"}
-              </Button>
-              <Button asChild variant="ghost" size="sm">
-                <a href={`/api/invoices/${invoice.id}/isdoc`}>
+              {invoice.status === "issued" && (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground hover:text-destructive"
+                    disabled={busy || !canDeleteIssued}
+                    title={
+                      deleteBlockedReason ||
+                      (willRollbackSequence
+                        ? "Smazat omylem vystavený doklad a vrátit číslo v číselné řadě"
+                        : "Smazat omylem vystavený doklad")
+                    }
+                    onClick={() => {
+                      setShowCancelForm(false);
+                      setShowDeleteForm((v) => !v);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                    Smazat doklad
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground hover:text-destructive"
+                    disabled={busy || !canCancel}
+                    title={cancelBlockedReason || "Stornovat neodeslaný a neuhrazený doklad"}
+                    onClick={() => {
+                      setShowDeleteForm(false);
+                      setShowCancelForm((v) => !v);
+                    }}
+                  >
+                    Stornovat
+                  </Button>
+                </>
+              )}
+              {canDownloadIsdoc ? (
+                <Button asChild variant="ghost" size="sm">
+                  <a href={`/api/invoices/${invoice.id}/isdoc`}>
+                    <FileCode2 className="size-3.5" />
+                    ISDOC XML
+                  </a>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled
+                  title="ISDOC XML je dostupné pouze pro vystavené daňové a účetní doklady."
+                >
                   <FileCode2 className="size-3.5" />
                   ISDOC XML
-                </a>
-              </Button>
+                </Button>
+              )}
               <Button type="button" variant="ghost" size="sm" onClick={printPdf}>
                 <Printer className="size-3.5" />
                 Tisk
@@ -418,7 +613,10 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           <Mail className="size-3.5" />
           Odeslat e-mailem
         </Button>
-        {invoice.derived.remainingMinor > 0 && invoice.docType !== "quote" && invoice.totalMinor > 0 && (
+        {invoice.derived.remainingMinor > 0 &&
+          invoice.docType !== "quote" &&
+          invoice.totalMinor > 0 &&
+          !(invoice.docType === "proforma" && invoice.quoteStatus === "converted") && (
           <Button
             type="button"
             variant="outline"
@@ -430,29 +628,48 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
             Poslat upomínku
           </Button>
         )}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => runDocAction("duplicate")}
-        >
-          <Copy className="size-3.5" />
-          Kopírovat doklad
-        </Button>
-        {invoice.docType === "invoice" && (
+        {invoice.docType !== "tax_document" && (
           <Button
             type="button"
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => runDocAction("credit_note")}
+            onClick={() => runDocAction("duplicate")}
           >
-            <FileMinus className="size-3.5" />
-            Vystavit dobropis
+            <Copy className="size-3.5" />
+            Kopírovat doklad
           </Button>
         )}
-        {(invoice.docType === "quote" || invoice.docType === "proforma") && (
+        {(invoice.docType === "invoice" ||
+          invoice.docType === "sales_receipt" ||
+          invoice.docType === "tax_document") &&
+          invoice.status === "issued" && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => runDocAction("credit_note")}
+            >
+              <FileMinus className="size-3.5" />
+              Vystavit dobropis
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => runDocAction("debit_note")}
+            >
+              <FilePlus2 className="size-3.5" />
+              Vystavit vrubopis
+            </Button>
+          </>
+        )}
+        {(invoice.docType === "quote" ||
+          (invoice.docType === "proforma" && invoice.quoteStatus !== "converted")) &&
+          invoice.status === "issued" && (
           <Button
             type="button"
             variant="outline"
@@ -466,7 +683,10 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               : "Převést na fakturu"}
           </Button>
         )}
-        {invoice.docType === "proforma" && invoice.paidMinor > 0 && (
+        {invoice.docType === "proforma" &&
+          invoice.status === "issued" &&
+          supplierVatStatus === "vat_payer" &&
+          invoice.paidMinor > 0 && (
           <Button
             type="button"
             variant="outline"
@@ -488,6 +708,80 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
           Uložit jako šablonu
         </Button>
       </div>
+
+      {showDeleteForm && canDeleteIssued && (
+        <Card className="mb-6 max-w-xl border-destructive no-print">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base text-destructive">
+              Smazat omylem vystavený doklad {invoice.number}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="mb-3 text-xs text-muted-foreground">
+              Potvrďte prosím, že doklad ještě nebyl předán zákazníkovi. Smazání je nevratné.
+              {willRollbackSequence
+                ? ` Číselná řada se automaticky vrátí zpět, takže další vystavený doklad znovu dostane číslo ${invoice.number}.`
+                : ""}
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={busy}
+                onClick={submitDelete}
+              >
+                <Trash2 className="size-3.5" />
+                {willRollbackSequence
+                  ? "Smazat a vrátit číslo v řadě"
+                  : "Trvale smazat doklad"}
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setShowDeleteForm(false)}>
+                Zrušit
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {showCancelForm && canCancel && (
+        <Card className="mb-6 max-w-xl border-destructive no-print">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base text-destructive">
+              Stornovat doklad {invoice.number}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="mb-3 text-xs text-muted-foreground">
+              Storno je nevratné a zůstane v auditní historii. Doklad musí být neodeslaný,
+              neexportovaný a neuhrazený (jinak vystavte dobropis dle § 42 ZDPH).
+            </p>
+            <form onSubmit={submitCancel} noValidate className="flex flex-wrap gap-2.5">
+              <Input
+                className="flex-1 min-w-56"
+                required
+                placeholder="Důvod storna (např. Chybně zadaný odběratel)"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+              />
+              <Button type="submit" variant="destructive" disabled={busy}>
+                Potvrdit storno
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setShowCancelForm(false)}>
+                Zrušit
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {invoice.status === "cancelled" && invoice.cancelReason && (
+        <Card className="mb-6 border-destructive/40 no-print">
+          <CardContent className="py-3 text-xs text-destructive">
+            Doklad stornován{invoice.cancelledAt ? ` (${formatDateCz(invoice.cancelledAt)})` : ""}:{" "}
+            <strong>{invoice.cancelReason}</strong>
+          </CardContent>
+        </Card>
+      )}
 
       {emailModal && (
         <Card className="mb-6 max-w-xl border-foreground no-print">
@@ -577,7 +871,18 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                 </p>
               </div>
 
-              {invoice.status === "issued" && invoice.derived.remainingMinor > 0 && (
+              {invoice.status === "issued" &&
+                invoice.docType === "proforma" &&
+                invoice.quoteStatus === "converted" && (
+                  <p className="mb-5 rounded-[3px] border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    Zálohová faktura byla vyúčtována konečnou fakturou — další úhrady zapisujte ke
+                    konečné faktuře.
+                  </p>
+                )}
+
+              {invoice.status === "issued" &&
+                invoice.derived.remainingMinor > 0 &&
+                !(invoice.docType === "proforma" && invoice.quoteStatus === "converted") && (
                 <Card className="mb-6 border-foreground">
                   <CardHeader className="pb-3">
                     <CardTitle className="text-sm">
@@ -667,14 +972,38 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                           {formatCzk(p.amountMinor, { currency: invoice.currency })}
                         </TableCell>
                         <TableCell className="text-right">
-                          <button
-                            type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                            disabled={busy}
-                            onClick={() => deletePayment(p.paymentId)}
-                          >
-                            Odebrat
-                          </button>
+                          <div className="inline-flex items-center gap-3">
+                            {invoice.docType === "proforma" &&
+                              invoice.status === "issued" &&
+                              supplierVatStatus === "vat_payer" &&
+                              (invoice.taxDocsByPayment?.[p.paymentId] ? (
+                                <Link
+                                  href={`/faktury/${invoice.taxDocsByPayment[p.paymentId].id}`}
+                                  className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground num"
+                                >
+                                  DD {invoice.taxDocsByPayment[p.paymentId].number}
+                                </Link>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="text-xs font-medium text-foreground hover:underline cursor-pointer"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runDocAction("tax_document", { paymentId: p.paymentId })
+                                  }
+                                >
+                                  Vystavit DD
+                                </button>
+                              ))}
+                            <button
+                              type="button"
+                              className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                              disabled={busy}
+                              onClick={() => deletePayment(p.paymentId)}
+                            >
+                              Odebrat
+                            </button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -694,17 +1023,22 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
               K dokladu lze přiložit až 5 souborů po nejvýše 2 MB (objednávka, výkaz práce, smlouva).
             </p>
             {invoice.attachments.length < 5 && (
-              <Input
-                type="file"
-                aria-label="Přiložit soubor"
-                disabled={busy}
-                className="mb-3.5 cursor-pointer"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void uploadAttachment(file);
-                  e.target.value = "";
-                }}
-              />
+              <div className="mb-3.5">
+                <label className="inline-flex items-center gap-2 rounded-[3px] border border-border bg-card px-3 py-2 text-xs font-medium hover:border-foreground cursor-pointer">
+                  <span>Vybrat soubor k přiložení</span>
+                  <input
+                    type="file"
+                    aria-label="Přiložit soubor"
+                    disabled={busy}
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void uploadAttachment(file);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
             )}
             {invoice.attachments.length > 0 && (
               <Table>
@@ -762,6 +1096,87 @@ export function InvoiceDetailClient({ invoice }: InvoiceDetailProps) {
                 </TableBody>
               </Table>
             )}
+          </section>
+          {/* 04 Daňový přehled & auditní historie */}
+          <section className="editor-section">
+            <div className="editor-section__head">
+              <span className="editor-section__num">04</span>
+              <h2 className="h3">Daňové údaje a audit</h2>
+            </div>
+            <div className="space-y-2 text-xs text-muted-foreground">
+              {invoice.vatRegime && (
+                <p>
+                  Režim DPH:{" "}
+                  <strong className="text-foreground">
+                    {VAT_REGIME_LABELS[invoice.vatRegime]?.cs ?? invoice.vatRegime}
+                  </strong>
+                  {invoice.pdpCode ? ` (kód PDP ${invoice.pdpCode})` : ""}
+                </p>
+              )}
+              {invoice.currency !== "CZK" && Boolean(invoice.exchangeRate && invoice.exchangeRate > 0) && (
+                <p className="num">
+                  {invoice.exchangeRateSource === "manual"
+                    ? "Ruční kurz"
+                    : invoice.exchangeRateSource === "fixed"
+                      ? "Fixní kurz"
+                      : invoice.exchangeRateSource === "inherited"
+                        ? "Zděděný kurz"
+                        : invoice.exchangeRateSource === "import"
+                          ? "Importovaný kurz"
+                          : "Kurz ČNB"}
+                  : {invoice.exchangeRate} Kč / {invoice.exchangeRateAmount ?? 1}{" "}
+                  {invoice.currency}
+                  {invoice.exchangeRateDate ? ` (${formatDateCz(invoice.exchangeRateDate)})` : ""} ·
+                  Celkem v Kč: <strong>{formatCzk(invoice.totalCzkMinor ?? 0)}</strong>
+                  {typeof invoice.vatTotalCzkMinor === "number" && invoice.vatTotalCzkMinor !== 0
+                    ? ` · DPH v Kč: ${formatCzk(invoice.vatTotalCzkMinor)}`
+                    : ""}
+                </p>
+              )}
+              {invoice.originalDocumentNumber && (
+                <p className="num">
+                  Oprava k dokladu č. <strong>{invoice.originalDocumentNumber}</strong>
+                  {invoice.originalDuzp ? ` (původní DUZP ${formatDateCz(invoice.originalDuzp)})` : ""}
+                  {invoice.correctionReason ? ` · ${invoice.correctionReason}` : ""}
+                </p>
+              )}
+              {invoice.advanceDeductions &&
+                invoice.advanceDeductions.some((d) => d.totalMinor !== 0) && (
+                <div className="pt-2">
+                  <p className="font-semibold text-foreground mb-1">
+                    Odpočet záloh (§ 37a ZDPH):
+                  </p>
+                  <ul className="space-y-0.5 num">
+                    {invoice.advanceDeductions
+                      .filter((d) => d.totalMinor !== 0)
+                      .map((d) => (
+                      <li key={d.id}>
+                        {d.sourceNumber || "Záloha"} ({d.taxRate} %):{" "}
+                        {formatCzk(d.totalMinor, { currency: invoice.currency })}
+                        {d.wasTaxed ? " (zdaněná záloha)" : " (nezdaněná záloha)"}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {invoice.auditEvents && invoice.auditEvents.length > 0 && (
+                <div className="pt-2">
+                  <p className="font-semibold text-foreground mb-1">Auditní záznam:</p>
+                  <ul className="space-y-1">
+                    {invoice.auditEvents.map((ev) => (
+                      <li key={ev.id} className="num">
+                        {formatDateCz(ev.createdAt)} ·{" "}
+                        <span className="text-foreground font-medium">
+                          {AUDIT_ACTION_LABELS[ev.action] ?? ev.action}
+                        </span>
+                        {ev.actorLabel ? ` (${ev.actorLabel})` : ""}
+                        {ev.reason ? ` — ${ev.reason}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
           </section>
         </div>
 

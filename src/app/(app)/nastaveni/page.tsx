@@ -3,6 +3,7 @@ import { db } from "@/db";
 import {
   apiKeys,
   bankAccounts,
+  closedPeriods,
   companyInvitations,
   numberSequences,
 } from "@/db/schema";
@@ -28,7 +29,7 @@ export default async function SettingsPage({
     ? (sp.tab as (typeof allowedTabs)[number])
     : "company";
 
-  const [accounts, sequences, keys, invitations] = await Promise.all([
+  const [accounts, sequences, keys, invitations, periods] = await Promise.all([
     db
       .select()
       .from(bankAccounts)
@@ -55,6 +56,11 @@ export default async function SettingsPage({
       .from(companyInvitations)
       .where(eq(companyInvitations.companyId, ctx.activeCompany.id))
       .orderBy(desc(companyInvitations.createdAt)),
+    db
+      .select()
+      .from(closedPeriods)
+      .where(eq(closedPeriods.companyId, ctx.activeCompany.id))
+      .orderBy(desc(closedPeriods.closedThroughDuzp)),
   ]);
 
   return (
@@ -65,6 +71,7 @@ export default async function SettingsPage({
       companies={ctx.companies}
       bankAccounts={accounts}
       sequences={sequences}
+      closedPeriods={periods}
       apiKeys={keys}
       invitations={invitations.map((inv) => ({
         ...inv,
