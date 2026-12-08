@@ -3,6 +3,7 @@ import "@fontsource-variable/archivo";
 import "@fontsource-variable/inter";
 import "./globals.css";
 import { SITE_URL } from "@/lib/site-urls";
+import { UiProviders } from "@/components/ui/providers";
 
 const description =
   "Česká online fakturace od základu stavěná pro AI. Faktury, banka, pokladna, sklad i export pro účetní v jednom předplatném. Napojte Claude Code, Codex nebo Cursor přes MCP.";
@@ -38,7 +39,9 @@ export default function RootLayout({
 }) {
   return (
     <html lang="cs">
-      <body>{children}</body>
+      <body>
+        <UiProviders>{children}</UiProviders>
+      </body>
     </html>
   );
 }

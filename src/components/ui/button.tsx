@@ -25,6 +25,10 @@ const buttonVariants = cva(
         icon: "h-9 w-9",
       },
     },
+    compoundVariants: [
+      // Text-link buttons sit inline with copy: no button box regardless of size.
+      { variant: "link", class: "h-auto px-0 py-0" },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

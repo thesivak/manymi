@@ -2,15 +2,28 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Upload } from "lucide-react";
+import { ChevronDown, Upload } from "lucide-react";
+import { toast } from "sonner";
 import { formatCzk, formatDateCz, parseCzechAmountToMinor } from "@/lib/domain/money";
 import { todayIso } from "@/lib/domain/czech";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { useConfirm } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -31,6 +44,9 @@ interface RegisterWithBalance {
   currentBalanceMinor: number;
 }
 
+
+/** Radix Select nepovoluje prázdnou hodnotu položky — sentinel pro „žádný účet“. */
+const NO_ACCOUNT = "__none__";
 
 interface UnpaidInv {
   currency: string;
@@ -62,12 +78,14 @@ export function FinanceClient({
   canRecordInternalTransfer?: boolean;
 }) {
   const router = useRouter();
+  const confirm = useConfirm();
   const [tab, setTab] = useState<"bank" | "cash" | "payments">("bank");
   const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
   const [voucherError, setVoucherError] = useState("");
   const [onlyUnmatched, setOnlyUnmatched] = useState(false);
+  const [stornoTarget, setStornoTarget] = useState<CashVoucher | null>(null);
+  const [stornoReason, setStornoReason] = useState("");
   const [showCsv, setShowCsv] = useState(false);
   const [csvText, setCsvText] = useState(
     "Datum;Částka;Měna;VS;Protiúčet;Název protiúčtu;Poznámka\n",
@@ -92,11 +110,6 @@ export function FinanceClient({
     isInternalTransfer: false,
   });
 
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3500);
-  }
-
   /** Bankovní akce (párování / zrušení párování): při chybě zobrazí hlášku z API. */
   async function runBankAction(payload: Record<string, unknown>, successMsg: string) {
     setBusy(true);
@@ -108,10 +121,10 @@ export function FinanceClient({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Akce se nezdařila.");
+        toast.error(json.error ?? "Akce se nezdařila.");
         return;
       }
-      showToast(successMsg);
+      toast.success(successMsg);
       router.refresh();
     } finally {
       setBusy(false);
@@ -142,7 +155,7 @@ export function FinanceClient({
       });
       if (!res.ok) {
         const json = await res.json().catch(() => ({}));
-        showToast(json.error ?? "Bankovní pohyb se nepodařilo přidat.");
+        toast.error(json.error ?? "Bankovní pohyb se nepodařilo přidat.");
       } else {
         setTxForm((p) => ({
           ...p,
@@ -151,7 +164,7 @@ export function FinanceClient({
           counterpartyName: "",
           note: "",
         }));
-        showToast("Bankovní pohyb byl přidán.");
+        toast.success("Bankovní pohyb byl přidán.");
         router.refresh();
       }
     } finally {
@@ -169,10 +182,10 @@ export function FinanceClient({
         body: JSON.stringify({ kind: "import_csv", csvText, bankAccountId }),
       });
       const json = await res.json();
-      if (!res.ok) showToast(json.error ?? "Import CSV selhal.");
+      if (!res.ok) toast.error(json.error ?? "Import CSV selhal.");
       else {
         setShowCsv(false);
-        showToast(`Naimportováno ${json.imported}, přeskočeno duplicit ${json.duplicates}, spárováno ${json.matchedCount}.`);
+        toast.success(`Naimportováno ${json.imported}, přeskočeno duplicit ${json.duplicates}, spárováno ${json.matchedCount}.`);
         router.refresh();
       }
     } finally {
@@ -190,9 +203,9 @@ export function FinanceClient({
       });
       const json = await res.json();
       if (!res.ok) {
-        showToast(json.error ?? "Automatické párování selhalo.");
+        toast.error(json.error ?? "Automatické párování selhalo.");
       } else {
-        showToast(`Automaticky spárováno ${json.matchedCount} pohybů podle VS a částky.`);
+        toast.success(`Automaticky spárováno ${json.matchedCount} pohybů podle VS a částky.`);
         router.refresh();
       }
     } finally {
@@ -203,7 +216,6 @@ export function FinanceClient({
   async function createVoucher(e: React.FormEvent) {
     e.preventDefault();
     setVoucherError("");
-    setToast("");
     const amountMinor = parseCzechAmountToMinor(voucherForm.amountCzk);
     if (amountMinor <= 0) {
       setVoucherError("Zadejte kladnou částku pokladního dokladu.");
@@ -233,7 +245,7 @@ export function FinanceClient({
           description: "",
           isInternalTransfer: false,
         }));
-        showToast(`Pokladní doklad ${json.number} byl vystaven.`);
+        toast.success(`Pokladní doklad ${json.number} byl vystaven.`);
         router.refresh();
       } else {
         setVoucherError(json.error ?? "Nepodařilo se vystavit pokladní doklad.");
@@ -245,19 +257,19 @@ export function FinanceClient({
     }
   }
 
-  async function stornoVoucher(v: CashVoucher) {
-    const reason = window.prompt(
-      `Důvod storna pokladního dokladu ${v.number} (povinný dle § 35 ZoÚ):`,
-      "Chybné zadání",
-    );
-    if (reason === null) return;
+  function openStornoDialog(v: CashVoucher) {
+    setStornoReason("Chybné zadání");
+    setStornoTarget(v);
+  }
+
+  async function stornoVoucher(v: CashVoucher, reason: string) {
+    setStornoTarget(null);
     const trimmed = reason.trim();
     if (!trimmed) {
       setVoucherError("Pro storno pokladního dokladu zadejte důvod.");
       return;
     }
     setVoucherError("");
-    setToast("");
     setBusy(true);
     try {
       const res = await fetch(
@@ -268,7 +280,7 @@ export function FinanceClient({
       if (!res.ok) {
         setVoucherError(json.error ?? "Storno pokladního dokladu selhalo.");
       } else {
-        showToast(`Pokladní doklad ${v.number} byl stornován.`);
+        toast.success(`Pokladní doklad ${v.number} byl stornován.`);
         router.refresh();
       }
     } catch {
@@ -330,19 +342,31 @@ export function FinanceClient({
       {tab === "bank" && (
         <div className="space-y-6">
           <div className="grid gap-4 border-t border-foreground pt-4 sm:grid-cols-2">
-            <label className="text-sm font-semibold">Účet pro import a ruční pohyby
-              <Select value={bankAccountId} onChange={(e) => setBankAccountId(e.target.value)}>
-                <option value="">Vyberte účet…</option>
-                {accounts.map((account) => <option key={account.id} value={account.id}>{account.label} · {account.accountNumber} · {account.currency}</option>)}
+            <div className="space-y-1.5">
+              <Label htmlFor="finance-bank-account">Účet pro import a ruční pohyby</Label>
+              <Select value={bankAccountId || NO_ACCOUNT} onValueChange={(v) => setBankAccountId(v === NO_ACCOUNT ? "" : v)}>
+                <SelectTrigger id="finance-bank-account">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_ACCOUNT}>Vyberte účet…</SelectItem>
+                  {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.label} · {account.accountNumber} · {account.currency}</SelectItem>)}
+                </SelectContent>
               </Select>
-            </label>
+            </div>
             <div className="text-sm text-muted-foreground">
               <p>Účty spravujete v <a className="underline" href="/nastaveni">Nastavení</a>. Import páruje příjmy automaticky v měně dokladu.</p>
-              <details className="mt-2"><summary className="cursor-pointer font-semibold">Příjem oznámení z banky</summary>
-                <p className="mt-2">Firemní endpoint pro Gmail bridge (vyžaduje API klíč z Nastavení → MCP &amp; API):</p>
-                <code className="block break-all text-xs mt-1">{inboundUrl}</code>
-                <p className="mt-2">Endpoint není e-mailová schránka. Gmail bridge musí být nejprve nastaven podle dokumentace. Účet příjemce musí patřit této firmě; každá měna se páruje samostatně.</p>
-              </details>
+              <Collapsible className="mt-2">
+                <CollapsibleTrigger className="group inline-flex cursor-pointer items-center gap-1 font-semibold">
+                  Příjem oznámení z banky
+                  <ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <p className="mt-2">Firemní endpoint pro Gmail bridge (vyžaduje API klíč z Nastavení → MCP &amp; API):</p>
+                  <code className="block break-all text-xs mt-1">{inboundUrl}</code>
+                  <p className="mt-2">Endpoint není e-mailová schránka. Gmail bridge musí být nejprve nastaven podle dokumentace. Účet příjemce musí patřit této firmě; každá měna se páruje samostatně.</p>
+                </CollapsibleContent>
+              </Collapsible>
             </div>
           </div>
           {showCsv && (
@@ -355,14 +379,15 @@ export function FinanceClient({
                   <p className="text-xs text-muted-foreground">
                     Vložte řádky z CSV (kladná částka = příjem, záporná = výdej):
                   </p>
-                  <label className="block text-sm font-semibold">Soubor CSV
-                    <Input type="file" accept=".csv,text/csv" disabled={busy} onChange={async (e) => {
+                  <div className="space-y-1.5">
+                    <Label htmlFor="finance-csv-file">Soubor CSV</Label>
+                    <Input id="finance-csv-file" type="file" accept=".csv,text/csv" disabled={busy} onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      if (file.size > 1_000_000) { showToast("CSV je příliš velké (max. 1 MB)."); return; }
-                      try { setCsvText(await file.text()); } catch { showToast("Soubor nelze načíst."); }
+                      if (file.size > 1_000_000) { toast.error("CSV je příliš velké (max. 1 MB)."); return; }
+                      try { setCsvText(await file.text()); } catch { toast.error("Soubor nelze načíst."); }
                     }} />
-                  </label>
+                  </div>
                   <Textarea
                     aria-label="Obsah CSV výpisu"
                     className="mono text-xs"
@@ -393,14 +418,18 @@ export function FinanceClient({
                 className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[130px_140px_130px_minmax(0,1fr)_145px_auto] items-center"
               >
                 <Select
-                  className="h-9"
                   value={txForm.direction}
-                  onChange={(e) =>
-                    setTxForm((p) => ({ ...p, direction: e.target.value as "credit" | "debit" }))
+                  onValueChange={(v) =>
+                    setTxForm((p) => ({ ...p, direction: v as "credit" | "debit" }))
                   }
                 >
-                  <option value="credit">Příjem (+)</option>
-                  <option value="debit">Výdej (−)</option>
+                  <SelectTrigger className="h-9" aria-label="Směr pohybu">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="credit">Příjem (+)</SelectItem>
+                    <SelectItem value="debit">Výdej (−)</SelectItem>
+                  </SelectContent>
                 </Select>
                 <Input
                   className="h-9 num text-right"
@@ -439,7 +468,7 @@ export function FinanceClient({
           </Card>
 
           <label className="flex items-center gap-2 text-sm font-semibold">
-            <input type="checkbox" checked={onlyUnmatched} onChange={(e) => setOnlyUnmatched(e.target.checked)} />
+            <Checkbox checked={onlyUnmatched} onCheckedChange={(c) => setOnlyUnmatched(c === true)} />
             Jen pohyby k ručnímu výběru ({unmatchedCount})
           </label>
           <Table responsive>
@@ -488,33 +517,44 @@ export function FinanceClient({
                       tx.direction === "credit" &&
                       unpaidInvoices.length > 0 ? (
                         <Select
-                          aria-label="Ručně spárovat s fakturou"
-                          className="h-8 w-52 ml-auto text-xs"
                           value=""
                           disabled={busy}
-                          onChange={async (e) => {
-                            if (!e.target.value) return;
-                            if (tx.possibleDuplicate && !window.confirm("Ověřili jste, že jde o samostatnou platbu, nikoli duplicitu?")) return;
+                          onValueChange={async (invoiceId) => {
+                            if (!invoiceId) return;
+                            if (
+                              tx.possibleDuplicate &&
+                              !(await confirm({
+                                title: "Spárovat možnou duplicitní platbu?",
+                                description: "Ověřili jste, že jde o samostatnou platbu, nikoli duplicitu?",
+                                confirmLabel: "Spárovat",
+                              }))
+                            ) {
+                              return;
+                            }
                             await runBankAction(
                               {
                                 kind: "pair_manual",
                                 transactionId: tx.id,
-                                invoiceId: e.target.value,
+                                invoiceId,
                               },
                               "Pohyb byl spárován s fakturou.",
                             );
                           }}
                         >
-                          <option value="">Spárovat s fakturou…</option>
+                          <SelectTrigger aria-label="Ručně spárovat s fakturou" className="h-8 w-52 ml-auto text-xs">
+                            <SelectValue placeholder="Spárovat s fakturou…" />
+                          </SelectTrigger>
+                          <SelectContent align="end">
                           {[...unpaidInvoices].filter((inv) => inv.currency.toUpperCase() === tx.currency.toUpperCase()).sort((a, b) => {
                             const ids = suggestions[tx.id]?.suggestions.map((s) => s.invoiceId) ?? [];
                             const position = (id: string) => ids.includes(id) ? ids.indexOf(id) : ids.length;
                             return position(a.id) - position(b.id);
                           }).map((inv) => (
-                            <option key={inv.id} value={inv.id}>
+                            <SelectItem key={inv.id} value={inv.id}>
                               {suggestions[tx.id]?.suggestions.some((s) => s.invoiceId === inv.id) ? "Návrh: " : ""}{inv.number} · {inv.customerName} ({formatCzk(inv.remainingMinor, { currency: inv.currency })})
-                            </option>
+                            </SelectItem>
                           ))}
+                          </SelectContent>
                         </Select>
                       ) : tx.matchStatus === "matched" ? (
                         <Button
@@ -525,9 +565,13 @@ export function FinanceClient({
                           disabled={busy}
                           onClick={async () => {
                             if (
-                              !window.confirm(
-                                "Zrušit spárování? Úhrada vzniklá z tohoto pohybu bude odebrána a doklad se vrátí do stavu k úhradě.",
-                              )
+                              !(await confirm({
+                                title: "Zrušit spárování?",
+                                description:
+                                  "Úhrada vzniklá z tohoto pohybu bude odebrána a doklad se vrátí do stavu k úhradě.",
+                                confirmLabel: "Zrušit spárování",
+                                destructive: true,
+                              }))
                             ) {
                               return;
                             }
@@ -548,16 +592,21 @@ export function FinanceClient({
               )}
             </TableBody>
           </Table>
-          <details className="border-t border-foreground pt-4">
-            <summary className="cursor-pointer font-semibold">Historie bankovních akcí (posledních 100)</summary>
+          <Collapsible className="border-t border-foreground pt-4">
+            <CollapsibleTrigger className="group inline-flex cursor-pointer items-center gap-1 font-semibold">
+              Historie bankovních akcí (posledních 100)
+              <ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+            </CollapsibleTrigger>
+            <CollapsibleContent>
             <Table><TableHeader><TableRow><TableHead>Čas</TableHead><TableHead>Akce</TableHead><TableHead>Podrobnosti</TableHead></TableRow></TableHeader>
               <TableBody>{audit.map((event) => <TableRow key={event.id}>
                 <TableCell className="num whitespace-nowrap">{new Date(event.createdAt).toLocaleString("cs-CZ")}</TableCell>
                 <TableCell>{{ imported: "Import", matched_auto: "Automatické spárování", matched_manual: "Ruční spárování", matched_purchase: "Spárování nákupu", unpaired: "Zrušení párování", payment_reversed: "Odebrání úhrady", deleted: "Smazání pohybu" }[event.action] ?? event.action}</TableCell>
-                <TableCell><details><summary className="cursor-pointer text-xs">Zobrazit záznam</summary><p className="text-xs break-all">{event.actor} · {event.transactionId}</p><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(JSON.parse(event.detailJson), null, 2)}</pre></details></TableCell>
+                <TableCell><Collapsible><CollapsibleTrigger className="group inline-flex cursor-pointer items-center gap-1 text-xs">Zobrazit záznam<ChevronDown className="size-3 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" /></CollapsibleTrigger><CollapsibleContent><p className="text-xs break-all">{event.actor} · {event.transactionId}</p><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(JSON.parse(event.detailJson), null, 2)}</pre></CollapsibleContent></Collapsible></TableCell>
               </TableRow>)}</TableBody>
             </Table>
-          </details>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
       )}
 
@@ -584,12 +633,17 @@ export function FinanceClient({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <Select
                     value={voucherForm.direction}
-                    onChange={(e) =>
-                      setVoucherForm((p) => ({ ...p, direction: e.target.value as "in" | "out" }))
+                    onValueChange={(v) =>
+                      setVoucherForm((p) => ({ ...p, direction: v as "in" | "out" }))
                     }
                   >
-                    <option value="in">Příjmový pokladní doklad (PPD)</option>
-                    <option value="out">Výdajový pokladní doklad (VPD)</option>
+                    <SelectTrigger aria-label="Typ pokladního dokladu">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="in">Příjmový pokladní doklad (PPD)</SelectItem>
+                      <SelectItem value="out">Výdajový pokladní doklad (VPD)</SelectItem>
+                    </SelectContent>
                   </Select>
                   <Input
                     className="num text-right"
@@ -623,11 +677,10 @@ export function FinanceClient({
                 </div>
                 {canRecordInternalTransfer && (
                   <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={voucherForm.isInternalTransfer}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
+                      onCheckedChange={(c) => {
+                        const checked = c === true;
                         setVoucherForm((p) => ({
                           ...p,
                           isInternalTransfer: checked,
@@ -699,14 +752,15 @@ export function FinanceClient({
                     </TableCell>
                     <TableCell className="text-right">
                       {v.status !== "cancelled" ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="link"
                           disabled={busy}
-                          className="text-xs text-destructive underline underline-offset-4 cursor-pointer"
-                          onClick={() => void stornoVoucher(v)}
+                          className="h-auto p-0 text-xs font-normal text-destructive"
+                          onClick={() => openStornoDialog(v)}
                         >
                           Stornovat
-                        </button>
+                        </Button>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}
@@ -759,11 +813,39 @@ export function FinanceClient({
         </Table>
       )}
 
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+      <Dialog open={stornoTarget !== null} onOpenChange={(open) => !open && setStornoTarget(null)}>
+        <DialogContent>
+          <form
+            className="grid gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (stornoTarget) void stornoVoucher(stornoTarget, stornoReason);
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Stornovat pokladní doklad {stornoTarget?.number}?</DialogTitle>
+              <DialogDescription>Důvod storna je povinný dle § 35 ZoÚ.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor="voucher-storno-reason">Důvod storna</Label>
+              <Input
+                id="voucher-storno-reason"
+                autoFocus
+                value={stornoReason}
+                onChange={(e) => setStornoReason(e.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setStornoTarget(null)}>
+                Zrušit
+              </Button>
+              <Button type="submit" variant="destructive" disabled={busy}>
+                Stornovat
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

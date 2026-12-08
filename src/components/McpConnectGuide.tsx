@@ -1,7 +1,8 @@
 "use client";
 
-import { Copy } from "lucide-react";
+import { ChevronDown, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   MCP_API_KEY_ENV,
   MCP_CLAUDE_CODE_COMMAND,
@@ -108,12 +109,18 @@ export function McpConnectGuide({ onToast }: { onToast: (message: string) => voi
             Vložte ho asistentovi: připojí se, řekne vám, co umí, a bez vašeho potvrzení nic nevystaví.
           </span>
         </div>
-        <details className="mt-2 text-xs">
-          <summary className="cursor-pointer text-muted-foreground">Zobrazit prompt</summary>
-          <pre className="mono mt-2 whitespace-pre-wrap rounded-[3px] border border-border bg-card p-3 leading-relaxed">
-            {MCP_CONNECT_PROMPT}
-          </pre>
-        </details>
+        <Collapsible className="mt-2 text-xs">
+          <CollapsibleTrigger className="group inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground">
+            Zobrazit prompt
+            <ChevronDown className="size-3.5 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+          </CollapsibleTrigger>
+          {/* forceMount: prompt zůstává v DOM (skrytý atributem hidden), stejně jako u <details>. */}
+          <CollapsibleContent forceMount>
+            <pre className="mono mt-2 whitespace-pre-wrap rounded-[3px] border border-border bg-card p-3 leading-relaxed">
+              {MCP_CONNECT_PROMPT}
+            </pre>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     </div>
   );

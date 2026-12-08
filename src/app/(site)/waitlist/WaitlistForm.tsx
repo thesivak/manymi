@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 type Status = "idle" | "sending" | "done" | "error";
 
@@ -46,19 +48,19 @@ export function WaitlistForm() {
     <form className="lp-form" onSubmit={onSubmit} noValidate={false}>
       <label className="lp-field">
         <span>E-mail</span>
-        <input type="email" name="email" required autoComplete="email" placeholder="vy@firma.cz" />
+        <Input type="email" name="email" required autoComplete="email" placeholder="vy@firma.cz" />
       </label>
       <label className="lp-field">
         <span>
           Jméno <em>— volitelné</em>
         </span>
-        <input type="text" name="name" autoComplete="name" maxLength={120} />
+        <Input type="text" name="name" autoComplete="name" maxLength={120} />
       </label>
       <label className="lp-field">
         <span>
           Firma nebo IČO <em>— volitelné</em>
         </span>
-        <input type="text" name="company" autoComplete="organization" maxLength={160} />
+        <Input type="text" name="company" autoComplete="organization" maxLength={160} />
       </label>
       <label className="lp-hp" aria-hidden="true">
         Web
@@ -69,9 +71,9 @@ export function WaitlistForm() {
           {error}
         </p>
       )}
-      <button className="btn btn--primary btn--lg lp-form__submit" type="submit" disabled={status === "sending"}>
+      <Button className="lp-form__submit" size="lg" type="submit" disabled={status === "sending"}>
         {status === "sending" ? "Odesílám…" : "Připojit se na waitlist"}
-      </button>
+      </Button>
       <p className="lp-form__note">
         E-mail použijeme jen k pozvání do bety. Podrobnosti v{" "}
         <Link href="/ochrana-osobnich-udaju">zásadách ochrany osobních údajů</Link>.

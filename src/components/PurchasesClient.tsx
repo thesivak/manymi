@@ -3,15 +3,18 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search } from "lucide-react";
+import { toast } from "sonner";
 import { addDaysIso, todayIso, validateIco } from "@/lib/domain/czech";
 import { formatCzk, formatDateCz, parseCzechAmountToMinor } from "@/lib/domain/money";
 import type { InboxExtractedData } from "@/lib/domain/bank-and-inbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -58,11 +61,11 @@ export function PurchasesClient({
   initialInbox: InboxRow[];
 }) {
   const router = useRouter();
+  const confirm = useConfirm();
   const [tab, setTab] = useState<"received_invoice" | "receipt" | "inbox">("received_invoice");
   const [inbox, setInbox] = useState<InboxRow[]>(initialInbox);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
   const today = todayIso();
 
   useEffect(() => {
@@ -87,11 +90,6 @@ export function PurchasesClient({
     paid: false,
   });
 
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3200);
-  }
-
   const received = initialPurchases.filter((p) => p.docType === "received_invoice");
   const receipts = initialPurchases.filter((p) => p.docType === "receipt");
   const activeList = tab === "receipt" ? receipts : received;
@@ -99,14 +97,14 @@ export function PurchasesClient({
   async function lookupSupplierAres() {
     const check = validateIco(form.supplierIco);
     if (!check.valid) {
-      showToast(check.error ?? "Neplatné IČO.");
+      toast.error(check.error ?? "Neplatné IČO.");
       return;
     }
     try {
       const res = await fetch(`/api/ares/${check.normalized}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Dodavatel nebyl v ARES nalezen.");
+        toast.error(json.error ?? "Dodavatel nebyl v ARES nalezen.");
         return;
       }
       setForm((p) => ({
@@ -118,9 +116,9 @@ export function PurchasesClient({
         supplierCity: json.data.city || "",
         supplierZip: json.data.zip || "",
       }));
-      showToast(`Dodavatel ${json.data.name} načten z ARES.`);
+      toast.success(`Dodavatel ${json.data.name} načten z ARES.`);
     } catch {
-      showToast("Chyba spojení s ARES.");
+      toast.error("Chyba spojení s ARES.");
     }
   }
 
@@ -128,7 +126,7 @@ export function PurchasesClient({
     e.preventDefault();
     const baseMinor = parseCzechAmountToMinor(form.baseCzk);
     if (!form.supplierName.trim() || baseMinor <= 0) {
-      showToast("Vyplňte dodavatele a kladnou částku bez DPH.");
+      toast.error("Vyplňte dodavatele a kladnou částku bez DPH.");
       return;
     }
     setBusy(true);
@@ -158,7 +156,7 @@ export function PurchasesClient({
         }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) showToast(json.error ?? "Nepodařilo se uložit doklad.");
+      if (!res.ok) toast.error(json.error ?? "Nepodařilo se uložit doklad.");
       else {
         setShowForm(false);
         const resetToday = todayIso();
@@ -179,11 +177,11 @@ export function PurchasesClient({
           vatRate: 21,
           paid: false,
         });
-        showToast(`Doklad ${json.number} byl uložen.`);
+        toast.success(`Doklad ${json.number} byl uložen.`);
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem.");
+      toast.error("Chyba spojení se serverem.");
     } finally {
       setBusy(false);
     }
@@ -196,7 +194,7 @@ export function PurchasesClient({
       fd.append("file", file);
       const res = await fetch("/api/inbox", { method: "POST", body: fd });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) showToast(json.error ?? "Nahrání selhalo.");
+      if (!res.ok) toast.error(json.error ?? "Nahrání selhalo.");
       else {
         if (json.id && json.extracted) {
           setInbox((prev) => [
@@ -211,11 +209,11 @@ export function PurchasesClient({
             ...prev.filter((item) => item.id !== json.id),
           ]);
         }
-        showToast(`Soubor ${file.name} byl nahrán a vytěžen.`);
+        toast.success(`Soubor ${file.name} byl nahrán a vytěžen.`);
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení při nahrávání souboru.");
+      toast.error("Chyba spojení při nahrávání souboru.");
     } finally {
       setBusy(false);
     }
@@ -348,14 +346,17 @@ export function PurchasesClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="p-vat">Sazba DPH</Label>
                   <Select
-                    id="p-vat"
-                    className="num"
-                    value={form.vatRate}
-                    onChange={(e) => setForm((p) => ({ ...p, vatRate: Number(e.target.value) }))}
+                    value={String(form.vatRate)}
+                    onValueChange={(v) => setForm((p) => ({ ...p, vatRate: Number(v) }))}
                   >
-                    <option value={21}>21 %</option>
-                    <option value={12}>12 %</option>
-                    <option value={0}>0 %</option>
+                    <SelectTrigger id="p-vat" className="num">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="21">21 %</SelectItem>
+                      <SelectItem value="12">12 %</SelectItem>
+                      <SelectItem value="0">0 %</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               </div>
@@ -402,10 +403,9 @@ export function PurchasesClient({
                 </Button>
                 {tab === "received_invoice" && (
                   <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.paid}
-                      onChange={(e) => setForm((p) => ({ ...p, paid: e.target.checked }))}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, paid: c === true }))}
                     />
                     Již uhrazeno
                   </label>
@@ -492,9 +492,10 @@ export function PurchasesClient({
                     <TableCell className="text-right">
                       {item.status !== "processed" && (
                         <div className="inline-flex items-center gap-3 text-xs">
-                          <button
+                          <Button
                             type="button"
-                            className="font-semibold underline underline-offset-4 cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs"
                             disabled={busy}
                             onClick={async () => {
                               setBusy(true);
@@ -509,23 +510,24 @@ export function PurchasesClient({
                                 });
                                 const json = await res.json().catch(() => ({}));
                                 if (!res.ok) {
-                                  showToast(json.error ?? "Převod na přijatou fakturu se nezdařil.");
+                                  toast.error(json.error ?? "Převod na přijatou fakturu se nezdařil.");
                                   return;
                                 }
-                                showToast(`Vytvořena přijatá faktura ${json.number}.`);
+                                toast.success(`Vytvořena přijatá faktura ${json.number}.`);
                                 router.refresh();
                               } catch {
-                                showToast("Chyba spojení se serverem.");
+                                toast.error("Chyba spojení se serverem.");
                               } finally {
                                 setBusy(false);
                               }
                             }}
                           >
                             Na přijatou fakturu
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
+                            variant="ghost"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
                             disabled={busy}
                             onClick={async () => {
                               setBusy(true);
@@ -537,20 +539,20 @@ export function PurchasesClient({
                                 });
                                 const json = await res.json().catch(() => ({}));
                                 if (!res.ok) {
-                                  showToast(json.error ?? "Převod na účtenku se nezdařil.");
+                                  toast.error(json.error ?? "Převod na účtenku se nezdařil.");
                                   return;
                                 }
-                                showToast(`Vytvořena účtenka ${json.number ?? ""}.`.trim());
+                                toast.success(`Vytvořena účtenka ${json.number ?? ""}.`.trim());
                                 router.refresh();
                               } catch {
-                                showToast("Chyba spojení se serverem.");
+                                toast.error("Chyba spojení se serverem.");
                               } finally {
                                 setBusy(false);
                               }
                             }}
                           >
                             Na účtenku
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </TableCell>
@@ -634,9 +636,10 @@ export function PurchasesClient({
                     ) : (
                       <div className="inline-flex items-center gap-3 text-xs">
                         {!isPaid && (
-                          <button
+                          <Button
                             type="button"
-                            className="font-semibold underline underline-offset-4 cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs"
                             onClick={async () => {
                               try {
                                 const res = await fetch("/api/purchases", {
@@ -646,43 +649,52 @@ export function PurchasesClient({
                                 });
                                 if (!res.ok) {
                                   const json = await res.json().catch(() => ({}));
-                                  showToast(json.error ?? "Doklad se nepodařilo označit jako uhrazený.");
+                                  toast.error(json.error ?? "Doklad se nepodařilo označit jako uhrazený.");
                                   router.refresh();
                                   return;
                                 }
-                                showToast(`Doklad ${p.number} označen jako uhrazený.`);
+                                toast.success(`Doklad ${p.number} označen jako uhrazený.`);
                                 router.refresh();
                               } catch {
-                                showToast("Chyba spojení se serverem.");
+                                toast.error("Chyba spojení se serverem.");
                               }
                             }}
                           >
                             Uhradit
-                          </button>
+                          </Button>
                         )}
-                        <button
+                        <Button
                           type="button"
-                          className="text-muted-foreground hover:text-destructive cursor-pointer"
+                          variant="ghost"
+                          className="h-auto p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-destructive"
                           onClick={async () => {
-                            if (!window.confirm(`Opravdu chcete stornovat doklad ${p.number}?`)) return;
+                            if (
+                              !(await confirm({
+                                title: `Stornovat doklad ${p.number}?`,
+                                confirmLabel: "Stornovat",
+                                destructive: true,
+                              }))
+                            ) {
+                              return;
+                            }
                             try {
                               const res = await fetch(`/api/purchases?id=${encodeURIComponent(p.id)}`, {
                                 method: "DELETE",
                               });
                               const json = await res.json().catch(() => ({}));
                               if (!res.ok) {
-                                showToast(json.error ?? "Doklad se nepodařilo stornovat.");
+                                toast.error(json.error ?? "Doklad se nepodařilo stornovat.");
                                 return;
                               }
-                              showToast(`Doklad ${p.number} byl stornován.`);
+                              toast.success(`Doklad ${p.number} byl stornován.`);
                               router.refresh();
                             } catch {
-                              showToast("Chyba spojení se serverem.");
+                              toast.error("Chyba spojení se serverem.");
                             }
                           }}
                         >
                           Stornovat
-                        </button>
+                        </Button>
                       </div>
                     )}
                   </TableCell>
@@ -691,12 +703,6 @@ export function PurchasesClient({
             })}
           </TableBody>
         </Table>
-      )}
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
       )}
     </div>
   );

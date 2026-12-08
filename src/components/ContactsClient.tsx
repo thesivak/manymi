@@ -4,11 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Plus, Search, X } from "lucide-react";
+import { toast } from "sonner";
 import { validateIco } from "@/lib/domain/czech";
 import { formatCzk, formatDateCz } from "@/lib/domain/money";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -107,12 +109,7 @@ export function ContactsClient({
   const [aresLoading, setAresLoading] = useState(false);
   const [aresMsg, setAresMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState("");
-
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3200);
-  }
+  const confirm = useConfirm();
 
   const vatCount = initialContacts.filter((c) => c.vatPayer).length;
   const nonVatCount = initialContacts.length - vatCount;
@@ -235,7 +232,7 @@ export function ContactsClient({
         return;
       }
       setShowForm(false);
-      showToast(isEdit ? "Kontakt byl upraven." : `Kontakt ${form.name} byl přidán.`);
+      toast.success(isEdit ? "Kontakt byl upraven." : `Kontakt ${form.name} byl přidán.`);
       router.refresh();
     } catch {
       setAresMsg({ ok: false, text: "Chyba spojení se serverem." });
@@ -245,18 +242,26 @@ export function ContactsClient({
   }
 
   async function handleDelete(c: ContactListItem) {
-    if (!window.confirm(`Opravdu chcete odstranit kontakt ${c.name}?`)) return;
+    if (
+      !(await confirm({
+        title: "Odstranit kontakt?",
+        description: `Opravdu chcete odstranit kontakt ${c.name}?`,
+        confirmLabel: "Odstranit",
+        destructive: true,
+      }))
+    )
+      return;
     try {
       const res = await fetch(`/api/contacts/${c.id}`, { method: "DELETE" });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Kontakt se nepodařilo odstranit.");
+        toast.error(json.error ?? "Kontakt se nepodařilo odstranit.");
         return;
       }
-      showToast(`Kontakt ${c.name} byl odstraněn.`);
+      toast.success(`Kontakt ${c.name} byl odstraněn.`);
       router.refresh();
     } catch {
-      showToast("Chyba spojení se serverem.");
+      toast.error("Chyba spojení se serverem.");
     }
   }
 
@@ -584,32 +589,28 @@ export function ContactsClient({
                     >
                       Fakturovat
                     </Link>
-                    <button
+                    <Button
                       type="button"
-                      className="text-muted-foreground hover:text-foreground cursor-pointer"
+                      variant="link"
+                      className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-foreground hover:opacity-100"
                       onClick={() => openEdit(c)}
                     >
                       Upravit
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="text-muted-foreground hover:text-destructive cursor-pointer"
-                      onClick={() => handleDelete(c)}
+                      variant="link"
+                      className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
+                      onClick={() => void handleDelete(c)}
                     >
                       Smazat
-                    </button>
+                    </Button>
                   </div>
                 </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
-      )}
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
       )}
     </div>
   );

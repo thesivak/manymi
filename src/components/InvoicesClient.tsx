@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Download, Plus } from "lucide-react";
+import { ArrowUpDown, ChevronDown, Download, Plus } from "lucide-react";
+import { toast } from "sonner";
 import {
   DOC_TYPE_LABELS,
   formatCzk,
@@ -23,7 +24,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -33,11 +48,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { StatusBadge } from "./StatusBadge";
 import { RecurringInvoicesPanel } from "./RecurringInvoicesPanel";
 
 /** Kolik řádků tabulky vykreslit najednou (další po kliknutí na „Zobrazit další“). */
 const ROWS_PAGE_SIZE = 100;
+
+/** Sortable column headers keep the table-head typography (11px, uppercase, muted). */
+const SORT_HEAD_BUTTON_CLASS =
+  "h-auto p-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-inherit no-underline hover:text-foreground hover:opacity-100";
 
 export interface InvoiceListRow {
   id: string;
@@ -156,7 +176,6 @@ export function InvoicesClient({
   const [deleteTemplateTarget, setDeleteTemplateTarget] = useState<InvoiceTemplate | null>(null);
   const [deleteDraftTarget, setDeleteDraftTarget] = useState<InvoiceListRow | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [toast, setToast] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -173,11 +192,6 @@ export function InvoicesClient({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3200);
-  }
 
   const sectionCounts = useMemo(() => {
     const map: Record<SectionTab, number> = {
@@ -306,7 +320,7 @@ export function InvoicesClient({
       const json = await res.json();
       if (res.ok) {
         setSelectedIds(new Set());
-        showToast(
+        toast.success(
           action === "mark_paid"
             ? `Označeno jako zaplacené: ${json.count} dokladů.`
             : `Příznak exportu smazán u ${json.count} dokladů.`,
@@ -333,10 +347,10 @@ export function InvoicesClient({
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        showToast(`Doklad ${row.number} byl označen jako zaplacený.`);
+        toast.success(`Doklad ${row.number} byl označen jako zaplacený.`);
         router.refresh();
       } else {
-        showToast(json.error ?? "Doklad se nepodařilo označit jako zaplacený.");
+        toast.error(json.error ?? "Doklad se nepodařilo označit jako zaplacený.");
       }
     } finally {
       setBusyId(null);
@@ -346,7 +360,7 @@ export function InvoicesClient({
   async function sendQuickReminder(row: InvoiceListRow) {
     const email = row.customerEmail?.trim();
     if (!email) {
-      showToast(`Odběratel faktury ${row.number} nemá e-mail. Doplňte ho v kontaktech nebo pošlete upomínku z detailu.`);
+      toast.error(`Odběratel faktury ${row.number} nemá e-mail. Doplňte ho v kontaktech nebo pošlete upomínku z detailu.`);
       return;
     }
     setBusyId(row.id);
@@ -361,11 +375,11 @@ export function InvoicesClient({
         }),
       });
       if (res.ok) {
-        showToast(`Upomínka k ${row.number} byla zařazena k odeslání na ${email}.`);
+        toast.success(`Upomínka k ${row.number} byla zařazena k odeslání na ${email}.`);
         router.refresh();
       } else {
         const json = (await res.json().catch(() => ({}))) as { error?: string };
-        showToast(json.error ?? "Upomínku se nepodařilo odeslat.");
+        toast.error(json.error ?? "Upomínku se nepodařilo odeslat.");
       }
     } finally {
       setBusyId(null);
@@ -386,23 +400,28 @@ export function InvoicesClient({
         <div className="actions">
           {isDocumentSection && (
             <>
-              <details className="list-export">
-                <summary>Exportovat</summary>
-                <div>
-                  <Button asChild variant="ghost" size="sm">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm">
+                    Exportovat
+                    <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <DropdownMenuItem asChild>
                     <a href="/api/exports?format=csv">
-                      <Download className="size-3.5" />
+                      <Download />
                       Export CSV
                     </a>
-                  </Button>
-                  <Button asChild variant="ghost" size="sm">
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
                     <a href="/api/exports?format=pohoda">
-                      <Download className="size-3.5" />
+                      <Download />
                       Pohoda XML
                     </a>
-                  </Button>
-                </div>
-              </details>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               {section !== "invoice" && (
                 <Button asChild variant="outline" size="sm">
                   <Link href={`/faktury/nova?docType=${section}`}>
@@ -451,22 +470,32 @@ export function InvoicesClient({
                 /
               </span>
             )}
-            <label className="list-sort">
-              <span className="sr-only">Řadit podle</span>
-              <select aria-label="Řadit doklady" value={`${sortBy}:${sortDir}`}
-                onChange={(event) => {
-                  const [column, direction] = event.target.value.split(":");
+            <div className="list-sort">
+              <Select
+                value={`${sortBy}:${sortDir}`}
+                onValueChange={(value) => {
+                  const [column, direction] = value.split(":");
                   setSortBy(column as typeof sortBy);
                   setSortDir(direction as typeof sortDir);
-                }}>
-                <option value="issueDate:desc">Vystaveno · nejnovější</option>
-                <option value="issueDate:asc">Vystaveno · nejstarší</option>
-                <option value="dueDate:asc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejbližší</option>
-                <option value="dueDate:desc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejpozdější</option>
-                <option value="totalMinor:desc">Částka · nejvyšší</option>
-                <option value="totalMinor:asc">Částka · nejnižší</option>
-              </select>
-            </label>
+                }}
+              >
+                <SelectTrigger
+                  aria-label="Řadit doklady"
+                  className="w-auto max-[560px]:w-11 max-[560px]:justify-center max-[560px]:px-0 max-[560px]:[&>span]:sr-only max-[560px]:[&>svg:last-child]:hidden"
+                >
+                  <ArrowUpDown className="hidden size-4 shrink-0 max-[560px]:block" aria-hidden="true" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="issueDate:desc">Vystaveno · nejnovější</SelectItem>
+                  <SelectItem value="issueDate:asc">Vystaveno · nejstarší</SelectItem>
+                  <SelectItem value="dueDate:asc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejbližší</SelectItem>
+                  <SelectItem value="dueDate:desc">{section === "quote" ? "Platnost do" : "Splatnost"} · nejpozdější</SelectItem>
+                  <SelectItem value="totalMinor:desc">Částka · nejvyšší</SelectItem>
+                  <SelectItem value="totalMinor:asc">Částka · nejnižší</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         )}
       </div>
@@ -480,7 +509,7 @@ export function InvoicesClient({
           bankAccounts={bankAccounts}
           catalogItems={catalogItems}
           company={company}
-          onToast={showToast}
+          onToast={toast}
         />
       )}
 
@@ -531,13 +560,14 @@ export function InvoicesClient({
                           >
                             Použít šablonu
                           </Link>
-                          <button
+                          <Button
                             type="button"
-                            className="text-muted-foreground hover:text-destructive cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                             onClick={() => setDeleteTemplateTarget(t)}
                           >
                             Smazat
-                          </button>
+                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -553,23 +583,21 @@ export function InvoicesClient({
       {isDocumentSection && (
         <>
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-4">
-            <div className="status-filters flex gap-4">
+            <ToggleGroup
+              type="single"
+              variant="default"
+              size="sm"
+              aria-label="Filtrovat podle stavu"
+              className="status-filters gap-1"
+              value={filter}
+              onValueChange={(v) => v && setFilter(v as StatusFilter)}
+            >
               {STATUS_FILTERS.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  className={`text-xs transition-colors cursor-pointer ${
-                    filter === f.key
-                      ? "font-semibold text-foreground underline underline-offset-4"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                  aria-pressed={filter === f.key}
-                  onClick={() => setFilter(f.key)}
-                >
-                  {f.label} <span className="text-muted-foreground num">({statusCounts[f.key]})</span>
-                </button>
+                <ToggleGroupItem key={f.key} value={f.key}>
+                  {f.label} <span className="num opacity-70">({statusCounts[f.key]})</span>
+                </ToggleGroupItem>
               ))}
-            </div>
+            </ToggleGroup>
 
             {selectedIds.size > 0 && (
               <div className="list-bulk-actions flex flex-wrap items-center gap-3">
@@ -596,10 +624,20 @@ export function InvoicesClient({
           </div>
 
           <div className="summary-strip num">
-            <label className="list-select-all">
-              <input type="checkbox" aria-label="Vybrat všechny doklady"
-                checked={filtered.length > 0 && filtered.every((row) => selectedIds.has(row.id))}
-                onChange={(event) => setSelectedIds(event.target.checked ? new Set(filtered.map((row) => row.id)) : new Set())} />
+            <label className="list-select-all gap-2">
+              <Checkbox
+                aria-label="Vybrat všechny doklady"
+                checked={
+                  filtered.length > 0 && filtered.every((row) => selectedIds.has(row.id))
+                    ? true
+                    : filtered.some((row) => selectedIds.has(row.id))
+                      ? "indeterminate"
+                      : false
+                }
+                onCheckedChange={(checked) =>
+                  setSelectedIds(checked === true ? new Set(filtered.map((row) => row.id)) : new Set())
+                }
+              />
               Vybrat vše
             </label>
             <span>
@@ -654,12 +692,17 @@ export function InvoicesClient({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-9 pr-0">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label="Vybrat vše"
-                      checked={filtered.length > 0 && selectedIds.size === filtered.length}
-                      onChange={(e) => {
-                        if (e.target.checked) setSelectedIds(new Set(filtered.map((f) => f.id)));
+                      checked={
+                        filtered.length > 0 && selectedIds.size === filtered.length
+                          ? true
+                          : selectedIds.size > 0
+                            ? "indeterminate"
+                            : false
+                      }
+                      onCheckedChange={(checked) => {
+                        if (checked === true) setSelectedIds(new Set(filtered.map((f) => f.id)));
                         else setSelectedIds(new Set());
                       }}
                     />
@@ -667,32 +710,35 @@ export function InvoicesClient({
                   <TableHead>Číslo</TableHead>
                   <TableHead>Odběratel</TableHead>
                   <TableHead aria-label="Vystaveno" aria-sort={sortBy === "issueDate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
-                    <button
+                    <Button
                       type="button"
+                      variant="link"
                       onClick={() => toggleSort("issueDate")}
-                      className="cursor-pointer font-semibold uppercase tracking-[0.06em]"
+                      className={SORT_HEAD_BUTTON_CLASS}
                     >
                       Vystaveno {sortBy === "issueDate" ? (sortDir === "asc" ? "↑" : "↓") : ""}
-                    </button>
+                    </Button>
                   </TableHead>
                   <TableHead aria-label={section === "quote" ? "Platnost do" : "Splatnost"} aria-sort={sortBy === "dueDate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
-                    <button
+                    <Button
                       type="button"
+                      variant="link"
                       onClick={() => toggleSort("dueDate")}
-                      className="cursor-pointer font-semibold uppercase tracking-[0.06em]"
+                      className={SORT_HEAD_BUTTON_CLASS}
                     >
                       {section === "quote" ? "Platnost do" : "Splatnost"}{" "}
                       {sortBy === "dueDate" ? (sortDir === "asc" ? "↑" : "↓") : ""}
-                    </button>
+                    </Button>
                   </TableHead>
                   <TableHead className="text-right" aria-label="Částka" aria-sort={sortBy === "totalMinor" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
-                    <button
+                    <Button
                       type="button"
+                      variant="link"
                       onClick={() => toggleSort("totalMinor")}
-                      className="cursor-pointer font-semibold uppercase tracking-[0.06em]"
+                      className={SORT_HEAD_BUTTON_CLASS}
                     >
                       Částka {sortBy === "totalMinor" ? (sortDir === "asc" ? "↑" : "↓") : ""}
-                    </button>
+                    </Button>
                   </TableHead>
                   <TableHead>Stav</TableHead>
                   <TableHead className="text-right">Akce</TableHead>
@@ -702,11 +748,10 @@ export function InvoicesClient({
                 {visibleRows.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="pr-0">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         aria-label={`Vybrat ${row.number}`}
                         checked={selectedIds.has(row.id)}
-                        onChange={() => toggleSelect(row.id)}
+                        onCheckedChange={() => toggleSelect(row.id)}
                       />
                     </TableCell>
                     <TableCell className="num whitespace-nowrap">
@@ -780,38 +825,41 @@ export function InvoicesClient({
                             >
                               Dokončit
                             </Link>
-                            <button
+                            <Button
                               type="button"
-                              className="text-muted-foreground hover:text-destructive cursor-pointer"
+                              variant="link"
+                              className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                               disabled={busyId === row.id}
                               onClick={() => setDeleteDraftTarget(row)}
                             >
                               Smazat
-                            </button>
+                            </Button>
                           </>
                         ) : (
                           <>
                             {row.status === "issued" &&
                               row.docType !== "quote" &&
                               row.derived.remainingMinor > 0 && (
-                                <button
+                                <Button
                                   type="button"
-                                  className="text-muted-foreground hover:text-foreground cursor-pointer"
+                                  variant="link"
+                                  className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-foreground hover:opacity-100"
                                   disabled={busyId === row.id}
                                   onClick={() => markFullyPaid(row)}
                                 >
                                   Označit zaplacené
-                                </button>
+                                </Button>
                               )}
                             {row.derived.derived === "overdue" && row.totalMinor > 0 && (
-                              <button
+                              <Button
                                 type="button"
-                                className="font-semibold underline underline-offset-4 cursor-pointer"
+                                variant="link"
+                                className="h-auto p-0 text-xs"
                                 disabled={busyId === row.id}
                                 onClick={() => sendQuickReminder(row)}
                               >
                                 Upomenout
-                              </button>
+                              </Button>
                             )}
                           </>
                         )}
@@ -878,11 +926,11 @@ export function InvoicesClient({
             });
             if (!res.ok) {
               const d = await res.json().catch(() => ({}));
-              showToast(d.error ?? "Šablonu se nepodařilo smazat.");
+              toast.error(d.error ?? "Šablonu se nepodařilo smazat.");
               return;
             }
             setDeleteTemplateTarget(null);
-            showToast("Šablona odstraněna.");
+            toast.success("Šablona odstraněna.");
             router.refresh();
           } finally {
             setBusyId(null);
@@ -915,23 +963,17 @@ export function InvoicesClient({
             });
             if (!res.ok) {
               const d = await res.json().catch(() => ({}));
-              showToast(d.error ?? "Koncept se nepodařilo smazat.");
+              toast.error(d.error ?? "Koncept se nepodařilo smazat.");
               return;
             }
             setDeleteDraftTarget(null);
-            showToast("Koncept byl smazán.");
+            toast.success("Koncept byl smazán.");
             router.refresh();
           } finally {
             setBusyId(null);
           }
         }}
       />
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
     </div>
   );
 }

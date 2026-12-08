@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import type { Company } from "@/db/schema";
 
@@ -349,14 +349,18 @@ export function CompanyOnboardingGuide({ company }: CompanyOnboardingGuideProps)
                     <div className="space-y-1.5">
                       <Label htmlFor="onb-vat">Režim DPH</Label>
                       <Select
-                        id="onb-vat"
                         value={vatMode}
-                        onChange={(e) => setVatMode(e.target.value as VatMode)}
+                        onValueChange={(v) => setVatMode(v as VatMode)}
                       >
-                        <option value="none">Neplátce DPH</option>
-                        <option value="identified">Identifikovaná osoba</option>
-                        <option value="monthly">Plátce DPH (měsíční)</option>
-                        <option value="quarterly">Plátce DPH (čtvrtletní)</option>
+                        <SelectTrigger id="onb-vat">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">Neplátce DPH</SelectItem>
+                          <SelectItem value="identified">Identifikovaná osoba</SelectItem>
+                          <SelectItem value="monthly">Plátce DPH (měsíční)</SelectItem>
+                          <SelectItem value="quarterly">Plátce DPH (čtvrtletní)</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                   </div>

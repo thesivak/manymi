@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
+import { toast } from "sonner";
 import {
   formatCzk,
   formatDateCz,
@@ -13,9 +14,17 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -62,7 +71,7 @@ export function CatalogClient({
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
+  const confirm = useConfirm();
   const [formError, setFormError] = useState("");
 
   const [form, setForm] = useState({
@@ -83,11 +92,6 @@ export function CatalogClient({
     quantity: "1",
     note: "",
   });
-
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3200);
-  }
 
   function openNewItem() {
     setEditingId(null);
@@ -175,7 +179,7 @@ export function CatalogClient({
         trackStock: false,
         initialStock: "0",
       });
-      showToast(editingId ? "Položka ceníku byla upravena." : "Položka byla přidána do ceníku.");
+      toast.success(editingId ? "Položka ceníku byla upravena." : "Položka byla přidána do ceníku.");
       router.refresh();
     } catch {
       setFormError("Chyba spojení se serverem.");
@@ -213,7 +217,7 @@ export function CatalogClient({
       });
       if (res.ok) {
         setMoveForm((p) => ({ ...p, catalogItemId: effectiveItemId, note: "", quantity: "1" }));
-        showToast("Skladový pohyb byl zapsán.");
+        toast.success("Skladový pohyb byl zapsán.");
         router.refresh();
       }
     } finally {
@@ -328,24 +332,26 @@ export function CatalogClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="cat-vat">Sazba DPH</Label>
                   <Select
-                    id="cat-vat"
-                    className="num"
-                    value={form.vatRate}
-                    onChange={(e) => setForm((p) => ({ ...p, vatRate: Number(e.target.value) }))}
+                    value={String(form.vatRate)}
+                    onValueChange={(v) => setForm((p) => ({ ...p, vatRate: Number(v) }))}
                   >
-                    <option value={21}>21 %</option>
-                    <option value={12}>12 %</option>
-                    <option value={0}>0 %</option>
+                    <SelectTrigger id="cat-vat" className="num">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="21">21 %</SelectItem>
+                      <SelectItem value="12">12 %</SelectItem>
+                      <SelectItem value="0">0 %</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-5">
                 <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={form.trackStock}
-                    onChange={(e) => setForm((p) => ({ ...p, trackStock: e.target.checked }))}
+                    onCheckedChange={(c) => setForm((p) => ({ ...p, trackStock: c === true }))}
                   />
                   Sledovat stav skladu
                 </label>
@@ -428,29 +434,39 @@ export function CatalogClient({
                       <TableCell className="text-right num">{it.vatRate} %</TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-3">
-                          <button
+                          <Button
                             type="button"
-                            className="text-xs underline underline-offset-4 cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal"
                             onClick={() => openEditItem(it)}
                           >
                             Upravit
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                             onClick={async () => {
-                              if (!window.confirm(`Opravdu smazat položku „${it.name}“ z ceníku?`)) return;
+                              if (
+                                !(await confirm({
+                                  title: "Smazat položku ceníku?",
+                                  description: `Opravdu smazat položku „${it.name}“ z ceníku?`,
+                                  confirmLabel: "Smazat",
+                                  destructive: true,
+                                }))
+                              )
+                                return;
                               const res = await fetch(`/api/catalog?id=${it.id}`, { method: "DELETE" });
                               if (res.ok) {
-                                showToast(`Položka „${it.name}“ byla smazána.`);
+                                toast.success(`Položka „${it.name}“ byla smazána.`);
                                 router.refresh();
                               } else {
-                                showToast("Položku se nepodařilo smazat.");
+                                toast.error("Položku se nepodařilo smazat.");
                               }
                             }}
                           >
                             Smazat
-                          </button>
+                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -473,22 +489,32 @@ export function CatalogClient({
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <Select
                       value={moveForm.catalogItemId || items[0]?.id || ""}
-                      onChange={(e) => setMoveForm((p) => ({ ...p, catalogItemId: e.target.value }))}
+                      onValueChange={(v) => setMoveForm((p) => ({ ...p, catalogItemId: v }))}
                     >
-                      {items.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          {it.name} ({formatQuantity(it.stockQuantityMilli)} {it.unit})
-                        </option>
-                      ))}
+                      <SelectTrigger aria-label="Položka ceníku">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {items.map((it) => (
+                          <SelectItem key={it.id} value={it.id}>
+                            {it.name} ({formatQuantity(it.stockQuantityMilli)} {it.unit})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                     <Select
                       value={moveForm.direction}
-                      onChange={(e) =>
-                        setMoveForm((p) => ({ ...p, direction: e.target.value as "in" | "out" }))
+                      onValueChange={(v) =>
+                        setMoveForm((p) => ({ ...p, direction: v as "in" | "out" }))
                       }
                     >
-                      <option value="in">Příjem na sklad (+)</option>
-                      <option value="out">Výdej ze skladu (−)</option>
+                      <SelectTrigger aria-label="Směr pohybu">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="in">Příjem na sklad (+)</SelectItem>
+                        <SelectItem value="out">Výdej ze skladu (−)</SelectItem>
+                      </SelectContent>
                     </Select>
                     <Input
                       className="num text-right"
@@ -585,12 +611,6 @@ export function CatalogClient({
             )}
           </TableBody>
         </Table>
-      )}
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
       )}
     </div>
   );

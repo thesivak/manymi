@@ -1,20 +1,31 @@
 "use client";
 
-import { useEffect, useId, type ReactNode } from "react";
-import { Button } from "./button";
+import * as React from "react";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 export interface ConfirmDialogProps {
   open: boolean;
   title: string;
-  description: ReactNode;
+  description?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: "destructive" | "default";
+  /** Keeps the dialog open and disables both buttons while the action runs. */
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
 
+/** Controlled confirmation dialog (shadcn AlertDialog) for flows that track their own open/busy state. */
 export function ConfirmDialog({
   open,
   title,
@@ -26,63 +37,100 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const titleId = useId();
-  const descId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        onCancel();
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, busy, onCancel]);
-
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 no-print"
-      role="presentation"
-      onClick={() => {
-        if (!busy) onCancel();
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) onCancel();
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        className="w-full max-w-md rounded-[4px] border border-border bg-card p-6 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2
-          id={titleId}
-          className={`text-base font-bold ${variant === "destructive" ? "text-destructive" : "text-foreground"}`}
-        >
-          {title}
-        </h2>
-        <div id={descId} className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          {description}
-        </div>
-        <div className="mt-5 flex flex-wrap justify-end gap-2.5">
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onCancel}>
+      <AlertDialogContent className="no-print">
+        <AlertDialogHeader>
+          <AlertDialogTitle className={cn(variant === "destructive" && "text-destructive")}>
+            {title}
+          </AlertDialogTitle>
+          {description ? (
+            <AlertDialogDescription asChild>
+              <div className="leading-relaxed">{description}</div>
+            </AlertDialogDescription>
+          ) : (
+            <AlertDialogDescription className="sr-only">{title}</AlertDialogDescription>
+          )}
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
             {cancelLabel}
           </Button>
           <Button
             type="button"
             variant={variant === "destructive" ? "destructive" : "default"}
-            size="sm"
             disabled={busy}
             onClick={() => void onConfirm()}
           >
             {confirmLabel}
           </Button>
-        </div>
-      </div>
-    </div>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
+}
+
+export interface ConfirmOptions {
+  title: string;
+  description?: React.ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  /** Red confirm button for irreversible actions (delete, cancel, …). */
+  destructive?: boolean;
+}
+
+type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
+
+const ConfirmContext = React.createContext<ConfirmFn | null>(null);
+
+interface PendingConfirm extends ConfirmOptions {
+  resolve: (value: boolean) => void;
+}
+
+/**
+ * Promise-based replacement for `window.confirm`, rendered as a shadcn AlertDialog.
+ * Mounted once in the root layout; call sites use `const confirm = useConfirm()`.
+ */
+export function ConfirmProvider({ children }: { children: React.ReactNode }) {
+  const [pending, setPending] = React.useState<PendingConfirm | null>(null);
+
+  const confirm = React.useCallback<ConfirmFn>(
+    (options) =>
+      new Promise<boolean>((resolve) => {
+        setPending({ ...options, resolve });
+      }),
+    [],
+  );
+
+  const settle = (value: boolean) => {
+    pending?.resolve(value);
+    setPending(null);
+  };
+
+  return (
+    <ConfirmContext.Provider value={confirm}>
+      {children}
+      <ConfirmDialog
+        open={pending !== null}
+        title={pending?.title ?? ""}
+        description={pending?.description}
+        confirmLabel={pending?.confirmLabel ?? "Potvrdit"}
+        cancelLabel={pending?.cancelLabel ?? "Zrušit"}
+        variant={pending?.destructive ? "destructive" : "default"}
+        onConfirm={() => settle(true)}
+        onCancel={() => settle(false)}
+      />
+    </ConfirmContext.Provider>
+  );
+}
+
+export function useConfirm(): ConfirmFn {
+  const confirm = React.useContext(ConfirmContext);
+  if (!confirm) throw new Error("useConfirm must be used inside <ConfirmProvider>");
+  return confirm;
 }
