@@ -12,7 +12,7 @@ import {
   invoiceTemplates,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { addDaysIso, todayIso } from "@/lib/domain/czech";
+import { addDaysIso, parseEmailRecipients, todayIso } from "@/lib/domain/czech";
 import {
   convertToInvoiceDraft,
   createCorrectiveDocumentDraft,
@@ -58,7 +58,7 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("send_email"),
     kind: z.enum(["invoice", "reminder", "thank_you", "quote", "accountant"]).default("invoice"),
-    recipientEmail: z.string().trim().email("Zadejte platný e-mail příjemce."),
+    recipientEmail: z.string().trim().min(1, "Zadejte platný e-mail příjemce."),
     subject: z.string().trim().optional(),
     body: z.string().trim().optional(),
   }),
@@ -313,61 +313,97 @@ export async function POST(
       }
     }
 
-    const logId = crypto.randomUUID();
-    await db.insert(emailLogs).values({
-      id: logId,
-      companyId: ctx.activeCompany.id,
-      documentId: src.id,
-      documentNumber: src.number,
-      kind: input.kind,
-      recipientEmail: input.recipientEmail,
-      subject: finalSubject,
-      body: finalBody,
-      status: pdfError ? "failed" : "sending",
-      sentAt: now,
-    });
+    const parsedRecipients = parseEmailRecipients(input.recipientEmail);
+    if (!parsedRecipients.ok) {
+      return NextResponse.json({ error: parsedRecipients.error }, { status: 400 });
+    }
+    const recipients = parsedRecipients.recipients;
 
     if (pdfError) {
+      const failedLogId = crypto.randomUUID();
+      await db.insert(emailLogs).values({
+        id: failedLogId,
+        companyId: ctx.activeCompany.id,
+        documentId: src.id,
+        documentNumber: src.number,
+        kind: input.kind,
+        recipientEmail: recipients.join("; "),
+        subject: finalSubject,
+        body: finalBody,
+        status: "failed",
+        sentAt: now,
+      });
       return NextResponse.json(
-        { error: pdfError, emailLogId: logId, status: "failed" },
+        { error: pdfError, emailLogId: failedLogId, status: "failed" },
         { status: 500 },
       );
     }
 
-    let delivery: SendEmailResult;
-    try {
-      delivery = await sendTransactionalEmail({
-        to: input.recipientEmail,
+    const perRecipientResults: Array<{
+      recipient: string;
+      logId: string;
+      delivery: SendEmailResult;
+      sentAt: string;
+    }> = [];
+
+    for (const recipient of recipients) {
+      const logId = crypto.randomUUID();
+      await db.insert(emailLogs).values({
+        id: logId,
+        companyId: ctx.activeCompany.id,
+        documentId: src.id,
+        documentNumber: src.number,
+        kind: input.kind,
+        recipientEmail: recipient,
         subject: finalSubject,
-        text: finalBody,
-        fromName: ctx.activeCompany.name,
-        replyTo: ctx.activeCompany.email || undefined,
-        replyToName: ctx.activeCompany.name,
-        attachments: pdfAttachment ? [pdfAttachment] : undefined,
+        body: finalBody,
+        status: "sending",
+        sentAt: now,
       });
-    } catch (err) {
-      console.error("[send_email] provider call failed", { invoiceId: src.id, err });
-      delivery = {
-        delivered: false,
-        provider: "none",
-        status: "failed",
-        detail: "Odeslání e-mailu selhalo.",
-      };
+
+      let delivery: SendEmailResult;
+      try {
+        delivery = await sendTransactionalEmail({
+          to: recipient,
+          subject: finalSubject,
+          text: finalBody,
+          fromName: ctx.activeCompany.name,
+          replyTo: ctx.activeCompany.email || undefined,
+          replyToName: ctx.activeCompany.name,
+          attachments: pdfAttachment ? [pdfAttachment] : undefined,
+        });
+      } catch (err) {
+        console.error("[send_email] provider call failed", { invoiceId: src.id, recipient, err });
+        delivery = {
+          delivered: false,
+          provider: "none",
+          status: "failed",
+          detail: "Odeslání e-mailu selhalo.",
+        };
+      }
+
+      const sentTime = new Date().toISOString();
+      await db
+        .update(emailLogs)
+        .set({ status: delivery.status, sentAt: sentTime })
+        .where(and(eq(emailLogs.id, logId), eq(emailLogs.companyId, ctx.activeCompany.id)));
+
+      perRecipientResults.push({ recipient, logId, delivery, sentAt: sentTime });
     }
 
-    const sentTime = new Date().toISOString();
-    await db
-      .update(emailLogs)
-      .set({ status: delivery.status, sentAt: sentTime })
-      .where(and(eq(emailLogs.id, logId), eq(emailLogs.companyId, ctx.activeCompany.id)));
+    const succeeded = perRecipientResults.filter((r) => r.delivery.status !== "failed");
+    const failed = perRecipientResults.filter((r) => r.delivery.status === "failed");
+    const firstLogId = perRecipientResults[0]?.logId;
+    const sentTime = perRecipientResults.at(-1)?.sentAt ?? new Date().toISOString();
 
-    if (delivery.status === "failed") {
+    if (succeeded.length === 0) {
       return NextResponse.json(
         {
-          error: delivery.detail || "Odeslání e-mailu selhalo.",
-          emailLogId: logId,
+          error: failed[0]?.delivery.detail || "Odeslání e-mailu selhalo.",
+          emailLogId: firstLogId,
+          emailLogIds: perRecipientResults.map((r) => r.logId),
           delivered: false,
-          status: delivery.status,
+          status: "failed",
         },
         { status: 502 },
       );
@@ -388,18 +424,39 @@ export async function POST(
         actorUserId: ctx.userId,
         actorLabel: ctx.userEmail || "web",
         reason: "",
-        detailJson: JSON.stringify({ recipientEmail: input.recipientEmail, kind: input.kind }),
+        detailJson: JSON.stringify({
+          recipientEmail: succeeded.map((r) => r.recipient).join("; "),
+          recipients: succeeded.map((r) => r.recipient),
+          kind: input.kind,
+        }),
         createdAt: sentTime,
       });
     }
 
+    const allDelivered = succeeded.every((r) => r.delivery.delivered) && failed.length === 0;
+    const aggregateStatus =
+      failed.length === 0
+        ? (succeeded[0]?.delivery.status ?? "sent")
+        : "partial_failure";
+    const detail =
+      perRecipientResults.length === 1
+        ? perRecipientResults[0].delivery.detail
+        : failed.length > 0
+          ? `E-mail odeslán ${succeeded.length} z ${perRecipientResults.length} příjemců (selhalo: ${failed.map((f) => f.recipient).join(", ")}).`
+          : allDelivered
+            ? `E-mail byl odeslán ${succeeded.length} příjemcům: ${succeeded.map((r) => r.recipient).join(", ")}.`
+            : `E-mail zaznamenán pro ${succeeded.length} příjemců (poskytovatel e-mailů není nakonfigurován).`;
+
     return NextResponse.json(
       {
         ok: true,
-        emailLogId: logId,
-        delivered: delivery.delivered,
-        status: delivery.status,
-        detail: delivery.detail,
+        emailLogId: firstLogId,
+        emailLogIds: perRecipientResults.map((r) => r.logId),
+        recipients: succeeded.map((r) => r.recipient),
+        failedRecipients: failed.map((r) => r.recipient),
+        delivered: allDelivered,
+        status: aggregateStatus,
+        detail,
       },
       { status: 201 },
     );
