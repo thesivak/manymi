@@ -12,6 +12,7 @@ import {
   closedPeriods,
   companies,
   companyInvitations,
+  companyLogos,
   companyMemberships,
   contacts,
   documentAttachments,
@@ -62,6 +63,7 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
     registers,
     vouchers,
     keys,
+    logoRows,
   ] = await Promise.all([
     db.select().from(companies).where(eq(companies.id, companyId)),
     db.select().from(companyMemberships).where(byCompany(companyMemberships)),
@@ -93,6 +95,7 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
       })
       .from(apiKeys)
       .where(eq(apiKeys.companyId, companyId)),
+    db.select().from(companyLogos).where(eq(companyLogos.companyId, companyId)),
   ]);
 
   const invoiceIds = invoiceRows.map((i) => i.id);
@@ -135,6 +138,7 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
     "uzaverky-obdobi.json": closedPeriodRows,
     "auditni-zaznamy.json": auditEvents,
     "api-klice.json": keys,
+    "logo.json": logoRows[0] ?? null,
   };
 
   const zipInput: Record<string, Uint8Array> = {

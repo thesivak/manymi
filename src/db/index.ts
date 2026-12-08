@@ -1109,9 +1109,17 @@ const BOOTSTRAP_STATEMENTS = [
    WHERE legacy_paid_minor IS NULL
      AND paid_minor = 0`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pending_import_paid_minor BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_updated_at TEXT`,
+  `CREATE TABLE IF NOT EXISTS company_logos (
+    company_id TEXT PRIMARY KEY NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    content_base64 TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
 ];
 
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {

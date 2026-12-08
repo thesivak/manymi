@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { loadCompanyLogo } from "@/lib/company-logo-db";
 
 /**
  * Renders an invoice PDF from unsaved editor state, so the live preview is
@@ -147,7 +148,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Neplatná data náhledu." }, { status: 400 });
   }
 
-  const pdfBuffer = await generateInvoicePdfBuffer(parsed.data);
+  const pdfBuffer = await generateInvoicePdfBuffer({
+    ...parsed.data,
+    logo: await loadCompanyLogo(ctx.activeCompany.id),
+  });
 
   return new NextResponse(new Uint8Array(pdfBuffer), {
     status: 200,
