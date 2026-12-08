@@ -718,3 +718,18 @@ export function daysBetweenIso(fromIso: string, toIso: string): number {
   const b = Date.UTC(ty, (tm ?? 1) - 1, td ?? 1);
   return Math.round((b - a) / 86_400_000);
 }
+
+/**
+ * Odstraní z popisu položky zálohové faktury úvodní formulaci typu „Záloha na …“ / „Záloha za …“,
+ * aby položka na konečné vyúčtovací faktuře popisovala dodané plnění (záloha se odečítá níže).
+ */
+export function stripDepositPrefixFromItemDescription(description: string): string {
+  const trimmed = description.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed
+    .replace(/^(?:záloha|zaloha)\s+(?:na|za|k)\s+/i, "")
+    .replace(/^(?:záloha|zaloha)\s*[-–—:]\s*/i, "")
+    .trim();
+  if (!stripped) return trimmed;
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+}

@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -15,6 +16,7 @@ import {
   formatInvoiceNumber,
   todayIso,
 } from "@/lib/domain/czech";
+import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, previewNextNumber } from "@/lib/domain/numbering";
 import {
@@ -29,7 +31,12 @@ export const dynamic = "force-dynamic";
 export default async function NewInvoicePage({
   searchParams,
 }: {
-  searchParams: Promise<{ contactId?: string; docType?: string; templateId?: string }>;
+  searchParams: Promise<{
+    contactId?: string;
+    docType?: string;
+    templateId?: string;
+    settleProformaId?: string;
+  }>;
 }) {
   const ctx = await getAuthContext();
   if (!ctx) return null;
@@ -41,41 +48,54 @@ export default async function NewInvoicePage({
       ? (sp.docType as SalesDocType)
       : "invoice";
 
-  const [contactRows, bankRows, seqRows, catalogRows, templateRows] = await Promise.all([
-    db
-      .select()
-      .from(contacts)
-      .where(eq(contacts.companyId, company.id))
-      .orderBy(asc(contacts.name)),
-    db
-      .select()
-      .from(bankAccounts)
-      .where(eq(bankAccounts.companyId, company.id))
-      .orderBy(asc(bankAccounts.createdAt)),
-    db
-      .select()
-      .from(numberSequences)
-      .where(eq(numberSequences.companyId, company.id)),
-    db
-      .select()
-      .from(catalogItems)
-      .where(eq(catalogItems.companyId, company.id))
-      .orderBy(asc(catalogItems.name)),
-    sp.templateId
-      ? db
-          .select()
-          .from(invoiceTemplates)
-          .where(
-            and(
-              eq(invoiceTemplates.id, sp.templateId),
-              eq(invoiceTemplates.companyId, company.id),
-            ),
-          )
-      : Promise.resolve([]),
-  ]);
+  const [contactRows, bankRows, seqRows, catalogRows, templateRows, settlementPrefill] =
+    await Promise.all([
+      db
+        .select()
+        .from(contacts)
+        .where(eq(contacts.companyId, company.id))
+        .orderBy(asc(contacts.name)),
+      db
+        .select()
+        .from(bankAccounts)
+        .where(eq(bankAccounts.companyId, company.id))
+        .orderBy(asc(bankAccounts.createdAt)),
+      db
+        .select()
+        .from(numberSequences)
+        .where(eq(numberSequences.companyId, company.id)),
+      db
+        .select()
+        .from(catalogItems)
+        .where(eq(catalogItems.companyId, company.id))
+        .orderBy(asc(catalogItems.name)),
+      sp.templateId
+        ? db
+            .select()
+            .from(invoiceTemplates)
+            .where(
+              and(
+                eq(invoiceTemplates.id, sp.templateId),
+                eq(invoiceTemplates.companyId, company.id),
+              ),
+            )
+        : Promise.resolve([]),
+      sp.settleProformaId
+        ? prepareProformaSettlementPrefill(company, sp.settleProformaId)
+        : Promise.resolve(null),
+    ]);
 
-  const tpl = templateRows[0];
-  const docType: SalesDocType = tpl ? ((tpl.docType as SalesDocType) || "invoice") : requestedDocType;
+  if (settlementPrefill?.kind === "existing") {
+    redirect(`/faktury/${settlementPrefill.settlementId}`);
+  }
+  const settle = settlementPrefill?.kind === "prefill" ? settlementPrefill : null;
+
+  const tpl = settle ? undefined : templateRows[0];
+  const docType: SalesDocType = settle
+    ? "invoice"
+    : tpl
+      ? ((tpl.docType as SalesDocType) || "invoice")
+      : requestedDocType;
 
   const defaultBank = bankRows.find((b) => b.isDefault) ?? bankRows[0];
   const today = todayIso();
@@ -91,21 +111,39 @@ export default async function NewInvoicePage({
     a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b),
   );
 
-  const preselectedContact = sp.contactId
-    ? contactRows.find((c) => c.id === sp.contactId)
-    : tpl?.contactId
-      ? contactRows.find((c) => c.id === tpl.contactId)
-      : undefined;
+  const preselectedContact = settle?.contactId
+    ? contactRows.find((c) => c.id === settle.contactId)
+    : sp.contactId
+      ? contactRows.find((c) => c.id === sp.contactId)
+      : tpl?.contactId
+        ? contactRows.find((c) => c.id === tpl.contactId)
+        : undefined;
+
+  const matchedSettleBank = settle
+    ? bankRows.find(
+        (b) =>
+          (settle.bankIban &&
+            b.iban &&
+            b.iban.replace(/\s+/g, "").toUpperCase() ===
+              settle.bankIban.replace(/\s+/g, "").toUpperCase()) ||
+          (settle.bankAccountNumber && b.accountNumber === settle.bankAccountNumber),
+      )
+    : undefined;
 
   const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
-  const initialVatMode: VatMode =
-    vatStatus === "vat_payer" ? ((tpl?.vatMode as VatMode) || "standard") : "non_vat";
-  const initialVatRegime: VatRegime = deriveRegimeFromLegacyVatMode(
-    initialVatMode,
-    vatStatus,
-    preselectedContact?.country,
-    preselectedContact?.dic,
-  );
+  const initialVatMode: VatMode = settle
+    ? settle.vatMode
+    : vatStatus === "vat_payer"
+      ? ((tpl?.vatMode as VatMode) || "standard")
+      : "non_vat";
+  const initialVatRegime: VatRegime = settle
+    ? settle.vatRegime
+    : deriveRegimeFromLegacyVatMode(
+        initialVatMode,
+        vatStatus,
+        preselectedContact?.country,
+        preselectedContact?.dic,
+      );
 
   const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
   const tplItems = tpl
@@ -157,80 +195,126 @@ export default async function NewInvoicePage({
       }))}
       initialData={{
         docType,
-        priceType: ((tpl?.priceType ?? company.defaultPriceType) as PriceType) || "without_vat",
-        printLanguage: (company.defaultPrintLang === "en" ? "en" : "cs"),
+        relatedDocumentId: settle?.proformaId ?? null,
+        settlementSourceNumber: settle?.proformaNumber,
+        prefillWarning: settle?.prefillWarning,
+        priceType:
+          (settle?.priceType ?? (tpl?.priceType as PriceType | undefined) ?? (company.defaultPriceType as PriceType)) ||
+          "without_vat",
+        printLanguage: settle?.printLanguage ?? (company.defaultPrintLang === "en" ? "en" : "cs"),
         sequenceId: matchingSeq?.id ?? "",
         number: nextNumber,
-        contactId: preselectedContact?.id ?? "",
-        customer: preselectedContact
+        contactId: settle?.contactId ?? preselectedContact?.id ?? "",
+        customer: settle
           ? {
-              name: preselectedContact.name,
-              ico: preselectedContact.ico,
-              dic: preselectedContact.dic,
-              vatPayer: preselectedContact.vatPayer,
-              street: preselectedContact.street,
-              city: preselectedContact.city,
-              zip: preselectedContact.zip,
-              country: preselectedContact.country,
-              email: preselectedContact.email,
+              name: settle.customer.name,
+              ico: settle.customer.ico ?? "",
+              dic: settle.customer.dic ?? "",
+              vatPayer: Boolean(settle.customer.vatPayer),
+              street: settle.customer.street ?? "",
+              city: settle.customer.city ?? "",
+              zip: settle.customer.zip ?? "",
+              country: settle.customer.country ?? "Česká republika",
+              email: settle.customer.email ?? "",
             }
-          : tplCustomer?.name
-            ? tplCustomer
-            : {
-                name: "",
-                ico: "",
-                dic: "",
-                vatPayer: false,
-                street: "",
-                city: "",
-                zip: "",
-                country: "Česká republika",
-                email: "",
-              },
+          : preselectedContact
+            ? {
+                name: preselectedContact.name,
+                ico: preselectedContact.ico,
+                dic: preselectedContact.dic,
+                vatPayer: preselectedContact.vatPayer,
+                street: preselectedContact.street,
+                city: preselectedContact.city,
+                zip: preselectedContact.zip,
+                country: preselectedContact.country,
+                email: preselectedContact.email,
+              }
+            : tplCustomer?.name
+              ? tplCustomer
+              : {
+                  name: "",
+                  ico: "",
+                  dic: "",
+                  vatPayer: false,
+                  street: "",
+                  city: "",
+                  zip: "",
+                  country: "Česká republika",
+                  email: "",
+                },
         issueDate: today,
         duzp: today,
         dueDays,
         dueDate: addDaysIso(today, dueDays),
-        paymentMethod: (tpl?.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
-        bankAccountId: defaultBank?.id ?? "",
-        bankAccountNumber: defaultBank?.accountNumber ?? "",
-        bankIban:
-          defaultBank?.iban ||
-          czechAccountToIban(defaultBank?.accountNumber ?? ""),
-        bankSwift: defaultBank?.swift ?? "",
+        paymentMethod:
+          settle?.paymentMethod ??
+          ((tpl?.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer"),
+        bankAccountId: settle
+          ? (matchedSettleBank?.id ?? "")
+          : (defaultBank?.id ?? ""),
+        bankAccountNumber: settle
+          ? settle.bankAccountNumber
+          : (defaultBank?.accountNumber ?? ""),
+        bankIban: settle
+          ? settle.bankIban
+          : defaultBank?.iban || czechAccountToIban(defaultBank?.accountNumber ?? ""),
+        bankSwift: settle ? settle.bankSwift : (defaultBank?.swift ?? ""),
         variableSymbol: extractVariableSymbol(nextNumber, docType),
-        constantSymbol: "0308",
-        specificSymbol: "",
-        orderNumber: "",
-        discountPercent: tpl?.discountPercent ?? preselectedContact?.defaultDiscountPercent ?? 0,
-        currency: tpl?.currency || company.defaultCurrency || "CZK",
+        constantSymbol: settle?.constantSymbol ?? "0308",
+        specificSymbol: settle?.specificSymbol ?? "",
+        orderNumber: settle?.orderNumber ?? "",
+        discountPercent:
+          settle?.discountPercent ??
+          tpl?.discountPercent ??
+          preselectedContact?.defaultDiscountPercent ??
+          0,
+        proformaDeductionMinor: settle?.proformaDeductionMinor ?? 0,
+        advanceDeductions: settle?.advanceDeductions,
+        currency: settle?.currency || tpl?.currency || company.defaultCurrency || "CZK",
         vatMode: initialVatMode,
         vatRegime: initialVatRegime,
-        pdpCode: "",
-        roundToWhole: (tpl?.currency || company.defaultCurrency || "CZK") === "CZK" ? company.defaultRounding : false,
+        pdpCode: settle?.pdpCode ?? "",
+        roundToWhole: settle
+          ? settle.roundToWhole
+          : (tpl?.currency || company.defaultCurrency || "CZK") === "CZK"
+            ? company.defaultRounding
+            : false,
         showQr: docType !== "quote" && docType !== "credit_note" && docType !== "tax_document",
-        noteBefore: tpl?.noteBefore ?? company.defaultNoteBefore,
-        noteAfter: tpl?.noteAfter ?? (company.defaultNoteAfter || "Děkujeme za spolupráci."),
+        noteBefore: settle?.noteBefore ?? tpl?.noteBefore ?? company.defaultNoteBefore,
+        noteAfter:
+          settle?.noteAfter ?? tpl?.noteAfter ?? (company.defaultNoteAfter || "Děkujeme za spolupráci."),
         items:
-          tplItems.length > 0
-            ? tplItems.map((it, i) => ({
-                id: `tpl-${i}`,
+          settle && settle.items.length > 0
+            ? settle.items.map((it, i) => ({
+                id: `settle-${i}`,
                 description: it.description,
                 quantityStr: String(it.quantityMilli / 1000).replace(".", ","),
                 unit: it.unit,
                 unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
                 vatRate: it.vatRate,
+                taxCategory: it.taxCategory,
+                pdpCode: it.pdpCode,
+                catalogItemId: it.catalogItemId,
               }))
-            : [
-                {
-                  id: "row-1",
-                  description: "",
-                  quantityStr: "1",
-                  unit: "ks",
-                  unitPriceStr: "",
-                  vatRate: company.vatPayer ? company.defaultVatRate : 0,
-                },
-              ],
+            : tplItems.length > 0
+              ? tplItems.map((it, i) => ({
+                  id: `tpl-${i}`,
+                  description: it.description,
+                  quantityStr: String(it.quantityMilli / 1000).replace(".", ","),
+                  unit: it.unit,
+                  unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
+                  vatRate: it.vatRate,
+                }))
+              : [
+                  {
+                    id: "row-1",
+                    description: "",
+                    quantityStr: "1",
+                    unit: "ks",
+                    unitPriceStr: "",
+                    vatRate: company.vatPayer ? company.defaultVatRate : 0,
+                  },
+                ],
       }}
     />
   );

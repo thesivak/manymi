@@ -42,6 +42,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -98,6 +99,7 @@ interface EditableItem {
   unitPriceStr: string;
   vatRate: number;
   taxCategory?: LineTaxCategory;
+  pdpCode?: string;
   catalogItemId?: string | null;
   /** Režim ceny načtený z uloženého řádku (např. z importu); zachová se, dokud uživatel nezmění režim dokladu. */
   priceType?: PriceType;
@@ -113,6 +115,9 @@ export interface InvoiceEditorProps {
   catalogItems?: CatalogOption[];
   initialData: {
     docType?: SalesDocType;
+    relatedDocumentId?: string | null;
+    settlementSourceNumber?: string;
+    prefillWarning?: string;
     priceType?: PriceType;
     printLanguage?: "cs" | "en";
     exchangeRateMilli?: number;
@@ -239,8 +244,32 @@ export function InvoiceEditorClient({
   const [printLanguage, setPrintLanguage] = useState<"cs" | "en">(
     initialData.printLanguage ?? "cs",
   );
-  const [sequenceId, setSequenceId] = useState(initialData.sequenceId);
-  const [number, setNumber] = useState(initialData.number);
+  const initialIsDraftPlaceholder = /^KONCEPT-/i.test(initialData.number.trim());
+  const defaultDraftSeq =
+    mode === "edit" && initialIsDraftPlaceholder && !initialData.sequenceId
+      ? sequences.find(
+          (s) =>
+            (s.docType ?? "invoice") === (initialData.docType ?? "invoice") &&
+            s.year === Number(initialData.issueDate.slice(0, 4)) &&
+            s.isDefault,
+        ) ??
+        sequences.find(
+          (s) =>
+            (s.docType ?? "invoice") === (initialData.docType ?? "invoice") &&
+            s.year === Number(initialData.issueDate.slice(0, 4)),
+        ) ??
+        sequences.find((s) => (s.docType ?? "invoice") === (initialData.docType ?? "invoice"))
+      : undefined;
+  const [sequenceId, setSequenceId] = useState(
+    initialData.sequenceId || defaultDraftSeq?.id || "",
+  );
+  const [number, setNumber] = useState(
+    initialIsDraftPlaceholder && defaultDraftSeq
+      ? defaultDraftSeq.nextFormatted
+      : initialData.number,
+  );
+  const [showDeleteDraftDialog, setShowDeleteDraftDialog] = useState(false);
+  const [deletingDraft, setDeletingDraft] = useState(false);
   const [contactId, setContactId] = useState(initialData.contactId);
   const [customer, setCustomer] = useState<PartySnapshot>(initialData.customer);
   const [issueDate, setIssueDate] = useState(initialData.issueDate);
@@ -820,10 +849,13 @@ export function InvoiceEditorClient({
           docType === "credit_note" || docType === "debit_note" ? correctionType : "",
         roundToWhole: effectiveRound,
         showQr,
-        noteBefore,
-        noteAfter,
+        ...(initialData.relatedDocumentId ? { relatedDocumentId: initialData.relatedDocumentId } : {}),
         ...(advanceDeductions.length > 0
           ? {
+              proformaDeductionMinor: advanceDeductions.reduce(
+                (a, d) => a + Math.max(0, d.totalMinor),
+                0,
+              ),
               advanceDeductionTargets: advanceDeductions.map((d) => ({
                 sourceTaxDocumentId: d.sourceTaxDocumentId ?? null,
                 sourceNumber: d.sourceNumber ?? null,
@@ -832,6 +864,8 @@ export function InvoiceEditorClient({
               })),
             }
           : {}),
+        noteBefore,
+        noteAfter,
         items: validItems,
       };
 
@@ -872,6 +906,35 @@ export function InvoiceEditorClient({
     }
   }
 
+  async function handleDeleteDraft() {
+    if (!invoiceId || deletingDraft) return;
+    setDeletingDraft(true);
+    setFormError("");
+    try {
+      const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}`, {
+        method: "DELETE",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setShowDeleteDraftDialog(false);
+        setFormError(json.error ?? "Koncept se nepodařilo smazat.");
+        return;
+      }
+      dirtyRef.current = false;
+      if (typeof window !== "undefined") {
+        window.location.assign("/faktury");
+      } else {
+        router.replace("/faktury");
+        router.refresh();
+      }
+    } catch {
+      setShowDeleteDraftDialog(false);
+      setFormError("Chyba spojení se serverem při mazání konceptu.");
+    } finally {
+      setDeletingDraft(false);
+    }
+  }
+
   const bankSnapshot: BankSnapshot = {
     accountNumber: bankAccountNumber,
     iban: computedIban,
@@ -897,12 +960,19 @@ export function InvoiceEditorClient({
             >
               Faktury
             </Link>{" "}
-            / {mode === "create" ? "Nová faktura" : `Koncept ${number}`}
+            /{" "}
+            {mode === "create"
+              ? initialData.settlementSourceNumber
+                ? `Vyúčtování zálohy ${initialData.settlementSourceNumber}`
+                : "Nová faktura"
+              : "Koncept"}
           </p>
           <h1 className="display h-page num">
             {mode === "create"
               ? `${DOC_TYPE_LABELS[docType].short} ${number}`
-              : `Upravit ${number}`}
+              : initialIsDraftPlaceholder && !defaultDraftSeq
+                ? `Koncept (${DOC_TYPE_LABELS[docType].short})`
+                : `${DOC_TYPE_LABELS[docType].short} ${number}`}
           </h1>
         </div>
         <div className="editor-actions flex flex-wrap items-center gap-2.5">
@@ -910,17 +980,30 @@ export function InvoiceEditorClient({
             <Printer className="size-3.5" />
             Tisk náhledu
           </Button>
+          {mode === "edit" && invoiceId && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              disabled={submitting !== null || deletingDraft}
+              onClick={() => setShowDeleteDraftDialog(true)}
+            >
+              <Trash2 className="size-3.5" />
+              Smazat koncept
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
-            disabled={submitting !== null}
+            disabled={submitting !== null || deletingDraft}
             onClick={() => handleSubmit("draft")}
           >
             {submitting === "draft" ? "Ukládám…" : "Uložit koncept"}
           </Button>
           <Button
             type="button"
-            disabled={submitting !== null}
+            disabled={submitting !== null || deletingDraft}
             onClick={() => handleSubmit("issue")}
           >
             {submitting === "issue"
@@ -939,6 +1022,13 @@ export function InvoiceEditorClient({
           </Button>
         </div>
       </div>
+
+      {initialData.prefillWarning && !formError && (
+        <Alert variant="destructive" className="mb-6 no-print">
+          <AlertTitle>Upozornění k vyúčtování zálohy</AlertTitle>
+          <AlertDescription>{initialData.prefillWarning}</AlertDescription>
+        </Alert>
+      )}
 
       {formError && (
         <Alert ref={errorRef} tabIndex={-1} role="alert" variant="destructive" className="editor-error mb-6 no-print">
@@ -1259,7 +1349,7 @@ export function InvoiceEditorClient({
                     onChange={(e) => setNumber(e.target.value)}
                   />
                 </div>
-                {sequencesForDocType.length > 0 && mode === "create" ? (
+                {sequencesForDocType.length > 0 ? (
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-seq">Číselná řada</Label>
                     <Select
@@ -1291,7 +1381,7 @@ export function InvoiceEditorClient({
                 )}
               </div>
 
-              {sequencesForDocType.length > 0 && mode === "create" && (
+              {sequencesForDocType.length > 0 && (
                 <div className="space-y-1.5">
                   <Label htmlFor="inv-order-create">Číslo objednávky (volitelné)</Label>
                   <Input
@@ -1801,6 +1891,28 @@ export function InvoiceEditorClient({
               </div>
             )}
 
+            {totals.proformaDeductionMinor > 0 && (
+              <div className="mt-4 space-y-1.5 border-t border-border pt-3 text-sm">
+                <div className="flex items-baseline justify-between text-muted-foreground">
+                  <span>Celkem za položky</span>
+                  <span className="num font-medium text-foreground">
+                    {formatCzk(totals.subtotalMinor + totals.vatTotalMinor, { currency })}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between text-muted-foreground">
+                  <span>
+                    Odpočet zaplacené zálohy
+                    {initialData.settlementSourceNumber
+                      ? ` (${initialData.settlementSourceNumber})`
+                      : ""}
+                  </span>
+                  <span className="num font-semibold text-foreground">
+                    −{formatCzk(totals.proformaDeductionMinor, { currency })}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="mt-5 flex items-baseline justify-between border-t border-border pt-4">
               <span className="font-semibold text-muted-foreground">Celkem k úhradě</span>
               <span className="display num text-3xl">
@@ -1890,6 +2002,15 @@ export function InvoiceEditorClient({
           </p>
         </aside>
       </div>
+      <ConfirmDialog
+        open={showDeleteDraftDialog}
+        title="Smazat koncept?"
+        description="Opravdu chcete trvale smazat tento rozpracovaný koncept? Číselná řada ani zdrojová záloha tím nejsou ovlivněny."
+        confirmLabel="Smazat koncept"
+        busy={deletingDraft}
+        onCancel={() => setShowDeleteDraftDialog(false)}
+        onConfirm={handleDeleteDraft}
+      />
     </div>
   );
 }
