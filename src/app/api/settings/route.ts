@@ -78,11 +78,15 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
       .optional()
       .default("invoice"),
     name: z.string().trim().min(1),
-    prefix: z.string().trim().default(""),
+    prefix: z
+      .string()
+      .trim()
+      .default("")
+      .refine((v) => !/[{}]/.test(v), "Prefix číselné řady nesmí obsahovat znaky { nebo }."),
     separator: z.string().max(3).optional().default("-"),
     year: z.number().int().min(2000).max(2100),
     nextNumber: z.number().int().min(1),
-    padding: z.number().int().min(2).max(6).default(4),
+    padding: z.number().int().min(1).max(8).default(4),
     isDefault: z.boolean().optional(),
   }),
   z.object({

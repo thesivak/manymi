@@ -807,10 +807,21 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
         : supplierDefaultSnapshot;
 
     const bankRec = bankById.get(num(raw.BankAccountId, 0)) ?? defaultBank;
+    const rawAddrAcc = str(myAddr.AccountNumber);
+    const rawAddrCode = str(myAddr.BankNumberCode).replace(/\D/g, "");
+    const rawAddrIban = str(myAddr.Iban) || bankRec?.iban || "";
+    const addrBankCode =
+      /^\d{4}$/.test(rawAddrCode)
+        ? rawAddrCode
+        : /^CZ\d{2}(\d{4})/i.exec(rawAddrIban.replace(/\s+/g, ""))?.[1] ?? "";
+    const formattedAddrAcc =
+      rawAddrAcc && !rawAddrAcc.includes("/") && addrBankCode
+        ? `${rawAddrAcc}/${addrBankCode}`
+        : rawAddrAcc;
     const bankSnapshot = {
       label: bankRec?.label ?? "",
-      accountNumber: str(myAddr.AccountNumber) || bankRec?.accountNumber || "",
-      iban: str(myAddr.Iban) || bankRec?.iban || "",
+      accountNumber: formattedAddrAcc || bankRec?.accountNumber || "",
+      iban: rawAddrIban,
       swift: str(myAddr.Swift) || bankRec?.swift || "",
     };
 
