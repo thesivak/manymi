@@ -3,8 +3,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { contacts, bankAccounts, bankAuditEvents, bankImportReceipts, bankTransactions, companies, invoices, paymentAllocations, payments } from "@/db/schema";
-import { autoMatchCompany, ingestBankRows, lockCompanyBank, pairBankInvoice } from "../bank-service";
-import { reverseInvoicePayment } from "../domain/settlement";
+import { autoMatchCompany, ignoreBankTransaction, ingestBankRows, linkBankPayment, loadLinkablePayments, lockCompanyBank, pairBankInvoice, unpairBankTransaction } from "../bank-service";
+import { recordInvoicePayment, reverseInvoicePayment } from "../domain/settlement";
 import { deriveInvoiceStatus } from "../domain/invoice-status";
 import type { ParsedBankRow } from "../domain/bank-and-inbox";
 import { apiKeys } from "@/db/schema";
@@ -67,6 +67,56 @@ describe.skipIf(!testUrl)("bank ingestion and settlement against isolated Postgr
     expect(deriveInvoiceStatus(doc, "2026-12-01").derived).toBe("paid");
     const audit = await db.select().from(bankAuditEvents).where(eq(bankAuditEvents.companyId, companyId));
     expect(audit.map((event) => event.action).sort()).toEqual(["imported", "matched_auto"]);
+  });
+  it("links a movement that arrived after a manual payment without paying twice, and unlinking keeps the payment", async () => {
+    const { companyId } = await fixture();
+    const id = await invoice(companyId);
+    const manualPaymentId = await db.transaction(async (tx) => {
+      const [inv] = await tx.select().from(invoices).where(eq(invoices.id, id)).for("update");
+      const r = await recordInvoicePayment(tx, {
+        companyId, invoice: inv, allocMinor: 35_000_000, currency: "CZK", paidAt: "2026-12-02",
+        method: "bank_transfer", variableSymbol: "920260001", note: "Ručně označeno jako zaplacené",
+      });
+      return r.paymentId;
+    });
+    expect(await ingest(companyId)).toEqual({ imported: 1, duplicates: 0, matchedCount: 0 });
+    const [movement] = await db.select().from(bankTransactions).where(eq(bankTransactions.companyId, companyId));
+    expect((await loadLinkablePayments(db, companyId)).map((p) => [p.id, p.label])).toEqual([[manualPaymentId, "Z920260001"]]);
+
+    await linkBankPayment(companyId, movement.id, manualPaymentId, "test");
+    const [linked] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, movement.id));
+    expect(linked).toMatchObject({ matchStatus: "matched", paymentId: manualPaymentId, matchedInvoiceId: id });
+    expect(await db.select().from(payments).where(eq(payments.companyId, companyId))).toHaveLength(1);
+    expect(await loadLinkablePayments(db, companyId)).toEqual([]);
+    await expect(linkBankPayment(companyId, movement.id, manualPaymentId, "test")).rejects.toThrow(/již spárovaný/);
+
+    await unpairBankTransaction(companyId, movement.id, "test");
+    const [doc] = await db.select().from(invoices).where(eq(invoices.id, id));
+    expect(doc.paidMinor).toBe(35_000_000);
+    expect(await db.select().from(payments).where(eq(payments.id, manualPaymentId))).toHaveLength(1);
+    const [detached] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, movement.id));
+    expect(detached).toMatchObject({ matchStatus: "unmatched", paymentId: null, matchedInvoiceId: null });
+    const audit = await db.select().from(bankAuditEvents).where(eq(bankAuditEvents.companyId, companyId));
+    expect(audit.map((e) => e.action).sort()).toEqual(["imported", "linked_payment", "unlinked_payment"]);
+  });
+  it("refuses to link a payment of a different amount and supports ignore/restore", async () => {
+    const { companyId } = await fixture();
+    const id = await invoice(companyId, { totalMinor: 100_000, variableSymbol: "1" });
+    const paymentId = await db.transaction(async (tx) => {
+      const [inv] = await tx.select().from(invoices).where(eq(invoices.id, id)).for("update");
+      return (await recordInvoicePayment(tx, {
+        companyId, invoice: inv, allocMinor: 100_000, currency: "CZK", paidAt: "2026-12-02",
+        method: "bank_transfer", variableSymbol: "1", note: "",
+      })).paymentId;
+    });
+    await ingest(companyId);
+    const [movement] = await db.select().from(bankTransactions).where(eq(bankTransactions.companyId, companyId));
+    await expect(linkBankPayment(companyId, movement.id, paymentId, "test")).rejects.toThrow(/neodpovídá/);
+    await ignoreBankTransaction(companyId, movement.id, "test");
+    expect((await db.select().from(bankTransactions).where(eq(bankTransactions.id, movement.id)))[0].matchStatus).toBe("ignored");
+    await expect(ignoreBankTransaction(companyId, movement.id, "test")).rejects.toThrow(/ignorovaný/);
+    await unpairBankTransaction(companyId, movement.id, "test");
+    expect((await db.select().from(bankTransactions).where(eq(bankTransactions.id, movement.id)))[0].matchStatus).toBe("unmatched");
   });
   it("serializes concurrent email and CSV imports and repeated automatic matching", async () => {
     const { companyId, accountId } = await fixture();

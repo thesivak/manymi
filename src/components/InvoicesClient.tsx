@@ -23,7 +23,7 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ConfirmDialog, useConfirm } from "@/components/ui/confirm-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { recordInvoicePaymentWithBankCheck } from "@/lib/invoice-payment-client";
 import { StatusBadge } from "./StatusBadge";
 import { RecurringInvoicesPanel } from "./RecurringInvoicesPanel";
 
@@ -159,6 +160,7 @@ export function InvoicesClient({
   };
 }) {
   const router = useRouter();
+  const confirm = useConfirm();
   const searchParams = useSearchParams();
   const initialStav = (searchParams.get("stav") as StatusFilter) || "all";
   const initialTyp = (searchParams.get("typ") as SectionTab) || "invoice";
@@ -320,9 +322,10 @@ export function InvoicesClient({
       const json = await res.json();
       if (res.ok) {
         setSelectedIds(new Set());
+        const skipped: string[] = Array.isArray(json.skippedForBank) ? json.skippedForBank : [];
         toast.success(
           action === "mark_paid"
-            ? `Označeno jako zaplacené: ${json.count} dokladů.`
+            ? `Označeno jako zaplacené: ${json.count} dokladů.${skipped.length ? ` Přeskočeno ${skipped.join(", ")} — na účtu čeká platba se stejným VS, spárujte ji ve Finance.` : ""}`
             : `Příznak exportu smazán u ${json.count} dokladů.`,
         );
         router.refresh();
@@ -336,21 +339,18 @@ export function InvoicesClient({
     if (row.derived.remainingMinor <= 0) return;
     setBusyId(row.id);
     try {
-      const res = await fetch(`/api/invoices/${row.id}/payments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amountMinor: row.derived.remainingMinor,
-          method: "bank_transfer",
-          note: "Ručně označeno jako zaplacené",
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok) {
-        toast.success(`Doklad ${row.number} byl označen jako zaplacený.`);
+      const result = await recordInvoicePaymentWithBankCheck(row.id, {
+        amountMinor: row.derived.remainingMinor,
+        method: "bank_transfer",
+        note: "Ručně označeno jako zaplacené",
+      }, confirm);
+      if (result.ok) {
+        toast.success(result.paired
+          ? `Doklad ${row.number} byl spárován s platbou z banky.`
+          : `Doklad ${row.number} byl označen jako zaplacený.`);
         router.refresh();
-      } else {
-        toast.error(json.error ?? "Doklad se nepodařilo označit jako zaplacený.");
+      } else if (!result.cancelled) {
+        toast.error(result.error ?? "Doklad se nepodařilo označit jako zaplacený.");
       }
     } finally {
       setBusyId(null);

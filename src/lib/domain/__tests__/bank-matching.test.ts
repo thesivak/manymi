@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeBankAccount, suggestBankMatch, type MatchDocument } from "../bank-matching";
+import { linkablePaymentsFor, normalizeBankAccount, suggestBankMatch, waitingMovementsForDocument, type MatchDocument } from "../bank-matching";
 import { parseCsasEmail } from "../csas-email";
 import { csasLiveEmail } from "./fixtures/csas-live-email";
 import { parseBankCsvStatement } from "../bank-and-inbox";
@@ -172,5 +172,29 @@ describe("review regression guards", () => {
     expect(parseBankCsvStatement("Datum splatnosti;Datum zaúčtování;Částka;Měna\n1.1.2026;3.12.2026;100;CZK")[0].bookedAt).toBe("2026-12-03");
     expect(() => parseBankCsvStatement("Datum splatnosti;Částka;Měna\n1.1.2026;100;CZK")).toThrow();
     expect(() => parseBankCsvStatement("Datum zaúčtování;Datum připsání;Částka;Měna\n1.12.2026;2.12.2026;100;CZK")).toThrow();
+  });
+});
+
+describe("linking a late bank movement to an existing manual payment", () => {
+  const manual = { id: "p1", amountMinor: 35_000_000, currency: "CZK", paidAt: "2026-12-02", variableSymbol: "920260001", label: "Z920260001" };
+  const credit = { direction: "credit", amountMinor: 35_000_000, currency: "czk", variableSymbol: "0920260001" };
+
+  it("offers only payments with the same amount and currency, VS match first", () => {
+    const other = { ...manual, id: "p0", variableSymbol: "111", paidAt: "2026-12-05" };
+    expect(linkablePaymentsFor(credit, [other, manual]).map((p) => p.id)).toEqual(["p1", "p0"]);
+    expect(linkablePaymentsFor({ ...credit, amountMinor: 1 }, [manual])).toEqual([]);
+    expect(linkablePaymentsFor({ ...credit, currency: "EUR" }, [manual])).toEqual([]);
+    expect(linkablePaymentsFor({ ...credit, direction: "debit" }, [manual])).toEqual([]);
+  });
+
+  it("finds unmatched incoming movements waiting for a document by canonical VS and currency", () => {
+    const base = { id: "m1", direction: "credit", matchStatus: "unmatched", paymentId: null, currency: "CZK", variableSymbol: "0920260001" };
+    const doc = { currency: "czk", variableSymbol: "920260001" };
+    expect(waitingMovementsForDocument(doc, [base]).map((m) => m.id)).toEqual(["m1"]);
+    expect(waitingMovementsForDocument(doc, [{ ...base, matchStatus: "ignored" }])).toEqual([]);
+    expect(waitingMovementsForDocument(doc, [{ ...base, matchStatus: "matched", paymentId: "p" }])).toEqual([]);
+    expect(waitingMovementsForDocument(doc, [{ ...base, direction: "debit" }])).toEqual([]);
+    expect(waitingMovementsForDocument(doc, [{ ...base, currency: "EUR" }])).toEqual([]);
+    expect(waitingMovementsForDocument({ ...doc, variableSymbol: "" }, [{ ...base, variableSymbol: "" }])).toEqual([]);
   });
 });

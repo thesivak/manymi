@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { invoices } from "@/db/schema";
+import { bankTransactions, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { waitingMovementsForDocument } from "@/lib/domain/bank-matching";
 import { todayIso } from "@/lib/domain/czech";
 import {
   invoicePaymentEligibility,
@@ -53,9 +54,24 @@ export async function POST(req: Request) {
     );
   }
 
+  // Doklady, ke kterým už čeká nespárovaná platba se stejným VS, ručně neoznačíme — mají se spárovat s bankou.
+  const waitingMovements = await db
+    .select()
+    .from(bankTransactions)
+    .where(and(
+      eq(bankTransactions.companyId, ctx.activeCompany.id),
+      eq(bankTransactions.direction, "credit"),
+      eq(bankTransactions.matchStatus, "unmatched"),
+    ));
+  const skippedForBank: string[] = [];
+
   let updatedCount = 0;
   for (const candidate of rows) {
     if (candidate.status !== "issued" || candidate.totalMinor <= candidate.paidMinor) continue;
+    if (candidate.totalMinor > 0 && waitingMovementsForDocument(candidate, waitingMovements).length > 0) {
+      skippedForBank.push(candidate.number);
+      continue;
+    }
     // Každá faktura zvlášť: zámek, kontrola zbývající částky, úhrada + alokace + přepočet.
     let paid = false;
     try {
@@ -87,5 +103,5 @@ export async function POST(req: Request) {
     if (paid) updatedCount += 1;
   }
 
-  return NextResponse.json({ ok: true, count: updatedCount });
+  return NextResponse.json({ ok: true, count: updatedCount, skippedForBank });
 }

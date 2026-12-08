@@ -98,3 +98,52 @@ export function parseBankDate(value: string): string {
   if (!isRealIsoDate(date)) throw new Error("Neplatné datum bankovního pohybu.");
   return date;
 }
+
+export interface LinkablePayment {
+  id: string;
+  amountMinor: number;
+  currency: string;
+  paidAt: string;
+  variableSymbol: string;
+  /** Čísla dokladů, ke kterým je úhrada alokována. */
+  label: string;
+}
+
+/**
+ * Ručně zapsané příchozí úhrady bez bankovního pohybu, na které lze pohyb napojit
+ * (stejná částka a měna). Shoda VS řadí návrh na první místo.
+ */
+export function linkablePaymentsFor(
+  movement: { direction: string; amountMinor: number; currency: string; variableSymbol: string },
+  payments: LinkablePayment[],
+): LinkablePayment[] {
+  if (movement.direction !== "credit") return [];
+  const currency = movement.currency.trim().toUpperCase();
+  const vs = normalizeVs(movement.variableSymbol);
+  const vsMatch = (p: LinkablePayment) => Boolean(vs && normalizeVs(p.variableSymbol) === vs);
+  return payments
+    .filter((p) => p.amountMinor === movement.amountMinor && p.currency.trim().toUpperCase() === currency)
+    .sort((a, b) => Number(vsMatch(b)) - Number(vsMatch(a)) || b.paidAt.localeCompare(a.paidAt) || a.id.localeCompare(b.id));
+}
+
+export interface WaitingMovement {
+  id: string;
+  direction: string;
+  matchStatus: string;
+  paymentId: string | null;
+  currency: string;
+  variableSymbol: string;
+}
+
+/** Nespárované příchozí pohyby se stejným VS a měnou, které by měly doklad uhradit místo ruční úhrady. */
+export function waitingMovementsForDocument<T extends WaitingMovement>(
+  doc: { currency: string; variableSymbol: string },
+  movements: T[],
+): T[] {
+  const vs = normalizeVs(doc.variableSymbol);
+  if (!vs) return [];
+  const currency = doc.currency.trim().toUpperCase();
+  return movements.filter((m) =>
+    m.direction === "credit" && m.matchStatus === "unmatched" && !m.paymentId &&
+    m.currency.trim().toUpperCase() === currency && normalizeVs(m.variableSymbol) === vs);
+}
