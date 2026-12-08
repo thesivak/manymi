@@ -34,6 +34,8 @@ const PUBLIC_PATHS = [
   "/api/mcp",
   // Inbound bank bridge authenticates exclusively with a company Bearer API key.
   "/api/bank/inbound",
+  // Vercel Cron endpoints authenticate exclusively with Bearer CRON_SECRET (no user session cookie).
+  "/api/cron",
 ];
 
 function isPublicPath(pathname: string): boolean {
