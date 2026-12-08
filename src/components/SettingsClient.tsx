@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { CheckCircle2, Copy, Download, KeyRound, Loader2, Search } from "lucide-react";
 import {
   czechAccountToIban,
@@ -18,10 +19,18 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Table,
@@ -120,8 +129,8 @@ export function SettingsClient({
   isOwner,
 }: SettingsClientProps) {
   const router = useRouter();
+  const confirm = useConfirm();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [toast, setToast] = useState("");
   const [saving, setSaving] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
   const [createdRawKey, setCreatedRawKey] = useState<string | null>(null);
@@ -183,7 +192,7 @@ export function SettingsClient({
       });
       if (!res.ok) {
         const json = await res.json().catch(() => ({}));
-        showToast(json.error ?? "Export se nepodařilo vytvořit.");
+        toast.error(json.error ?? "Export se nepodařilo vytvořit.");
         return;
       }
       const blob = await res.blob();
@@ -195,10 +204,10 @@ export function SettingsClient({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      showToast("Export stažen a exportované doklady byly označeny jako předané účetní.");
+      toast.success("Export stažen a exportované doklady byly označeny jako předané účetní.");
       router.refresh();
     } catch {
-      showToast("Chyba spojení při vytváření exportu.");
+      toast.error("Chyba spojení při vytváření exportu.");
     } finally {
       setSaving(false);
     }
@@ -243,11 +252,6 @@ export function SettingsClient({
   >("idle");
   const [newCompAresMessage, setNewCompAresMessage] = useState("");
   const lastNewCompIcoRef = useRef("");
-
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3200);
-  }
 
   async function autofillNewCompanyAres(rawIco: string, force = false) {
     const check = validateIco(rawIco);
@@ -317,13 +321,13 @@ export function SettingsClient({
   async function autofillCompanyAres() {
     const check = validateIco(comp.ico);
     if (!check.valid) {
-      showToast(check.error ?? "Neplatné IČO.");
+      toast.error(check.error ?? "Neplatné IČO.");
       return;
     }
     const res = await fetch(`/api/ares/${check.normalized}`);
     const json = await res.json();
     if (!res.ok) {
-      showToast(json.error ?? "Subjekt nebyl v ARES nalezen.");
+      toast.error(json.error ?? "Subjekt nebyl v ARES nalezen.");
       return;
     }
     const d = json.data;
@@ -339,7 +343,7 @@ export function SettingsClient({
       zip: d.zip || p.zip,
       registryNote: d.registryNote || "",
     }));
-    showToast("Údaje firmy byly doplněny z ARES.");
+    toast.success("Údaje firmy byly doplněny z ARES.");
   }
 
   async function saveCompany(e: React.FormEvent) {
@@ -376,9 +380,9 @@ export function SettingsClient({
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        showToast(d.error ?? "Nepodařilo se uložit nastavení.");
+        toast.error(d.error ?? "Nepodařilo se uložit nastavení.");
       } else {
-        showToast("Nastavení firmy bylo uloženo.");
+        toast.success("Nastavení firmy bylo uloženo.");
         router.refresh();
       }
     } finally {
@@ -405,14 +409,14 @@ export function SettingsClient({
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        showToast(d.error ?? "Nepodařilo se přidat účet.");
+        toast.error(d.error ?? "Nepodařilo se přidat účet.");
       } else {
         setNewBank({ label: "", accountNumber: "", iban: "", swift: "", currency: "CZK", isDefault: false });
-        showToast("Bankovní účet byl přidán.");
+        toast.success("Bankovní účet byl přidán.");
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem.");
+      toast.error("Chyba spojení se serverem.");
     } finally {
       setSaving(false);
     }
@@ -426,10 +430,10 @@ export function SettingsClient({
     });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      showToast(d.error ?? "Akce s bankovním účtem se nezdařila.");
+      toast.error(d.error ?? "Akce s bankovním účtem se nezdařila.");
       return;
     }
-    showToast(kind === "set_default_bank" ? "Výchozí účet změněn." : "Účet odstraněn.");
+    toast.success(kind === "set_default_bank" ? "Výchozí účet změněn." : "Účet odstraněn.");
     router.refresh();
   }
 
@@ -451,10 +455,10 @@ export function SettingsClient({
     });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      showToast(d.error ?? "Číselnou řadu se nepodařilo uložit.");
+      toast.error(d.error ?? "Číselnou řadu se nepodařilo uložit.");
       return;
     }
-    showToast("Číselná řada byla uložena.");
+    toast.success("Číselná řada byla uložena.");
     router.refresh();
   }
 
@@ -479,11 +483,11 @@ export function SettingsClient({
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(d.error ?? "Číselnou řadu se nepodařilo přidat.");
+        toast.error(d.error ?? "Číselnou řadu se nepodařilo přidat.");
         return;
       }
       setNewSeq((p) => ({ ...p, name: "", prefix: "" }));
-      showToast("Nová číselná řada byla přidána.");
+      toast.success("Nová číselná řada byla přidána.");
       router.refresh();
     } finally {
       setSaving(false);
@@ -506,11 +510,11 @@ export function SettingsClient({
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(d.error ?? "Uzávěrku se nepodařilo uložit.");
+        toast.error(d.error ?? "Uzávěrku se nepodařilo uložit.");
       } else {
         setCloseDate("");
         setCloseNote("");
-        showToast(`Období do DUZP ${formatDateCz(d.closedThroughDuzp)} bylo uzavřeno.`);
+        toast.success(`Období do DUZP ${formatDateCz(d.closedThroughDuzp)} bylo uzavřeno.`);
         router.refresh();
       }
     } finally {
@@ -528,9 +532,9 @@ export function SettingsClient({
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        showToast(d.error ?? "Uzávěrku se nepodařilo zrušit.");
+        toast.error(d.error ?? "Uzávěrku se nepodařilo zrušit.");
       } else {
-        showToast("Uzávěrka období byla zrušena.");
+        toast.success("Uzávěrka období byla zrušena.");
         router.refresh();
       }
     } finally {
@@ -569,7 +573,7 @@ export function SettingsClient({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Nepodařilo se vytvořit firmu.");
+        toast.error(json.error ?? "Nepodařilo se vytvořit firmu.");
       } else {
         setNewComp({
           name: "",
@@ -586,7 +590,7 @@ export function SettingsClient({
         setNewCompAresStatus("idle");
         setNewCompAresMessage("");
         lastNewCompIcoRef.current = "";
-        showToast("Nová firma byla vytvořena a nastavena jako aktivní.");
+        toast.success("Nová firma byla vytvořena a nastavena jako aktivní.");
         router.refresh();
       }
     } finally {
@@ -754,14 +758,18 @@ export function SettingsClient({
               <div className="space-y-1.5">
                 <Label htmlFor="s-vatrate">Výchozí sazba DPH</Label>
                 <Select
-                  id="s-vatrate"
-                  className="num"
-                  value={comp.defaultVatRate}
-                  onChange={(e) => setComp((p) => ({ ...p, defaultVatRate: Number(e.target.value) }))}
+                  disabled={!isOwner}
+                  value={String(comp.defaultVatRate)}
+                  onValueChange={(v) => setComp((p) => ({ ...p, defaultVatRate: Number(v) }))}
                 >
-                  <option value={21}>21 %</option>
-                  <option value={12}>12 %</option>
-                  <option value={0}>0 %</option>
+                  <SelectTrigger id="s-vatrate" className="num">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="21">21 %</SelectItem>
+                    <SelectItem value="12">12 %</SelectItem>
+                    <SelectItem value="0">0 %</SelectItem>
+                  </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
@@ -780,10 +788,10 @@ export function SettingsClient({
               <div className="space-y-1.5">
                 <Label htmlFor="s-vatstatus">Daňový status firmy (ZDPH)</Label>
                 <Select
-                  id="s-vatstatus"
+                  disabled={!isOwner}
                   value={comp.vatStatus}
-                  onChange={(e) => {
-                    const next = e.target.value as CompanyVatStatus;
+                  onValueChange={(v) => {
+                    const next = v as CompanyVatStatus;
                     setComp((p) => ({
                       ...p,
                       vatStatus: next,
@@ -791,23 +799,35 @@ export function SettingsClient({
                     }));
                   }}
                 >
-                  <option value="vat_payer">{COMPANY_VAT_STATUS_LABELS.vat_payer}</option>
-                  <option value="identified_person">
-                    {COMPANY_VAT_STATUS_LABELS.identified_person}
-                  </option>
-                  <option value="non_vat_payer">{COMPANY_VAT_STATUS_LABELS.non_vat_payer}</option>
+                  <SelectTrigger id="s-vatstatus">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="vat_payer">{COMPANY_VAT_STATUS_LABELS.vat_payer}</SelectItem>
+                    <SelectItem value="identified_person">
+                      {COMPANY_VAT_STATUS_LABELS.identified_person}
+                    </SelectItem>
+                    <SelectItem value="non_vat_payer">
+                      {COMPANY_VAT_STATUS_LABELS.non_vat_payer}
+                    </SelectItem>
+                  </SelectContent>
                 </Select>
               </div>
               {comp.vatStatus === "vat_payer" && (
                 <div className="space-y-1.5">
                   <Label htmlFor="s-vatperiod">Zdaňovací období DPH</Label>
                   <Select
-                    id="s-vatperiod"
+                    disabled={!isOwner}
                     value={comp.vatPeriod === "quarterly" ? "quarterly" : "monthly"}
-                    onChange={(e) => setComp((p) => ({ ...p, vatPeriod: e.target.value }))}
+                    onValueChange={(v) => setComp((p) => ({ ...p, vatPeriod: v }))}
                   >
-                    <option value="monthly">Měsíční plátce</option>
-                    <option value="quarterly">Čtvrtletní plátce</option>
+                    <SelectTrigger id="s-vatperiod">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="monthly">Měsíční plátce</SelectItem>
+                      <SelectItem value="quarterly">Čtvrtletní plátce</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               )}
@@ -815,18 +835,18 @@ export function SettingsClient({
 
             <div className="flex flex-wrap items-center gap-6 pt-1 pb-2">
               <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
+                <Checkbox
+                  disabled={!isOwner}
                   checked={comp.defaultRounding}
-                  onChange={(e) => setComp((p) => ({ ...p, defaultRounding: e.target.checked }))}
+                  onCheckedChange={(c) => setComp((p) => ({ ...p, defaultRounding: c === true }))}
                 />
                 Výchozí zaokrouhlování CZK na celé koruny
               </label>
               <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
+                <Checkbox
+                  disabled={!isOwner}
                   checked={comp.reminderEnabled}
-                  onChange={(e) => setComp((p) => ({ ...p, reminderEnabled: e.target.checked }))}
+                  onCheckedChange={(c) => setComp((p) => ({ ...p, reminderEnabled: c === true }))}
                 />
                 Automatické upomínky po splatnosti
               </label>
@@ -903,11 +923,12 @@ export function SettingsClient({
                           body: JSON.stringify({ to: testMailTo.trim() }),
                         });
                         const json = await res.json();
-                        showToast(
+                        const message =
                           json.detail ??
-                            json.error ??
-                            (res.ok ? "Testovací e-mail odeslán." : "Odeslání selhalo."),
-                        );
+                          json.error ??
+                          (res.ok ? "Testovací e-mail odeslán." : "Odeslání selhalo.");
+                        if (res.ok) toast.success(message);
+                        else toast.error(message);
                       } finally {
                         setSendingTestMail(false);
                       }
@@ -968,21 +989,23 @@ export function SettingsClient({
                       ) : (
                         <div className="inline-flex items-center gap-3 text-xs">
                           {!acc.isDefault && (
-                            <button
+                            <Button
                               type="button"
-                              className="text-muted-foreground hover:text-foreground cursor-pointer"
+                              variant="link"
+                              className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-foreground hover:opacity-100"
                               onClick={() => bankAction("set_default_bank", acc.id)}
                             >
                               Nastavit výchozí
-                            </button>
+                            </Button>
                           )}
-                          <button
+                          <Button
                             type="button"
-                            className="text-destructive hover:underline cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-destructive no-underline hover:underline hover:opacity-100"
                             onClick={() => bankAction("delete_bank", acc.id)}
                           >
                             Smazat
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </TableCell>
@@ -1013,15 +1036,19 @@ export function SettingsClient({
                     <div className="space-y-1.5">
                       <Label htmlFor="b-currency">Měna účtu</Label>
                       <Select
-                        id="b-currency"
                         value={newBank.currency}
-                        onChange={(e) => setNewBank((p) => ({ ...p, currency: e.target.value }))}
+                        onValueChange={(v) => setNewBank((p) => ({ ...p, currency: v }))}
                       >
-                        <option value="CZK">CZK (Kč)</option>
-                        <option value="EUR">EUR (€)</option>
-                        <option value="USD">USD ($)</option>
-                        <option value="GBP">GBP (£)</option>
-                        <option value="PLN">PLN (zł)</option>
+                        <SelectTrigger id="b-currency">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="CZK">CZK (Kč)</SelectItem>
+                          <SelectItem value="EUR">EUR (€)</SelectItem>
+                          <SelectItem value="USD">USD ($)</SelectItem>
+                          <SelectItem value="GBP">GBP (£)</SelectItem>
+                          <SelectItem value="PLN">PLN (zł)</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                   </div>
@@ -1110,15 +1137,19 @@ export function SettingsClient({
                     <div className="space-y-1">
                       <Label htmlFor="ns-doctype">Typ dokladu</Label>
                       <Select
-                        id="ns-doctype"
                         value={newSeq.docType}
-                        onChange={(e) => setNewSeq((p) => ({ ...p, docType: e.target.value }))}
+                        onValueChange={(v) => setNewSeq((p) => ({ ...p, docType: v }))}
                       >
-                        {Object.entries(SEQUENCE_DOC_TYPE_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
+                        <SelectTrigger id="ns-doctype">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Object.entries(SEQUENCE_DOC_TYPE_LABELS).map(([k, lbl]) => (
+                            <SelectItem key={k} value={k}>
+                              {lbl}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
                       </Select>
                     </div>
                     <div className="space-y-1">
@@ -1167,10 +1198,9 @@ export function SettingsClient({
                     </div>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={newSeq.isDefault}
-                      onChange={(e) => setNewSeq((p) => ({ ...p, isDefault: e.target.checked }))}
+                      onCheckedChange={(c) => setNewSeq((p) => ({ ...p, isDefault: c === true }))}
                     />
                     Nastavit jako výchozí řadu pro tento typ dokladu a rok
                   </label>
@@ -1192,7 +1222,7 @@ export function SettingsClient({
             activeCompanyId={company.id}
             activeCompanyName={company.name}
             companies={companies.map((c) => ({ id: c.id, name: c.name, ico: c.ico }))}
-            onSuccessToast={(msg) => showToast(msg)}
+            onSuccessToast={(msg) => toast.success(msg)}
           />
 
           <Separator className="h-[1.5px] bg-foreground" />
@@ -1207,31 +1237,33 @@ export function SettingsClient({
                 Pohody exportují jako interní doklady.
               </p>
               <div className="flex flex-wrap items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-1.5">
-                  Období dle:
+                <div className="inline-flex items-center gap-1.5">
+                  <label htmlFor="export-date-basis">Období dle:</label>
                   <Select
-                    className="h-8 w-36 text-xs"
                     value={exportDateBasis}
-                    onChange={(e) => setExportDateBasis(e.target.value as "duzp" | "issue")}
+                    onValueChange={(v) => setExportDateBasis(v as "duzp" | "issue")}
                   >
-                    <option value="duzp">DUZP (pro DPH)</option>
-                    <option value="issue">Data vystavení</option>
+                    <SelectTrigger id="export-date-basis" className="h-8 w-36 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="duzp">DUZP (pro DPH)</SelectItem>
+                      <SelectItem value="issue">Data vystavení</SelectItem>
+                    </SelectContent>
                   </Select>
-                </label>
+                </div>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={exportIncludeAll}
-                    onChange={(e) => setExportIncludeAll(e.target.checked)}
+                    onCheckedChange={(c) => setExportIncludeAll(c === true)}
                   />
                   Včetně přijatých faktur a pokladny (Pohoda)
                 </label>
                 {isOwner && (
                   <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={exportMarkLocked}
-                      onChange={(e) => setExportMarkLocked(e.target.checked)}
+                      onCheckedChange={(c) => setExportMarkLocked(c === true)}
                     />
                     Označit jako předané účetní (zamkne storno)
                   </label>
@@ -1305,14 +1337,15 @@ export function SettingsClient({
                             {cp.note ? ` · ${cp.note}` : ""}
                           </span>
                           {isOwner && (
-                            <button
+                            <Button
                               type="button"
-                              className="text-muted-foreground hover:text-destructive cursor-pointer"
+                              variant="link"
+                              className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                               disabled={saving}
                               onClick={() => reopenPeriod(cp.id)}
                             >
                               Odemknout
-                            </button>
+                            </Button>
                           )}
                         </li>
                       ))}
@@ -1373,9 +1406,9 @@ export function SettingsClient({
                         body: JSON.stringify({ csvText: importCsvText }),
                       });
                       const json = await res.json();
-                      if (!res.ok) showToast(json.error ?? "Import se nezdařil.");
+                      if (!res.ok) toast.error(json.error ?? "Import se nezdařil.");
                       else {
-                        showToast(`Naimportováno ${json.imported} kontaktů.`);
+                        toast.success(`Naimportováno ${json.imported} kontaktů.`);
                         router.refresh();
                       }
                     } finally {
@@ -1463,16 +1496,20 @@ export function SettingsClient({
                           </Button>
                         )}
                         {companies.length > 1 && (
-                          <button
+                          <Button
                             type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                             disabled={saving}
                             onClick={async () => {
                               const label = c.ico ? `${c.name} (IČO ${c.ico})` : c.name;
                               if (
-                                !window.confirm(
-                                  `Opravdu chcete trvale smazat firmu „${label}“ včetně všech jejích dokladů a kontaktů?`,
-                                )
+                                !(await confirm({
+                                  title: "Smazat firmu?",
+                                  description: `Opravdu chcete trvale smazat firmu „${label}“ včetně všech jejích dokladů a kontaktů?`,
+                                  confirmLabel: "Smazat",
+                                  destructive: true,
+                                }))
                               ) {
                                 return;
                               }
@@ -1485,9 +1522,21 @@ export function SettingsClient({
                                 let json = await res.json().catch(() => ({}));
                                 if (res.status === 409) {
                                   if (
-                                    window.confirm(
-                                      `${json.error}\n\nPotvrzujete, že máte všechny účetní a daňové doklady zálohovány mimo Manymi (archivace 10 let dle § 35 ZDPH) a chcete firmu přesto smazat?`,
-                                    )
+                                    await confirm({
+                                      title: "Smazat firmu i s doklady?",
+                                      description: (
+                                        <>
+                                          <span className="block">{json.error}</span>
+                                          <span className="mt-2 block">
+                                            Potvrzujete, že máte všechny účetní a daňové doklady
+                                            zálohovány mimo Manymi (archivace 10 let dle § 35 ZDPH)
+                                            a chcete firmu přesto smazat?
+                                          </span>
+                                        </>
+                                      ),
+                                      confirmLabel: "Přesto smazat",
+                                      destructive: true,
+                                    })
                                   ) {
                                     res = await fetch(
                                       `/api/companies?id=${encodeURIComponent(c.id)}&confirmArchive=1`,
@@ -1499,9 +1548,9 @@ export function SettingsClient({
                                   }
                                 }
                                 if (!res.ok) {
-                                  showToast(json.error ?? "Firmu se nepodařilo smazat.");
+                                  toast.error(json.error ?? "Firmu se nepodařilo smazat.");
                                 } else {
-                                  showToast(`Firma „${c.name}“ byla smazána.`);
+                                  toast.success(`Firma „${c.name}“ byla smazána.`);
                                   window.location.assign("/nastaveni?tab=companies");
                                 }
                               } finally {
@@ -1510,7 +1559,7 @@ export function SettingsClient({
                             }}
                           >
                             Smazat
-                          </button>
+                          </Button>
                         )}
                       </div>
                     </TableCell>
@@ -1591,19 +1640,23 @@ export function SettingsClient({
                   <div className="space-y-1.5">
                     <Label htmlFor="nc-vat">Režim DPH</Label>
                     <Select
-                      id="nc-vat"
                       value={newComp.vatMode}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setNewComp((p) => ({
                           ...p,
-                          vatMode: e.target.value as "monthly" | "quarterly" | "identified" | "none",
+                          vatMode: v as "monthly" | "quarterly" | "identified" | "none",
                         }))
                       }
                     >
-                      <option value="none">Neplátce DPH</option>
-                      <option value="identified">Identifikovaná osoba (§ 6g–6i ZDPH)</option>
-                      <option value="monthly">Plátce DPH (měsíční)</option>
-                      <option value="quarterly">Plátce DPH (čtvrtletní)</option>
+                      <SelectTrigger id="nc-vat">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Neplátce DPH</SelectItem>
+                        <SelectItem value="identified">Identifikovaná osoba (§ 6g–6i ZDPH)</SelectItem>
+                        <SelectItem value="monthly">Plátce DPH (měsíční)</SelectItem>
+                        <SelectItem value="quarterly">Plátce DPH (čtvrtletní)</SelectItem>
+                      </SelectContent>
                     </Select>
                   </div>
                 </div>
@@ -1714,10 +1767,10 @@ export function SettingsClient({
                       body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
                     });
                     const json = await res.json();
-                    if (!res.ok) showToast(json.error ?? "Pozvánku se nepodařilo odeslat.");
+                    if (!res.ok) toast.error(json.error ?? "Pozvánku se nepodařilo odeslat.");
                     else {
                       setInviteEmail("");
-                      showToast("Pozvánka byla vytvořena.");
+                      toast.success("Pozvánka byla vytvořena.");
                       router.refresh();
                     }
                   } finally {
@@ -1735,12 +1788,16 @@ export function SettingsClient({
                   onChange={(e) => setInviteEmail(e.target.value)}
                 />
                 <Select
-                  className="w-56"
                   value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value as "accountant" | "owner")}
+                  onValueChange={(v) => setInviteRole(v as "accountant" | "owner")}
                 >
-                  <option value="accountant">Účetní (čtení + export)</option>
-                  <option value="owner">Vlastník (plný přístup)</option>
+                  <SelectTrigger className="w-56" aria-label="Role">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="accountant">Účetní (čtení + export)</SelectItem>
+                    <SelectItem value="owner">Vlastník (plný přístup)</SelectItem>
+                  </SelectContent>
                 </Select>
                 <Button type="submit" variant="outline" disabled={saving}>
                   Pozvat
@@ -1770,23 +1827,24 @@ export function SettingsClient({
                       </TableCell>
                       <TableCell className="text-right">
                         {isOwner ? (
-                          <button
+                          <Button
                             type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                             onClick={async () => {
                               const res = await fetch(`/api/settings/invitations?id=${inv.id}`, {
                                 method: "DELETE",
                               });
                               if (!res.ok) {
                                 const d = await res.json().catch(() => ({}));
-                                showToast(d.error ?? "Pozvánku se nepodařilo zrušit.");
+                                toast.error(d.error ?? "Pozvánku se nepodařilo zrušit.");
                                 return;
                               }
                               router.refresh();
                             }}
                           >
                             {inv.status === "pending" ? "Zrušit" : "Odstranit"}
-                          </button>
+                          </Button>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}
@@ -1829,11 +1887,11 @@ export function SettingsClient({
                           });
                           const json = await res.json();
                           if (!res.ok) {
-                            showToast(json.error ?? "Nepodařilo se vytvořit klíč.");
+                            toast.error(json.error ?? "Nepodařilo se vytvořit klíč.");
                           } else {
                             setCreatedRawKey(json.rawKey);
                             setNewKeyName("");
-                            showToast("MCP API klíč byl vygenerován.");
+                            toast.success("MCP API klíč byl vygenerován.");
                             router.refresh();
                           }
                         } finally {
@@ -1871,7 +1929,7 @@ export function SettingsClient({
                       variant="link"
                       onClick={() => {
                         navigator.clipboard?.writeText(createdRawKey);
-                        showToast("Klíč zkopírován do schránky.");
+                        toast.success("Klíč zkopírován do schránky.");
                       }}
                     >
                       <Copy className="size-3.5" />
@@ -1883,7 +1941,7 @@ export function SettingsClient({
             </div>
 
             <div className="space-y-5">
-              <McpConnectGuide onToast={showToast} />
+              <McpConnectGuide onToast={toast} />
 
               <div>
                 <h3 className="mb-2.5 text-sm font-bold">
@@ -1941,24 +1999,25 @@ export function SettingsClient({
                       </TableCell>
                       <TableCell className="text-right">
                         {isOwner ? (
-                          <button
+                          <Button
                             type="button"
-                            className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                            variant="link"
+                            className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                             onClick={async () => {
                               const res = await fetch(`/api/settings/api-keys?id=${k.id}`, {
                                 method: "DELETE",
                               });
                               if (!res.ok) {
                                 const d = await res.json().catch(() => ({}));
-                                showToast(d.error ?? "Klíč se nepodařilo zneplatnit.");
+                                toast.error(d.error ?? "Klíč se nepodařilo zneplatnit.");
                                 return;
                               }
-                              showToast(`Klíč „${k.name}“ byl zneplatněn.`);
+                              toast.success(`Klíč „${k.name}“ byl zneplatněn.`);
                               router.refresh();
                             }}
                           >
                             Zneplatnit
-                          </button>
+                          </Button>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}
@@ -1969,12 +2028,6 @@ export function SettingsClient({
               </Table>
             )}
           </div>
-        </div>
-      )}
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
         </div>
       )}
     </div>

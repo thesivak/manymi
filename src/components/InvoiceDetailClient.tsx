@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRightLeft,
   Bell,
   BookmarkPlus,
+  ChevronDown,
   Copy,
   Download,
   FileCode2,
@@ -17,6 +18,7 @@ import {
   Printer,
   Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   DOC_TYPE_LABELS,
   formatCzk,
@@ -36,9 +38,29 @@ import { todayIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -168,6 +190,7 @@ interface InvoiceDetailProps {
 
 export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetailProps) {
   const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Changes whenever anything printed on the PDF changes, so the preview refetches
   // after router.refresh() without re-rendering on unrelated updates.
@@ -262,7 +285,6 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
   const [method, setMethod] = useState<"bank_transfer" | "cash" | "card">("bank_transfer");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
   const [emailModal, setEmailModal] = useState<"invoice" | "reminder" | null>(null);
   const [emailTo, setEmailTo] = useState(invoice.customer.email || "");
   const [tplName, setTplName] = useState("");
@@ -307,16 +329,11 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
   const canDownloadIsdoc =
     invoice.status === "issued" && invoice.docType !== "quote";
 
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3500);
-  }
-
   async function recordPayment(e: React.FormEvent) {
     e.preventDefault();
     const minor = parseCzechAmountToMinor(amountStr);
     if (minor <= 0) {
-      showToast("Zadejte kladnou částku úhrady.");
+      toast.error("Zadejte kladnou částku úhrady.");
       return;
     }
     setBusy(true);
@@ -328,14 +345,14 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Nepodařilo se zapsat úhradu.");
+        toast.error(json.error ?? "Nepodařilo se zapsat úhradu.");
       } else {
         setNote("");
-        showToast(`Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
+        toast.success(`Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem — úhrada nebyla zapsána.");
+      toast.error("Chyba spojení se serverem — úhrada nebyla zapsána.");
     } finally {
       setBusy(false);
     }
@@ -349,14 +366,14 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Úhradu se nepodařilo odebrat.");
+        toast.error(json.error ?? "Úhradu se nepodařilo odebrat.");
       } else {
         setDeletePaymentTarget(null);
-        showToast("Úhrada byla odebrána.");
+        toast.success("Úhrada byla odebrána.");
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem při odebírání úhrady.");
+      toast.error("Chyba spojení se serverem při odebírání úhrady.");
     } finally {
       setBusy(false);
     }
@@ -365,7 +382,7 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
   async function submitCancel(e: React.FormEvent) {
     e.preventDefault();
     if (!cancelReason.trim()) {
-      showToast("Uveďte prosím důvod storna dokladu.");
+      toast.error("Uveďte prosím důvod storna dokladu.");
       return;
     }
     setBusy(true);
@@ -377,15 +394,15 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Doklad se nepodařilo stornovat.");
+        toast.error(json.error ?? "Doklad se nepodařilo stornovat.");
       } else {
         setShowCancelForm(false);
         setCancelReason("");
-        showToast(`Doklad ${invoice.number} byl stornován.`);
+        toast.success(`Doklad ${invoice.number} byl stornován.`);
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem při stornu dokladu.");
+      toast.error("Chyba spojení se serverem při stornu dokladu.");
     } finally {
       setBusy(false);
     }
@@ -403,14 +420,14 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast(json.error ?? "Doklad se nepodařilo smazat.");
+        toast.error(json.error ?? "Doklad se nepodařilo smazat.");
       } else {
         setShowDeleteForm(false);
         router.push("/faktury");
         router.refresh();
       }
     } catch {
-      showToast("Chyba spojení se serverem při mazání dokladu.");
+      toast.error("Chyba spojení se serverem při mazání dokladu.");
     } finally {
       setBusy(false);
     }
@@ -429,9 +446,9 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       });
       const json = await res.json();
       if (!res.ok) {
-        showToast(json.error ?? "Akci se nepodařilo dokončit.");
+        toast.error(json.error ?? "Akci se nepodařilo dokončit.");
       } else {
-        showToast(`Vytvořen doklad ${json.number}.`);
+        toast.success(`Vytvořen doklad ${json.number}.`);
         router.push(`/faktury/${json.id}`);
         router.refresh();
       }
@@ -455,10 +472,10 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         }),
       });
       const json = await res.json();
-      if (!res.ok) showToast(json.error ?? "Odeslání selhalo.");
+      if (!res.ok) toast.error(json.error ?? "Odeslání selhalo.");
       else {
         setEmailModal(null);
-        showToast(json.detail ?? `E-mail k dokladu ${invoice.number} byl zpracován.`);
+        toast.success(json.detail ?? `E-mail k dokladu ${invoice.number} byl zpracován.`);
         router.refresh();
       }
     } finally {
@@ -479,7 +496,7 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       if (res.ok) {
         setShowTplForm(false);
         setTplName("");
-        showToast("Šablona byla uložena do sekce Prodej → Šablony.");
+        toast.success("Šablona byla uložena do sekce Prodej → Šablony.");
       }
     } finally {
       setBusy(false);
@@ -496,9 +513,9 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         body: fd,
       });
       const json = await res.json();
-      if (!res.ok) showToast(json.error ?? "Přílohu se nepodařilo nahrát.");
+      if (!res.ok) toast.error(json.error ?? "Přílohu se nepodařilo nahrát.");
       else {
-        showToast(`Příloha ${file.name} byla přiložena.`);
+        toast.success(`Příloha ${file.name} byla přiložena.`);
         router.refresh();
       }
     } finally {
@@ -532,72 +549,67 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <details className="list-export">
-            <summary>Další akce</summary>
-            <div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="outline">
+                Další akce
+                <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-72">
               {invoice.status === "issued" && (
                 <>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-destructive"
+                  <DropdownMenuItem
+                    variant="destructive"
                     disabled={busy || !canDeleteIssued}
-                    title={
-                      deleteBlockedReason ||
-                      (willRollbackSequence
-                        ? "Smazat omylem vystavený doklad a vrátit číslo v číselné řadě"
-                        : "Smazat omylem vystavený doklad")
-                    }
-                    onClick={() => {
+                    onSelect={() => {
                       setShowCancelForm(false);
                       setShowDeleteForm((v) => !v);
                     }}
                   >
-                    <Trash2 className="size-3.5" />
-                    Smazat doklad
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-destructive"
+                    <Trash2 />
+                    <MenuItemText
+                      label="Smazat doklad"
+                      hint={canDeleteIssued ? undefined : deleteBlockedReason}
+                    />
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="destructive"
                     disabled={busy || !canCancel}
-                    title={cancelBlockedReason || "Stornovat neodeslaný a neuhrazený doklad"}
-                    onClick={() => {
+                    onSelect={() => {
                       setShowDeleteForm(false);
                       setShowCancelForm((v) => !v);
                     }}
                   >
-                    Stornovat
-                  </Button>
+                    <MenuItemText
+                      label="Stornovat"
+                      hint={canCancel ? undefined : cancelBlockedReason}
+                    />
+                  </DropdownMenuItem>
                 </>
               )}
               {canDownloadIsdoc ? (
-                <Button asChild variant="ghost" size="sm">
+                <DropdownMenuItem asChild>
                   <a href={`/api/invoices/${invoice.id}/isdoc`}>
-                    <FileCode2 className="size-3.5" />
+                    <FileCode2 />
                     ISDOC XML
                   </a>
-                </Button>
+                </DropdownMenuItem>
               ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled
-                  title="ISDOC XML je dostupné pouze pro vystavené daňové a účetní doklady."
-                >
-                  <FileCode2 className="size-3.5" />
-                  ISDOC XML
-                </Button>
+                <DropdownMenuItem disabled>
+                  <FileCode2 />
+                  <MenuItemText
+                    label="ISDOC XML"
+                    hint="ISDOC XML je dostupné pouze pro vystavené daňové a účetní doklady."
+                  />
+                </DropdownMenuItem>
               )}
-              <Button type="button" variant="ghost" size="sm" onClick={printPdf}>
-                <Printer className="size-3.5" />
+              <DropdownMenuItem onSelect={() => void printPdf()}>
+                <Printer />
                 Tisk
-              </Button>
-            </div>
-          </details>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button asChild>
             <a href={`/api/invoices/${invoice.id}/pdf?download=1`}>
               <Download className="size-4" />
@@ -778,11 +790,11 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
             );
             if (!res.ok) {
               const d = await res.json().catch(() => ({}));
-              showToast(d.error ?? "Přílohu se nepodařilo odebrat.");
+              toast.error(d.error ?? "Přílohu se nepodařilo odebrat.");
               return;
             }
             setDeleteAttachmentTarget(null);
-            showToast("Příloha byla odebrána.");
+            toast.success("Příloha byla odebrána.");
             router.refresh();
           } finally {
             setBusy(false);
@@ -830,35 +842,42 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         </Card>
       )}
 
-      {emailModal && (
-        <Card className="mb-6 max-w-xl border-foreground no-print">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">
+      <Dialog
+        open={emailModal !== null}
+        onOpenChange={(open) => {
+          if (!open) setEmailModal(null);
+        }}
+      >
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>
               {emailModal === "reminder"
                 ? `Poslat upomínku k ${invoice.number}`
                 : `Odeslat doklad ${invoice.number} e-mailem`}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={sendEmail} className="flex flex-wrap gap-2.5">
-              <Input
-                type="email"
-                className="flex-1 min-w-56"
-                required
-                placeholder="fakturace@odberatel.cz"
-                value={emailTo}
-                onChange={(e) => setEmailTo(e.target.value)}
-              />
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={sendEmail} className="grid gap-4">
+            <Input
+              type="email"
+              required
+              aria-label="E-mail příjemce"
+              placeholder="fakturace@odberatel.cz"
+              value={emailTo}
+              onChange={(e) => setEmailTo(e.target.value)}
+            />
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button type="button" variant="ghost">
+                  Zrušit
+                </Button>
+              </DialogClose>
               <Button type="submit" disabled={busy}>
                 Odeslat
               </Button>
-              <Button type="button" variant="ghost" onClick={() => setEmailModal(null)}>
-                Zrušit
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      )}
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {showTplForm && (
         <Card className="mb-6 max-w-xl border-foreground no-print">
@@ -964,15 +983,19 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                         <div className="space-y-1.5">
                           <Label htmlFor="pay-m">Způsob</Label>
                           <Select
-                            id="pay-m"
                             value={method}
-                            onChange={(e) =>
-                              setMethod(e.target.value as "bank_transfer" | "cash" | "card")
+                            onValueChange={(v) =>
+                              setMethod(v as "bank_transfer" | "cash" | "card")
                             }
                           >
-                            <option value="bank_transfer">Bankovní převod</option>
-                            <option value="card">Kartou</option>
-                            <option value="cash">Hotově</option>
+                            <SelectTrigger id="pay-m">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="bank_transfer">Bankovní převod</SelectItem>
+                              <SelectItem value="card">Kartou</SelectItem>
+                              <SelectItem value="cash">Hotově</SelectItem>
+                            </SelectContent>
                           </Select>
                         </div>
                         <div className="space-y-1.5">
@@ -1031,25 +1054,27 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                                   DD {invoice.taxDocsByPayment[p.paymentId].number}
                                 </Link>
                               ) : (
-                                <button
+                                <Button
                                   type="button"
-                                  className="text-xs font-medium text-foreground hover:underline cursor-pointer"
+                                  variant="link"
+                                  className="h-auto p-0 text-xs font-medium no-underline hover:underline hover:opacity-100"
                                   disabled={busy}
                                   onClick={() =>
                                     runDocAction("tax_document", { paymentId: p.paymentId })
                                   }
                                 >
                                   Vystavit DD
-                                </button>
+                                </Button>
                               ))}
-                            <button
+                            <Button
                               type="button"
-                              className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                              variant="link"
+                              className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                               disabled={busy}
                               onClick={() => setDeletePaymentTarget(p.paymentId)}
                             >
                               Odebrat
-                            </button>
+                            </Button>
                           </div>
                         </TableCell>
                       </TableRow>
@@ -1071,20 +1096,28 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
             </p>
             {invoice.attachments.length < 5 && (
               <div className="mb-3.5">
-                <label className="inline-flex items-center gap-2 rounded-[3px] border border-border bg-card px-3 py-2 text-xs font-medium hover:border-foreground cursor-pointer">
-                  <span>Vybrat soubor k přiložení</span>
-                  <input
-                    type="file"
-                    aria-label="Přiložit soubor"
-                    disabled={busy}
-                    className="sr-only"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void uploadAttachment(file);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Vybrat soubor k přiložení
+                </Button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  aria-label="Přiložit soubor"
+                  disabled={busy}
+                  className="sr-only"
+                  tabIndex={-1}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void uploadAttachment(file);
+                    e.target.value = "";
+                  }}
+                />
               </div>
             )}
             {invoice.attachments.length > 0 && (
@@ -1097,16 +1130,17 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                         {(att.sizeBytes / 1024).toFixed(1)} KB
                       </TableCell>
                       <TableCell className="text-right">
-                        <button
+                        <Button
                           type="button"
-                          className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                          variant="link"
+                          className="h-auto p-0 text-xs font-normal text-muted-foreground no-underline hover:text-destructive hover:opacity-100"
                           disabled={busy}
                           onClick={() =>
                             setDeleteAttachmentTarget({ id: att.id, filename: att.filename })
                           }
                         >
                           Odebrat
-                        </button>
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -1232,13 +1266,18 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
           />
         </div>
       </div>
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
     </div>
+  );
+}
+
+/** Menu item label with an optional muted second line (e.g. why the action is unavailable). */
+function MenuItemText({ label, hint }: { label: string; hint?: string }) {
+  if (!hint) return <>{label}</>;
+  return (
+    <span className="flex flex-col">
+      <span>{label}</span>
+      <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+    </span>
   );
 }
 

@@ -34,9 +34,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Table,
@@ -48,6 +55,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { Hint } from "@/components/ui/tooltip";
 import type { BankAccount, CatalogItem, NumberSequence, RecurringInvoice } from "@/db/schema";
 
 interface ContactOption {
@@ -129,6 +137,9 @@ const PAYMENT_METHODS = [
 ];
 
 const CURRENCIES = ["CZK", "EUR", "USD", "GBP", "PLN"];
+
+/** Radix Select nepovoluje value="" — sentinel pro volbu „žádná / výchozí“. */
+const NONE = "__none__";
 
 function createEmptyItem(vatPayer: boolean): RecurringItemDraft {
   return {
@@ -634,17 +645,20 @@ export function RecurringInvoicesPanel({
           />
           {allTags.length > 0 && (
             <Select
-              aria-label="Filtrovat podle štítku"
-              className="h-9 w-40"
-              value={tagFilter}
-              onChange={(e) => setTagFilter(e.target.value)}
+              value={tagFilter || NONE}
+              onValueChange={(v) => setTagFilter(v === NONE ? "" : v)}
             >
-              <option value="">Všechny štítky</option>
-              {allTags.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
+              <SelectTrigger aria-label="Filtrovat podle štítku" className="h-9 w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE}>Všechny štítky</SelectItem>
+                {allTags.map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {t}
+                  </SelectItem>
+                ))}
+              </SelectContent>
             </Select>
           )}
           {dueCount > 0 && (
@@ -724,10 +738,9 @@ export function RecurringInvoicesPanel({
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-doctype">Typ faktury</Label>
                     <Select
-                      id="rec-doctype"
                       value={form.docType}
-                      onChange={(e) => {
-                        const nextDocType = e.target.value as "invoice" | "proforma";
+                      onValueChange={(v) => {
+                        const nextDocType = v as "invoice" | "proforma";
                         setForm((p) => ({
                           ...p,
                           docType: nextDocType,
@@ -737,26 +750,37 @@ export function RecurringInvoicesPanel({
                         }));
                       }}
                     >
-                      <option value="invoice">Faktura vydaná</option>
-                      <option value="proforma">Zálohová faktura</option>
+                      <SelectTrigger id="rec-doctype">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="invoice">Faktura vydaná</SelectItem>
+                        <SelectItem value="proforma">Zálohová faktura</SelectItem>
+                      </SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-seq">Číselná řada</Label>
                     <Select
-                      id="rec-seq"
-                      value={form.sequenceId}
-                      onChange={(e) => setForm((p) => ({ ...p, sequenceId: e.target.value }))}
+                      value={form.sequenceId || NONE}
+                      onValueChange={(v) =>
+                        setForm((p) => ({ ...p, sequenceId: v === NONE ? "" : v }))
+                      }
                     >
-                      <option value="">Výchozí řada</option>
-                      {sequences
-                        .filter((s) => s.docType === form.docType)
-                        .map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.prefix}
-                            {s.year})
-                          </option>
-                        ))}
+                      <SelectTrigger id="rec-seq">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>Výchozí řada</SelectItem>
+                        {sequences
+                          .filter((s) => s.docType === form.docType)
+                          .map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name} ({s.prefix}
+                              {s.year})
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
@@ -784,17 +808,23 @@ export function RecurringInvoicesPanel({
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-contact">Odběratel *</Label>
                     <Select
-                      id="rec-contact"
-                      value={form.contactId}
-                      onChange={(e) => setForm((p) => ({ ...p, contactId: e.target.value }))}
+                      value={form.contactId || NONE}
+                      onValueChange={(v) =>
+                        setForm((p) => ({ ...p, contactId: v === NONE ? "" : v }))
+                      }
                     >
-                      <option value="">— Vyberte odběratele z adresáře —</option>
-                      {contacts.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                          {c.ico ? ` (IČO ${c.ico})` : ""}
-                        </option>
-                      ))}
+                      <SelectTrigger id="rec-contact">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>— Vyberte odběratele z adresáře —</SelectItem>
+                        {contacts.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.name}
+                            {c.ico ? ` (IČO ${c.ico})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                 </div>
@@ -840,19 +870,23 @@ export function RecurringInvoicesPanel({
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-freq">Opakování</Label>
                     <Select
-                      id="rec-freq"
                       value={form.frequency}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setForm((p) => ({
                           ...p,
-                          frequency: e.target.value as RecurringFormState["frequency"],
+                          frequency: v as RecurringFormState["frequency"],
                         }))
                       }
                     >
-                      <option value="daily">Denně</option>
-                      <option value="weekly">Týdně</option>
-                      <option value="monthly">Měsíčně</option>
-                      <option value="yearly">Ročně</option>
+                      <SelectTrigger id="rec-freq">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="daily">Denně</SelectItem>
+                        <SelectItem value="weekly">Týdně</SelectItem>
+                        <SelectItem value="monthly">Měsíčně</SelectItem>
+                        <SelectItem value="yearly">Ročně</SelectItem>
+                      </SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
@@ -885,29 +919,32 @@ export function RecurringInvoicesPanel({
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-endmode">Ukončit opakování</Label>
                     <Select
-                      id="rec-endmode"
                       value={form.endMode}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setForm((p) => ({
                           ...p,
-                          endMode: e.target.value as RecurringFormState["endMode"],
+                          endMode: v as RecurringFormState["endMode"],
                         }))
                       }
                     >
-                      <option value="never">Nikdy</option>
-                      <option value="after_date">Po určitém datu</option>
-                      <option value="after_count">Po počtu vystavení</option>
+                      <SelectTrigger id="rec-endmode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="never">Nikdy</SelectItem>
+                        <SelectItem value="after_date">Po určitém datu</SelectItem>
+                        <SelectItem value="after_count">Po počtu vystavení</SelectItem>
+                      </SelectContent>
                     </Select>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-6">
                   <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.issueLastDayOfMonth}
-                      onChange={(e) =>
-                        setForm((p) => ({ ...p, issueLastDayOfMonth: e.target.checked }))
+                      onCheckedChange={(c) =>
+                        setForm((p) => ({ ...p, issueLastDayOfMonth: c === true }))
                       }
                     />
                     Vystavovat poslední den v měsíci
@@ -976,10 +1013,9 @@ export function RecurringInvoicesPanel({
                 </p>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="flex items-center gap-2.5 rounded-[3px] border border-border bg-background px-3 py-2.5 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.sendEmail}
-                      onChange={(e) => setForm((p) => ({ ...p, sendEmail: e.target.checked }))}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, sendEmail: c === true }))}
                     />
                     <span>
                       <strong>Odběrateli</strong>{" "}
@@ -990,11 +1026,10 @@ export function RecurringInvoicesPanel({
                   </label>
 
                   <label className="flex items-center gap-2.5 rounded-[3px] border border-border bg-background px-3 py-2.5 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.sendCopyToSelf}
-                      onChange={(e) =>
-                        setForm((p) => ({ ...p, sendCopyToSelf: e.target.checked }))
+                      onCheckedChange={(c) =>
+                        setForm((p) => ({ ...p, sendCopyToSelf: c === true }))
                       }
                     />
                     <span>
@@ -1006,11 +1041,10 @@ export function RecurringInvoicesPanel({
                   </label>
 
                   <label className="flex items-center gap-2.5 rounded-[3px] border border-border bg-background px-3 py-2.5 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.sendToAccountant}
-                      onChange={(e) =>
-                        setForm((p) => ({ ...p, sendToAccountant: e.target.checked }))
+                      onCheckedChange={(c) =>
+                        setForm((p) => ({ ...p, sendToAccountant: c === true }))
                       }
                     />
                     <span>
@@ -1072,17 +1106,21 @@ export function RecurringInvoicesPanel({
                     <div className="space-y-1.5">
                       <Label htmlFor="rec-duzp">DUZP</Label>
                       <Select
-                        id="rec-duzp"
                         value={form.duzpMode}
-                        onChange={(e) =>
+                        onValueChange={(v) =>
                           setForm((p) => ({
                             ...p,
-                            duzpMode: e.target.value as "issue_date" | "last_day_of_month",
+                            duzpMode: v as "issue_date" | "last_day_of_month",
                           }))
                         }
                       >
-                        <option value="issue_date">V den vystavení</option>
-                        <option value="last_day_of_month">Poslední den v měsíci</option>
+                        <SelectTrigger id="rec-duzp">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="issue_date">V den vystavení</SelectItem>
+                          <SelectItem value="last_day_of_month">Poslední den v měsíci</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                   )}
@@ -1090,31 +1128,38 @@ export function RecurringInvoicesPanel({
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-pm">Způsob úhrady</Label>
                     <Select
-                      id="rec-pm"
                       value={form.paymentMethod}
-                      onChange={(e) => setForm((p) => ({ ...p, paymentMethod: e.target.value }))}
+                      onValueChange={(v) => setForm((p) => ({ ...p, paymentMethod: v }))}
                     >
-                      {PAYMENT_METHODS.map((pm) => (
-                        <option key={pm.value} value={pm.value}>
-                          {pm.label}
-                        </option>
-                      ))}
+                      <SelectTrigger id="rec-pm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_METHODS.map((pm) => (
+                          <SelectItem key={pm.value} value={pm.value}>
+                            {pm.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
 
                   <div className="space-y-1.5">
                     <Label htmlFor="rec-curr">Měna</Label>
                     <Select
-                      id="rec-curr"
-                      className="num"
                       value={form.currency}
-                      onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value }))}
+                      onValueChange={(v) => setForm((p) => ({ ...p, currency: v }))}
                     >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
+                      <SelectTrigger id="rec-curr" className="num">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CURRENCIES.map((c) => (
+                          <SelectItem key={c} value={c}>
+                            {c}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                 </div>
@@ -1124,16 +1169,22 @@ export function RecurringInvoicesPanel({
                     <div className="space-y-1.5">
                       <Label htmlFor="rec-bank">Bankovní účet</Label>
                       <Select
-                        id="rec-bank"
-                        value={form.bankAccountId}
-                        onChange={(e) => setForm((p) => ({ ...p, bankAccountId: e.target.value }))}
+                        value={form.bankAccountId || NONE}
+                        onValueChange={(v) =>
+                          setForm((p) => ({ ...p, bankAccountId: v === NONE ? "" : v }))
+                        }
                       >
-                        <option value="">Výchozí účet firmy</option>
-                        {bankAccounts.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.label} ({b.accountNumber})
-                          </option>
-                        ))}
+                        <SelectTrigger id="rec-bank">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Výchozí účet firmy</SelectItem>
+                          {bankAccounts.map((b) => (
+                            <SelectItem key={b.id} value={b.id}>
+                              {b.label} ({b.accountNumber})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
                       </Select>
                       {selectedBank && (
                         <p className="text-[11px] text-muted-foreground mono">
@@ -1153,28 +1204,36 @@ export function RecurringInvoicesPanel({
                     <div className="space-y-1.5">
                       <Label htmlFor="rec-lang">Jazyk tiskové sestavy</Label>
                       <Select
-                        id="rec-lang"
                         value={form.printLanguage}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, printLanguage: e.target.value as "cs" | "en" }))
+                        onValueChange={(v) =>
+                          setForm((p) => ({ ...p, printLanguage: v as "cs" | "en" }))
                         }
                       >
-                        <option value="cs">Čeština</option>
-                        <option value="en">Angličtina</option>
+                        <SelectTrigger id="rec-lang">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="cs">Čeština</SelectItem>
+                          <SelectItem value="en">Angličtina</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="rec-vatmode">Režim DPH</Label>
                       <Select
-                        id="rec-vatmode"
                         value={form.vatMode}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, vatMode: e.target.value as VatMode }))
+                        onValueChange={(v) =>
+                          setForm((p) => ({ ...p, vatMode: v as VatMode }))
                         }
                       >
-                        <option value="standard">Standardní DPH</option>
-                        <option value="non_vat">Neplátce DPH</option>
-                        <option value="reverse_charge">Přenesená daňová povinnost</option>
+                        <SelectTrigger id="rec-vatmode">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="standard">Standardní DPH</SelectItem>
+                          <SelectItem value="non_vat">Neplátce DPH</SelectItem>
+                          <SelectItem value="reverse_charge">Přenesená daňová povinnost</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                   </div>
@@ -1192,11 +1251,9 @@ export function RecurringInvoicesPanel({
                   <div className="flex flex-wrap items-center gap-2">
                     {catalogItems.length > 0 && (
                       <Select
-                        aria-label="Přidat položku z ceníku"
-                        className="h-8 w-52 text-xs"
                         value=""
-                        onChange={(e) => {
-                          const found = catalogItems.find((c) => c.id === e.target.value);
+                        onValueChange={(v) => {
+                          const found = catalogItems.find((c) => c.id === v);
                           if (!found) return;
                           setForm((p) => ({
                             ...p,
@@ -1216,12 +1273,16 @@ export function RecurringInvoicesPanel({
                           }));
                         }}
                       >
-                        <option value="">+ Přidat z ceníku…</option>
-                        {catalogItems.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} ({formatCzk(c.unitPriceMinor, { currency: c.currency })})
-                          </option>
-                        ))}
+                        <SelectTrigger aria-label="Přidat položku z ceníku" className="h-8 w-52 text-xs">
+                          <SelectValue placeholder="+ Přidat z ceníku…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {catalogItems.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.name} ({formatCzk(c.unitPriceMinor, { currency: c.currency })})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
                       </Select>
                     )}
                     <Button
@@ -1248,24 +1309,26 @@ export function RecurringInvoicesPanel({
                     Zástupné znaky (kliknutím vložíte do 1. položky):
                   </span>
                   {RECURRING_PLACEHOLDERS.map((ph) => (
-                    <button
-                      key={ph.token}
-                      type="button"
-                      title={ph.label}
-                      className="rounded-[2px] border border-border bg-card px-1.5 py-0.5 mono text-[11px] hover:border-foreground cursor-pointer"
-                      onClick={() =>
-                        setForm((p) => ({
-                          ...p,
-                          items: p.items.map((it, idx) =>
-                            idx === 0
-                              ? { ...it, description: `${it.description} ${ph.token}`.trim() }
-                              : it,
-                          ),
-                        }))
-                      }
-                    >
-                      {ph.token}
-                    </button>
+                    <Hint key={ph.token} label={ph.label}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-auto rounded-[2px] px-1.5 py-0.5 mono text-[11px] font-normal"
+                        onClick={() =>
+                          setForm((p) => ({
+                            ...p,
+                            items: p.items.map((it, idx) =>
+                              idx === 0
+                                ? { ...it, description: `${it.description} ${ph.token}`.trim() }
+                                : it,
+                            ),
+                          }))
+                        }
+                      >
+                        {ph.token}
+                      </Button>
+                    </Hint>
                   ))}
                 </div>
 
@@ -1328,36 +1391,45 @@ export function RecurringInvoicesPanel({
                       />
                       <Select
                         value={item.priceType}
-                        onChange={(e) =>
+                        onValueChange={(v) =>
                           setForm((p) => ({
                             ...p,
                             items: p.items.map((x) =>
                               x.id === item.id
-                                ? { ...x, priceType: e.target.value as PriceType }
+                                ? { ...x, priceType: v as PriceType }
                                 : x,
                             ),
                           }))
                         }
                       >
-                        <option value="without_vat">Bez DPH</option>
-                        <option value="with_vat">S DPH</option>
+                        <SelectTrigger aria-label="Typ ceny">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="without_vat">Bez DPH</SelectItem>
+                          <SelectItem value="with_vat">S DPH</SelectItem>
+                        </SelectContent>
                       </Select>
                       <Select
-                        className="num"
-                        value={item.vatRate}
+                        value={String(item.vatRate)}
                         disabled={form.vatMode === "non_vat" || form.vatMode === "reverse_charge"}
-                        onChange={(e) =>
+                        onValueChange={(v) =>
                           setForm((p) => ({
                             ...p,
                             items: p.items.map((x) =>
-                              x.id === item.id ? { ...x, vatRate: Number(e.target.value) } : x,
+                              x.id === item.id ? { ...x, vatRate: Number(v) } : x,
                             ),
                           }))
                         }
                       >
-                        <option value={21}>21 %</option>
-                        <option value={12}>12 %</option>
-                        <option value={0}>0 %</option>
+                        <SelectTrigger aria-label="Sazba DPH" className="num">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="21">21 %</SelectItem>
+                          <SelectItem value="12">12 %</SelectItem>
+                          <SelectItem value="0">0 %</SelectItem>
+                        </SelectContent>
                       </Select>
                       <Button
                         type="button"
@@ -1479,6 +1551,7 @@ export function RecurringInvoicesPanel({
               type="button"
               variant="ghost"
               size="icon"
+              aria-label="Zavřít"
               onClick={() => setPreviewDatesId(null)}
             >
               <X className="size-4" />
@@ -1534,13 +1607,14 @@ export function RecurringInvoicesPanel({
               return (
                 <TableRow key={r.id}>
                   <TableCell>
-                    <button
+                    <Button
                       type="button"
-                      className="block text-left font-semibold hover:underline cursor-pointer"
+                      variant="link"
+                      className="block whitespace-normal text-left no-underline hover:underline hover:opacity-100"
                       onClick={() => openEdit(r)}
                     >
                       {r.name}
-                    </button>
+                    </Button>
                     <span className="block text-xs text-muted-foreground">
                       {r.docType === "proforma" ? "Zálohová · " : ""}
                       {r.description}
@@ -1594,61 +1668,70 @@ export function RecurringInvoicesPanel({
                         <Play className="size-3" />
                         Vystavit
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        title="Přehled budoucích vystavení"
-                        onClick={() => setPreviewDatesId(previewDatesId === r.id ? null : r.id)}
-                      >
-                        <Calendar className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        title="Upravit vzor"
-                        onClick={() => openEdit(r)}
-                      >
-                        <Pencil className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        title="Kopírovat vzor"
-                        disabled={busyId === r.id}
-                        onClick={() => void runAction(r.id, "duplicate")}
-                      >
-                        <Copy className="size-3.5" />
-                      </Button>
-                      {!finished && (
+                      <Hint label="Přehled budoucích vystavení">
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7"
-                          title={r.active ? "Pozastavit" : "Aktivovat"}
-                          onClick={() => void runAction(r.id, "toggle", !r.active)}
+                          aria-label="Přehled budoucích vystavení"
+                          onClick={() => setPreviewDatesId(previewDatesId === r.id ? null : r.id)}
                         >
-                          {r.active ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                          <Calendar className="size-3.5" />
                         </Button>
+                      </Hint>
+                      <Hint label="Upravit vzor">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          aria-label="Upravit vzor"
+                          onClick={() => openEdit(r)}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                      </Hint>
+                      <Hint label="Kopírovat vzor" wrap={busyId === r.id}>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          aria-label="Kopírovat vzor"
+                          disabled={busyId === r.id}
+                          onClick={() => void runAction(r.id, "duplicate")}
+                        >
+                          <Copy className="size-3.5" />
+                        </Button>
+                      </Hint>
+                      {!finished && (
+                        <Hint label={r.active ? "Pozastavit" : "Aktivovat"}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={r.active ? "Pozastavit" : "Aktivovat"}
+                            onClick={() => void runAction(r.id, "toggle", !r.active)}
+                          >
+                            {r.active ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                          </Button>
+                        </Hint>
                       )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 hover:text-destructive"
-                        title="Smazat vzor"
-                        aria-label={`Smazat pravidelnou fakturu ${r.name}`}
-                        disabled={busyId === r.id}
-                        onClick={() => setDeleteTarget(r)}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
+                      <Hint label="Smazat vzor">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 hover:text-destructive"
+                          aria-label={`Smazat pravidelnou fakturu ${r.name}`}
+                          disabled={busyId === r.id}
+                          onClick={() => setDeleteTarget(r)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </Hint>
                     </div>
                   </TableCell>
                 </TableRow>

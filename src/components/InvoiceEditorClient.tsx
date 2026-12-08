@@ -45,8 +45,11 @@ import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Hint } from "@/components/ui/tooltip";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
@@ -162,6 +165,9 @@ export interface InvoiceEditorProps {
 }
 
 const DUE_PRESETS = [7, 14, 30, 60];
+
+/** Radix Select nepovoluje prázdnou hodnotu položky — prázdný výběr mapujeme na tento sentinel. */
+const NONE = "__none__";
 
 const EU_PREFIX_COUNTRY: Record<string, string> = {
   AT: "Rakousko",
@@ -1052,16 +1058,20 @@ export function InvoiceEditorClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="contact-picker">Vybrat z adresáře (volitelné)</Label>
                   <Select
-                    id="contact-picker"
-                    value={contactId}
-                    onChange={(e) => handleSelectContact(e.target.value)}
+                    value={contactId || NONE}
+                    onValueChange={(v) => handleSelectContact(v === NONE ? "" : v)}
                   >
-                    <option value="">Nový nebo ručně zadaný odběratel</option>
-                    {contacts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.ico ? `(IČO ${c.ico})` : ""}
-                      </option>
-                    ))}
+                    <SelectTrigger id="contact-picker">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Nový nebo ručně zadaný odběratel</SelectItem>
+                      {contacts.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name} {c.ico ? `(IČO ${c.ico})` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 </div>
               )}
@@ -1240,10 +1250,9 @@ export function InvoiceEditorClient({
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-doctype">Typ dokladu</Label>
                     <Select
-                      id="inv-doctype"
                       value={docType}
-                      onChange={(e) => {
-                        const nextType = e.target.value as SalesDocType;
+                      onValueChange={(v) => {
+                        const nextType = v as SalesDocType;
                         setDocType(nextType);
                         const yr = Number(issueDate.slice(0, 4));
                         const matching =
@@ -1263,30 +1272,35 @@ export function InvoiceEditorClient({
                         }
                       }}
                     >
-                      <option value="invoice">Vydaná faktura</option>
-                      <option value="proforma">Zálohová faktura</option>
-                      <option value="credit_note">Dobropis (opravný DD)</option>
-                      <option value="debit_note">Vrubopis (opravný DD)</option>
-                      <option value="quote">Cenová nabídka</option>
-                      <option value="sales_receipt">Prodejka (zjednodušený DD)</option>
+                      <SelectTrigger id="inv-doctype">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="invoice">Vydaná faktura</SelectItem>
+                        <SelectItem value="proforma">Zálohová faktura</SelectItem>
+                        <SelectItem value="credit_note">Dobropis (opravný DD)</SelectItem>
+                        <SelectItem value="debit_note">Vrubopis (opravný DD)</SelectItem>
+                        <SelectItem value="quote">Cenová nabídka</SelectItem>
+                        <SelectItem value="sales_receipt">Prodejka (zjednodušený DD)</SelectItem>
+                      </SelectContent>
                     </Select>
                   </div>
                 )}
                 <div className="space-y-1.5">
                   <Label htmlFor="inv-currency">Měna (kurz ČNB k DUZP)</Label>
-                  <Select
-                    id="inv-currency"
-                    className="num"
-                    value={currency}
-                    onChange={(e) => void handleCurrencyChange(e.target.value)}
-                  >
-                    <option value="CZK">CZK (Kč)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="USD">USD ($)</option>
-                    <option value="GBP">GBP (£)</option>
-                    <option value="PLN">PLN (zł)</option>
-                    <option value="CHF">CHF (Fr.)</option>
-                    <option value="HUF">HUF (Ft)</option>
+                  <Select value={currency} onValueChange={(v) => void handleCurrencyChange(v)}>
+                    <SelectTrigger id="inv-currency" className="num">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="CZK">CZK (Kč)</SelectItem>
+                      <SelectItem value="EUR">EUR (€)</SelectItem>
+                      <SelectItem value="USD">USD ($)</SelectItem>
+                      <SelectItem value="GBP">GBP (£)</SelectItem>
+                      <SelectItem value="PLN">PLN (zł)</SelectItem>
+                      <SelectItem value="CHF">CHF (Fr.)</SelectItem>
+                      <SelectItem value="HUF">HUF (Ft)</SelectItem>
+                    </SelectContent>
                   </Select>
                   {currency !== "CZK" && (
                     <div className="space-y-1 pt-1">
@@ -1329,12 +1343,16 @@ export function InvoiceEditorClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="inv-lang">Jazyk tisku PDF</Label>
                   <Select
-                    id="inv-lang"
                     value={printLanguage}
-                    onChange={(e) => setPrintLanguage(e.target.value as "cs" | "en")}
+                    onValueChange={(v) => setPrintLanguage(v as "cs" | "en")}
                   >
-                    <option value="cs">Čeština</option>
-                    <option value="en">Angličtina (EN)</option>
+                    <SelectTrigger id="inv-lang">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="cs">Čeština</SelectItem>
+                      <SelectItem value="en">Angličtina (EN)</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               </div>
@@ -1353,19 +1371,23 @@ export function InvoiceEditorClient({
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-seq">Číselná řada</Label>
                     <Select
-                      id="inv-seq"
                       value={sequenceId}
-                      onChange={(e) => {
-                        setSequenceId(e.target.value);
-                        const s = sequencesForDocType.find((x) => x.id === e.target.value);
+                      onValueChange={(v) => {
+                        setSequenceId(v);
+                        const s = sequencesForDocType.find((x) => x.id === v);
                         if (s) setNumber(s.nextFormatted);
                       }}
                     >
-                      {sequencesForDocType.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.nextFormatted})
-                        </option>
-                      ))}
+                      <SelectTrigger id="inv-seq">
+                        <SelectValue placeholder="Vyberte číselnou řadu…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sequencesForDocType.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            {s.name} ({s.nextFormatted})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                 ) : (
@@ -1425,12 +1447,16 @@ export function InvoiceEditorClient({
                     <div className="space-y-1">
                       <Label htmlFor="corr-type">Typ opravy (ZDPH)</Label>
                       <Select
-                        id="corr-type"
                         value={correctionType}
-                        onChange={(e) => setCorrectionType(e.target.value as "base_42" | "tax_43")}
+                        onValueChange={(v) => setCorrectionType(v as "base_42" | "tax_43")}
                       >
-                        <option value="base_42">§ 42 — Oprava základu daně</option>
-                        <option value="tax_43">§ 43 — Oprava výše daně</option>
+                        <SelectTrigger id="corr-type">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="base_42">§ 42 — Oprava základu daně</SelectItem>
+                          <SelectItem value="tax_43">§ 43 — Oprava výše daně</SelectItem>
+                        </SelectContent>
                       </Select>
                     </div>
                     <div className="space-y-1">
@@ -1493,24 +1519,26 @@ export function InvoiceEditorClient({
               <div className="space-y-1.5">
                 <Label>Splatnost</Label>
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="inline-flex rounded-[3px] border border-border bg-card p-0.5" role="group" aria-label="Splatnost ve dnech">
+                  <ToggleGroup
+                    type="single"
+                    variant="default"
+                    size="sm"
+                    className="inline-flex flex-nowrap gap-0 rounded-[3px] border border-border bg-card p-0.5"
+                    aria-label="Splatnost ve dnech"
+                    value={DUE_PRESETS.includes(dueDays) ? String(dueDays) : ""}
+                    onValueChange={(v) => {
+                      if (!v) return;
+                      const d = Number(v);
+                      setDueDays(d);
+                      setDueDate(addDaysIso(issueDate, d));
+                    }}
+                  >
                     {DUE_PRESETS.map((d) => (
-                      <Button
-                        key={d}
-                        type="button"
-                        variant={dueDays === d ? "default" : "ghost"}
-                        size="sm"
-                        className="h-8 px-3 num"
-                        aria-pressed={dueDays === d}
-                        onClick={() => {
-                          setDueDays(d);
-                          setDueDate(addDaysIso(issueDate, d));
-                        }}
-                      >
+                      <ToggleGroupItem key={d} value={String(d)} className="h-8 px-3 num">
                         {d} dní
-                      </Button>
+                      </ToggleGroupItem>
                     ))}
-                  </div>
+                  </ToggleGroup>
                   <span className="num text-xs text-muted-foreground">→ {formatDateCz(dueDate)}</span>
                 </div>
               </div>
@@ -1519,31 +1547,33 @@ export function InvoiceEditorClient({
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="inv-vatregime">Daňový režim (ZDPH)</Label>
-                    <Select
-                      id="inv-vatregime"
-                      value={vatRegime}
-                      onChange={(e) => setVatRegime(e.target.value as VatRegime)}
-                    >
-                      {allowedVatRegimes.map((reg) => (
-                        <option key={reg} value={reg}>
-                          {VAT_REGIME_LABELS[reg].cs}
-                        </option>
-                      ))}
+                    <Select value={vatRegime} onValueChange={(v) => setVatRegime(v as VatRegime)}>
+                      <SelectTrigger id="inv-vatregime">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {allowedVatRegimes.map((reg) => (
+                          <SelectItem key={reg} value={reg}>
+                            {VAT_REGIME_LABELS[reg].cs}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                   {vatRegime === "domestic_rc_92a" && (
                     <div className="space-y-1.5">
                       <Label htmlFor="inv-pdp">Kód předmětu plnění PDP (§ 92a–92g)</Label>
-                      <Select
-                        id="inv-pdp"
-                        value={pdpCode}
-                        onChange={(e) => setPdpCode(e.target.value)}
-                      >
-                        {PDP_SUBJECT_CODES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.label}
-                          </option>
-                        ))}
+                      <Select value={pdpCode} onValueChange={(v) => setPdpCode(v)}>
+                        <SelectTrigger id="inv-pdp">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {PDP_SUBJECT_CODES.map((c) => (
+                            <SelectItem key={c.code} value={c.code}>
+                              {c.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
                       </Select>
                     </div>
                   )}
@@ -1564,32 +1594,34 @@ export function InvoiceEditorClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="pay-method">Forma úhrady</Label>
                   <Select
-                    id="pay-method"
                     value={paymentMethod}
-                    onChange={(e) =>
-                      setPaymentMethod(e.target.value as "bank_transfer" | "cash" | "card")
-                    }
+                    onValueChange={(v) => setPaymentMethod(v as "bank_transfer" | "cash" | "card")}
                   >
-                    <option value="bank_transfer">Bankovní převod</option>
-                    <option value="card">Platební kartou</option>
-                    <option value="cash">Hotově</option>
+                    <SelectTrigger id="pay-method">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="bank_transfer">Bankovní převod</SelectItem>
+                      <SelectItem value="card">Platební kartou</SelectItem>
+                      <SelectItem value="cash">Hotově</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
 
                 {bankAccounts.length > 0 ? (
                   <div className="space-y-1.5">
                     <Label htmlFor="pay-bank">Bankovní účet</Label>
-                    <Select
-                      id="pay-bank"
-                      className="num"
-                      value={bankAccountId}
-                      onChange={(e) => handleSelectBank(e.target.value)}
-                    >
-                      {bankAccounts.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.label} ({b.accountNumber})
-                        </option>
-                      ))}
+                    <Select value={bankAccountId} onValueChange={(v) => handleSelectBank(v)}>
+                      <SelectTrigger id="pay-bank" className="num">
+                        <SelectValue placeholder="Vyberte bankovní účet…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {bankAccounts.map((b) => (
+                          <SelectItem key={b.id} value={b.id}>
+                            {b.label} ({b.accountNumber})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
                 ) : (
@@ -1648,11 +1680,7 @@ export function InvoiceEditorClient({
               </div>
 
               <label className="inline-flex items-center gap-2.5 text-sm font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showQr}
-                  onChange={(e) => setShowQr(e.target.checked)}
-                />
+                <Checkbox checked={showQr} onCheckedChange={(c) => setShowQr(c === true)} />
                 Zobrazit QR Platbu (SPAYD) na faktuře
               </label>
 
@@ -1729,16 +1757,17 @@ export function InvoiceEditorClient({
                       />
                       {vatMode === "standard" && (
                         <Select
-                          className="h-9 num"
-                          aria-label="Sazba DPH"
-                          value={item.vatRate}
-                          onChange={(e) =>
-                            updateItem(item.id, { vatRate: Number(e.target.value) })
-                          }
+                          value={String(item.vatRate)}
+                          onValueChange={(v) => updateItem(item.id, { vatRate: Number(v) })}
                         >
-                          <option value={21}>21 %</option>
-                          <option value={12}>12 %</option>
-                          <option value={0}>0 %</option>
+                          <SelectTrigger className="h-9 num gap-1 px-2" aria-label="Sazba DPH">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="21">21 %</SelectItem>
+                            <SelectItem value="12">12 %</SelectItem>
+                            <SelectItem value="0">0 %</SelectItem>
+                          </SelectContent>
                         </Select>
                       )}
                       <span className="num col-span-full whitespace-nowrap text-right font-bold text-sm sm:col-span-1 sm:min-w-[88px]">
@@ -1752,21 +1781,24 @@ export function InvoiceEditorClient({
                           Důvod 0 % DPH:
                         </span>
                         <Select
-                          className="h-8 text-xs"
-                          aria-label="Kategorie 0 % DPH"
                           value={item.taxCategory ?? "standard"}
-                          onChange={(e) =>
-                            updateItem(item.id, { taxCategory: e.target.value as LineTaxCategory })
+                          onValueChange={(v) =>
+                            updateItem(item.id, { taxCategory: v as LineTaxCategory })
                           }
                         >
-                          <option value="standard">Vyberte zákonný důvod 0 % DPH…</option>
-                          <option value="exempt_books_71i">Knihy — osvobozeno (§ 71i ZDPH)</option>
-                          <option value="exempt_without_credit">
-                            Osvobozeno bez nároku na odpočet (§ 51 ZDPH)
-                          </option>
-                          <option value="out_of_scope">
-                            Mimo předmět DPH / přeúčtování (§ 36 odst. 11)
-                          </option>
+                          <SelectTrigger className="h-8 text-xs" aria-label="Kategorie 0 % DPH">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="standard">Vyberte zákonný důvod 0 % DPH…</SelectItem>
+                            <SelectItem value="exempt_books_71i">Knihy — osvobozeno (§ 71i ZDPH)</SelectItem>
+                            <SelectItem value="exempt_without_credit">
+                              Osvobozeno bez nároku na odpočet (§ 51 ZDPH)
+                            </SelectItem>
+                            <SelectItem value="out_of_scope">
+                              Mimo předmět DPH / přeúčtování (§ 36 odst. 11)
+                            </SelectItem>
+                          </SelectContent>
                         </Select>
                       </div>
                     )}
@@ -1783,36 +1815,42 @@ export function InvoiceEditorClient({
                 </Button>
                 {catalogItems.length > 0 && (
                   <Select
-                    aria-label="Přidat z ceníku"
-                    className="h-8 w-52 text-xs"
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) addCatalogItem(e.target.value);
+                    value={NONE}
+                    onValueChange={(v) => {
+                      if (v !== NONE) addCatalogItem(v);
                     }}
                   >
-                    <option value="">+ Přidat z ceníku…</option>
-                    {catalogItems.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.name} ({formatCzk(cat.unitPriceMinor)})
-                      </option>
-                    ))}
+                    <SelectTrigger aria-label="Přidat z ceníku" className="h-8 w-52 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>+ Přidat z ceníku…</SelectItem>
+                      {catalogItems.map((cat) => (
+                        <SelectItem key={cat.id} value={cat.id}>
+                          {cat.name} ({formatCzk(cat.unitPriceMinor)})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-4">
                 {vatMode === "standard" && (
-                  <Select
-                    aria-label="Typ zadávané ceny"
-                    className="h-9 w-36 py-1 text-xs leading-normal"
-                    value={priceType}
-                    onChange={(e) => setPriceType(e.target.value as PriceType)}
-                  >
-                    <option value="without_vat">Ceny bez DPH</option>
-                    <option value="with_vat">Ceny s DPH</option>
+                  <Select value={priceType} onValueChange={(v) => setPriceType(v as PriceType)}>
+                    <SelectTrigger
+                      aria-label="Typ zadávané ceny"
+                      className="h-9 w-36 py-1 text-xs leading-normal"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="without_vat">Ceny bez DPH</SelectItem>
+                      <SelectItem value="with_vat">Ceny s DPH</SelectItem>
+                    </SelectContent>
                   </Select>
                 )}
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium">
+                <Label className="inline-flex items-center gap-1.5">
                   Sleva %
                   <Input
                     type="number"
@@ -1824,24 +1862,24 @@ export function InvoiceEditorClient({
                       setDiscountPercent(Math.min(100, Math.max(0, Number(e.target.value) || 0)))
                     }
                   />
-                </label>
+                </Label>
 
-                <label
-                  className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer"
-                  title={
+                <Hint
+                  label={
                     currency !== "CZK"
                       ? "Zaokrouhlování na celé koruny dle § 36 odst. 5 ZDPH platí pouze pro CZK."
                       : undefined
                   }
                 >
-                  <input
-                    type="checkbox"
-                    checked={effectiveRound}
-                    disabled={currency !== "CZK" || paymentMethod === "cash"}
-                    onChange={(e) => setRoundToWhole(e.target.checked)}
-                  />
-                  Zaokrouhlit{currency !== "CZK" ? " (jen CZK)" : ""}
-                </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                    <Checkbox
+                      checked={effectiveRound}
+                      disabled={currency !== "CZK" || paymentMethod === "cash"}
+                      onCheckedChange={(c) => setRoundToWhole(c === true)}
+                    />
+                    Zaokrouhlit{currency !== "CZK" ? " (jen CZK)" : ""}
+                  </label>
+                </Hint>
               </div>
             </div>
 
@@ -1860,17 +1898,14 @@ export function InvoiceEditorClient({
                         Záloha {deduction.sourceNumber || `#${idx + 1}`} (původně {deduction.taxRate} %)
                       </span>
                       <Select
-                        aria-label={`Cílová sazba DPH pro zálohu ${deduction.sourceNumber || idx + 1}`}
-                        className="h-8 w-36 py-1 text-xs"
                         value={
                           typeof deduction.targetTaxRate === "number" &&
                           candidates.includes(deduction.targetTaxRate)
                             ? String(deduction.targetTaxRate)
-                            : ""
+                            : NONE
                         }
-                        onChange={(e) => {
-                          const rawVal = e.target.value;
-                          const nextTarget = rawVal === "" ? null : Number(rawVal);
+                        onValueChange={(rawVal) => {
+                          const nextTarget = rawVal === NONE ? null : Number(rawVal);
                           setAdvanceDeductions((prev) =>
                             prev.map((row, rIdx) =>
                               rIdx === idx ? { ...row, targetTaxRate: nextTarget } : row,
@@ -1878,12 +1913,20 @@ export function InvoiceEditorClient({
                           );
                         }}
                       >
-                        <option value="">Vyberte sazbu…</option>
-                        {candidates.map((r) => (
-                          <option key={r} value={String(r)}>
-                            {r} %
-                          </option>
-                        ))}
+                        <SelectTrigger
+                          aria-label={`Cílová sazba DPH pro zálohu ${deduction.sourceNumber || idx + 1}`}
+                          className="h-8 w-36 py-1 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Vyberte sazbu…</SelectItem>
+                          {candidates.map((r) => (
+                            <SelectItem key={r} value={String(r)}>
+                              {r} %
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
                       </Select>
                     </div>
                   ))}

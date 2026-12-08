@@ -49,7 +49,7 @@ describe("Nastavení → MCP & API (vykreslené)", () => {
 
   it("SettingsClient vykresluje právě tento návod a nemá vlastní MCP adresu", () => {
     const src = readFileSync(path.resolve(__dirname, "../SettingsClient.tsx"), "utf8");
-    expect(src).toContain("<McpConnectGuide onToast={showToast} />");
+    expect(src).toContain("<McpConnectGuide onToast={toast} />");
     expect(src).not.toMatch(/api\/mcp|AiConnections|přes OAuth/);
   });
 });

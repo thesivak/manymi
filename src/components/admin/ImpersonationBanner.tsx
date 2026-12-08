@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 
 /** Výrazný pruh během impersonace: superadmin vždy ví, za koho právě jedná. */
 export function ImpersonationBanner({ email }: { email: string | null }) {
@@ -10,7 +12,7 @@ export function ImpersonationBanner({ email }: { email: string | null }) {
     setPending(true);
     const res = await fetch("/api/admin/impersonate/stop", { method: "POST" }).catch(() => null);
     if (!res?.ok) {
-      window.alert("Impersonaci se nepodařilo ukončit. Odhlaste se a přihlaste znovu.");
+      toast.error("Impersonaci se nepodařilo ukončit. Odhlaste se a přihlaste znovu.");
       setPending(false);
       return;
     }
@@ -29,9 +31,9 @@ export function ImpersonationBanner({ email }: { email: string | null }) {
             "Impersonace vypršela. Pro návrat k úpravám ji ukončete."
           )}
         </span>
-        <button type="button" onClick={stop} disabled={pending}>
+        <Button type="button" variant="outline" size="sm" onClick={stop} disabled={pending}>
           {pending ? "Ukončuji…" : "Ukončit a vrátit se"}
-        </button>
+        </Button>
       </div>
     </div>
   );

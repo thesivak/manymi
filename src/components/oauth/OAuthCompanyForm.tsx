@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { authClient } from "@/lib/auth-client";
+import { cn } from "@/lib/utils";
 
 interface CompanyOption {
   id: string;
@@ -47,24 +49,24 @@ export function OAuthCompanyForm({
 
   return (
     <div className="auth-form">
-      <fieldset className="oauth-companies">
-        <legend className="sr-only">Firma</legend>
+      <RadioGroup className="oauth-companies" aria-label="Firma" value={selected} onValueChange={setSelected}>
         {companies.map((company) => (
-          <label key={company.id} className="oauth-company">
-            <input
-              type="radio"
-              name="company"
-              value={company.id}
-              checked={selected === company.id}
-              onChange={() => setSelected(company.id)}
-            />
+          <label
+            key={company.id}
+            className={cn(
+              "oauth-company",
+              // .oauth-company:has(input:checked) nezachytí Radix položku (je to <button>).
+              selected === company.id && "border-foreground! shadow-[0_0_0_1px_var(--ink)]",
+            )}
+          >
+            <RadioGroupItem value={company.id} />
             <span>
               <strong>{company.name}</strong>
               {company.ico && <span className="muted num"> · IČO {company.ico}</span>}
             </span>
           </label>
         ))}
-      </fieldset>
+      </RadioGroup>
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>

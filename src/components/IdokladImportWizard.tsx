@@ -20,9 +20,16 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -31,6 +38,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Hint } from "@/components/ui/tooltip";
 import { formatCzk, formatDateCz } from "@/lib/domain/money";
 import { formatRecurringIntervalCz } from "@/lib/domain/recurring";
 import type { ImportBundleSummary, ManymiImportBundle } from "@/lib/import/bundle";
@@ -44,6 +53,12 @@ interface IdokladImportWizardProps {
 }
 
 type ImportMode = "files" | "api";
+
+/** Radix Select forbids an empty item value; stands in for `vatPeriod: ""` (auto-detect). */
+const VAT_PERIOD_AUTO = "__auto__";
+
+const MODE_ITEM_CLASS =
+  "h-auto items-start justify-start gap-3 whitespace-normal rounded-md border-border p-3.5 text-left font-normal hover:border-foreground/50 data-[state=on]:border-foreground data-[state=on]:bg-foreground/5 data-[state=on]:text-foreground [&_svg]:size-5";
 
 export function IdokladImportWizard({
   activeCompanyId,
@@ -322,19 +337,17 @@ export function IdokladImportWizard({
 
         {/* Mode Switcher */}
         {!report && (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("files");
-                setError("");
-              }}
-              className={`flex items-start gap-3 rounded-md border p-3.5 text-left transition-colors ${
-                mode === "files"
-                  ? "border-foreground bg-foreground/5"
-                  : "border-border hover:border-foreground/50"
-              }`}
-            >
+          <ToggleGroup
+            type="single"
+            aria-label="Způsob importu"
+            className="grid grid-cols-1 items-stretch gap-2 sm:grid-cols-2"
+            value={mode}
+            onValueChange={(v) => {
+              if (v) setMode(v as ImportMode);
+              setError("");
+            }}
+          >
+            <ToggleGroupItem value="files" className={MODE_ITEM_CLASS}>
               <FileArchive className="mt-0.5 size-5 shrink-0" />
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold">
@@ -348,20 +361,9 @@ export function IdokladImportWizard({
                   faktury načteme z exportu i automaticky rozpoznáme z historie.
                 </p>
               </div>
-            </button>
+            </ToggleGroupItem>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMode("api");
-                setError("");
-              }}
-              className={`flex items-start gap-3 rounded-md border p-3.5 text-left transition-colors ${
-                mode === "api"
-                  ? "border-foreground bg-foreground/5"
-                  : "border-border hover:border-foreground/50"
-              }`}
-            >
+            <ToggleGroupItem value="api" className={MODE_ITEM_CLASS}>
               <KeyRound className="mt-0.5 size-5 shrink-0" />
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold">
@@ -375,8 +377,8 @@ export function IdokladImportWizard({
                   pravidelných šablon, e-mailů, bankovních účtů, řad i úhrad.
                 </p>
               </div>
-            </button>
-          </div>
+            </ToggleGroupItem>
+          </ToggleGroup>
         )}
 
         {/* STEP 1A: File Upload Form */}
@@ -438,16 +440,20 @@ export function IdokladImportWizard({
                         <span className="text-muted-foreground">
                           {(f.size / 1024).toFixed(1)} kB
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-muted-foreground hover:text-destructive"
-                          aria-label="Odebrat soubor"
-                        >
-                          <X className="size-3.5" />
-                        </button>
+                        <Hint label="Odebrat soubor">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() =>
+                              setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="size-6 text-muted-foreground hover:bg-transparent hover:text-destructive [&_svg]:size-3.5"
+                            aria-label="Odebrat soubor"
+                          >
+                            <X />
+                          </Button>
+                        </Hint>
                       </div>
                     </div>
                   ))}
@@ -502,20 +508,27 @@ export function IdokladImportWizard({
                 <div className="space-y-1">
                   <Label htmlFor="imp-vat" className="text-xs">Režim DPH</Label>
                   <Select
-                    id="imp-vat"
-                    className="h-9 py-1 text-xs leading-normal"
-                    value={fileCompany.vatPeriod}
-                    onChange={(e) =>
+                    value={fileCompany.vatPeriod || VAT_PERIOD_AUTO}
+                    onValueChange={(v) =>
                       setFileCompany((p) => ({
                         ...p,
-                        vatPeriod: e.target.value as "" | "monthly" | "quarterly" | "none",
+                        vatPeriod: (v === VAT_PERIOD_AUTO ? "" : v) as
+                          | ""
+                          | "monthly"
+                          | "quarterly"
+                          | "none",
                       }))
                     }
                   >
-                    <option value="">Automaticky ze souborů</option>
-                    <option value="monthly">Plátce DPH (měsíční)</option>
-                    <option value="quarterly">Plátce DPH (čtvrtletní)</option>
-                    <option value="none">Neplátce DPH</option>
+                    <SelectTrigger id="imp-vat" className="h-9 py-1 text-xs leading-normal">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={VAT_PERIOD_AUTO}>Automaticky ze souborů</SelectItem>
+                      <SelectItem value="monthly">Plátce DPH (měsíční)</SelectItem>
+                      <SelectItem value="quarterly">Plátce DPH (čtvrtletní)</SelectItem>
+                      <SelectItem value="none">Neplátce DPH</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               </div>
@@ -633,18 +646,20 @@ export function IdokladImportWizard({
               <div className="space-y-1.5">
                 <Label htmlFor="imp-target">Kam data importovat</Label>
                 <Select
-                  id="imp-target"
                   value={targetMode}
-                  onChange={(e) =>
-                    setTargetMode(e.target.value as "new_company" | "existing_company")
-                  }
+                  onValueChange={(v) => setTargetMode(v as "new_company" | "existing_company")}
                 >
-                  <option value="existing_company">
-                    Sloučit do existující firmy{matchedCompanyName ? " (shodné IČO — doporučeno)" : ""}
-                  </option>
-                  <option value="new_company">
-                    Vytvořit novou firmu a přepnout na ni{!matchedCompanyName ? " (doporučeno)" : ""}
-                  </option>
+                  <SelectTrigger id="imp-target">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="existing_company">
+                      Sloučit do existující firmy{matchedCompanyName ? " (shodné IČO — doporučeno)" : ""}
+                    </SelectItem>
+                    <SelectItem value="new_company">
+                      Vytvořit novou firmu a přepnout na ni{!matchedCompanyName ? " (doporučeno)" : ""}
+                    </SelectItem>
+                  </SelectContent>
                 </Select>
                 {matchedCompanyName && targetMode === "existing_company" && (
                   <p className="text-xs text-muted-foreground">
@@ -656,20 +671,21 @@ export function IdokladImportWizard({
               {targetMode === "existing_company" ? (
                 <div className="space-y-1.5">
                   <Label htmlFor="imp-existing-comp">Cílová firma v Manymi</Label>
-                  <Select
-                    id="imp-existing-comp"
-                    value={targetCompanyId}
-                    onChange={(e) => setTargetCompanyId(e.target.value)}
-                  >
-                    {(companies.length > 0
-                      ? companies
-                      : [{ id: activeCompanyId, name: activeCompanyName, ico: "" }]
-                    ).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                        {c.ico ? ` (${c.ico})` : ""}
-                      </option>
-                    ))}
+                  <Select value={targetCompanyId} onValueChange={setTargetCompanyId}>
+                    <SelectTrigger id="imp-existing-comp">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(companies.length > 0
+                        ? companies
+                        : [{ id: activeCompanyId, name: activeCompanyName, ico: "" }]
+                      ).map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name}
+                          {c.ico ? ` (${c.ico})` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 </div>
               ) : (
@@ -700,11 +716,10 @@ export function IdokladImportWizard({
                   key={item.key}
                   className="flex cursor-pointer items-center gap-1.5 rounded border border-border px-2.5 py-1.5"
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={opts[item.key as keyof typeof opts]}
-                    onChange={(e) =>
-                      setOpts((p) => ({ ...p, [item.key]: e.target.checked }))
+                    onCheckedChange={(c) =>
+                      setOpts((p) => ({ ...p, [item.key]: c === true }))
                     }
                   />
                   <span>{item.label}</span>
@@ -741,10 +756,10 @@ export function IdokladImportWizard({
                       {previewSummary.recurringPreview.map((r) => (
                         <TableRow key={r.externalId}>
                           <TableCell>
-                            <input
-                              type="checkbox"
+                            <Checkbox
+                              aria-label={`Přenést pravidelnou fakturu ${r.name}`}
                               checked={selectedRecurringIds.includes(r.externalId)}
-                              onChange={() => toggleRecurring(r.externalId)}
+                              onCheckedChange={() => toggleRecurring(r.externalId)}
                             />
                           </TableCell>
                           <TableCell className="font-medium">

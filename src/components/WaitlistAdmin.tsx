@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { WaitlistRow } from "@/lib/waitlist-admin";
 
@@ -11,6 +13,7 @@ function dateCz(iso: string) {
 }
 
 export function WaitlistAdmin({ initialRows }: { initialRows: WaitlistRow[] }) {
+  const confirm = useConfirm();
   const [rows, setRows] = useState(initialRows);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -43,7 +46,15 @@ export function WaitlistAdmin({ initialRows }: { initialRows: WaitlistRow[] }) {
   }
 
   async function remove(row: WaitlistRow) {
-    if (!window.confirm(`Smazat ${row.email} z waitlistu?${row.invitedAt ? " Tím mu odeberete přístup do bety." : ""}`)) return;
+    if (
+      !(await confirm({
+        title: `Smazat ${row.email} z waitlistu?`,
+        description: row.invitedAt ? "Tím mu odeberete přístup do bety." : undefined,
+        confirmLabel: "Smazat",
+        destructive: true,
+      }))
+    )
+      return;
     setBusy(row.id);
     await fetch(`/api/admin/waitlist?id=${encodeURIComponent(row.id)}`, { method: "DELETE" });
     setBusy(null);
@@ -64,14 +75,16 @@ export function WaitlistAdmin({ initialRows }: { initialRows: WaitlistRow[] }) {
           }
         }}
       >
-        <label className="grid gap-1.5 text-sm font-semibold">
-          Pozvat e-mailem
-          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="kamarad@firma.cz" className="w-72" />
-        </label>
-        <label className="grid gap-1.5 text-sm font-semibold">
-          Jméno <span className="font-normal text-muted-foreground">— volitelné</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} className="w-56" />
-        </label>
+        <div className="grid gap-1.5">
+          <Label htmlFor="waitlist-invite-email">Pozvat e-mailem</Label>
+          <Input id="waitlist-invite-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="kamarad@firma.cz" className="w-72" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="waitlist-invite-name">
+            Jméno <span className="font-normal normal-case tracking-normal">— volitelné</span>
+          </Label>
+          <Input id="waitlist-invite-name" value={name} onChange={(e) => setName(e.target.value)} className="w-56" />
+        </div>
         <Button type="submit" disabled={busy !== null}>
           {busy === "manual" ? "Posílám…" : "Pozvat"}
         </Button>

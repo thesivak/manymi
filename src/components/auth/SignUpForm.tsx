@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth-client";
@@ -115,10 +116,10 @@ export function SignUpForm({
           />
         </div>
         <label className="auth-consent">
-          <input
-            type="checkbox"
+          <Checkbox
+            className="mt-[3px]"
             checked={accepted}
-            onChange={(e) => setAccepted(e.target.checked)}
+            onCheckedChange={(c) => setAccepted(c === true)}
             required
           />
           <span>{legalConsent}</span>
