@@ -35,6 +35,7 @@ import type { InvoiceStatusInfo } from "@/lib/domain/invoice-status";
 import { todayIso } from "@/lib/domain/czech";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -269,6 +270,11 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
   const [showCancelForm, setShowCancelForm] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [showDeleteForm, setShowDeleteForm] = useState(false);
+  const [deletePaymentTarget, setDeletePaymentTarget] = useState<string | null>(null);
+  const [deleteAttachmentTarget, setDeleteAttachmentTarget] = useState<{
+    id: string;
+    filename: string;
+  } | null>(null);
 
   const canDeleteIssued =
     invoice.status === "issued" && Boolean(deleteEligibility?.canDelete);
@@ -336,7 +342,6 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
   }
 
   async function deletePayment(paymentId: string) {
-    if (!window.confirm("Opravdu chcete odebrat tuto zaznamenanou úhradu?")) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/invoices/${invoice.id}/payments?paymentId=${paymentId}`, {
@@ -346,6 +351,7 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
       if (!res.ok) {
         showToast(json.error ?? "Úhradu se nepodařilo odebrat.");
       } else {
+        setDeletePaymentTarget(null);
         showToast("Úhrada byla odebrána.");
         router.refresh();
       }
@@ -709,39 +715,74 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
         </Button>
       </div>
 
-      {showDeleteForm && canDeleteIssued && (
-        <Card className="mb-6 max-w-xl border-destructive no-print">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base text-destructive">
-              Smazat omylem vystavený doklad {invoice.number}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="mb-3 text-xs text-muted-foreground">
-              Potvrďte prosím, že doklad ještě nebyl předán zákazníkovi. Smazání je nevratné.
-              {willRollbackSequence
-                ? ` Číselná řada se automaticky vrátí zpět, takže další vystavený doklad znovu dostane číslo ${invoice.number}.`
-                : ""}
-            </p>
-            <div className="flex flex-wrap gap-2.5">
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={busy}
-                onClick={submitDelete}
-              >
-                <Trash2 className="size-3.5" />
-                {willRollbackSequence
-                  ? "Smazat a vrátit číslo v řadě"
-                  : "Trvale smazat doklad"}
-              </Button>
-              <Button type="button" variant="ghost" onClick={() => setShowDeleteForm(false)}>
-                Zrušit
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      <ConfirmDialog
+        open={showDeleteForm && canDeleteIssued}
+        title={`Smazat omylem vystavený doklad ${invoice.number}?`}
+        description={
+          <>
+            Potvrďte prosím, že doklad ještě nebyl předán zákazníkovi. Smazání je nevratné.
+            {willRollbackSequence
+              ? ` Číselná řada se automaticky vrátí zpět, takže další vystavený doklad znovu dostane číslo ${invoice.number}.`
+              : ""}
+          </>
+        }
+        confirmLabel={
+          willRollbackSequence ? "Smazat a vrátit číslo v řadě" : "Trvale smazat doklad"
+        }
+        busy={busy}
+        onCancel={() => setShowDeleteForm(false)}
+        onConfirm={submitDelete}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletePaymentTarget)}
+        title="Odebrat zaznamenanou úhradu?"
+        description="Opravdu chcete odebrat tuto zaznamenanou úhradu z dokladu?"
+        confirmLabel="Odebrat úhradu"
+        busy={busy}
+        onCancel={() => setDeletePaymentTarget(null)}
+        onConfirm={() => {
+          if (deletePaymentTarget) return deletePayment(deletePaymentTarget);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteAttachmentTarget)}
+        title="Odebrat přílohu?"
+        description={
+          deleteAttachmentTarget ? (
+            <>
+              Opravdu chcete odebrat přílohu{" "}
+              <strong className="text-foreground">„{deleteAttachmentTarget.filename}“</strong>?
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Odebrat přílohu"
+        busy={busy}
+        onCancel={() => setDeleteAttachmentTarget(null)}
+        onConfirm={async () => {
+          if (!deleteAttachmentTarget) return;
+          setBusy(true);
+          try {
+            const res = await fetch(
+              `/api/invoices/${invoice.id}/attachments?attachmentId=${encodeURIComponent(deleteAttachmentTarget.id)}`,
+              { method: "DELETE" },
+            );
+            if (!res.ok) {
+              const d = await res.json().catch(() => ({}));
+              showToast(d.error ?? "Přílohu se nepodařilo odebrat.");
+              return;
+            }
+            setDeleteAttachmentTarget(null);
+            showToast("Příloha byla odebrána.");
+            router.refresh();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
 
       {showCancelForm && canCancel && (
         <Card className="mb-6 max-w-xl border-destructive no-print">
@@ -999,7 +1040,7 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                               type="button"
                               className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
                               disabled={busy}
-                              onClick={() => deletePayment(p.paymentId)}
+                              onClick={() => setDeletePaymentTarget(p.paymentId)}
                             >
                               Odebrat
                             </button>
@@ -1053,13 +1094,10 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                         <button
                           type="button"
                           className="text-xs text-muted-foreground hover:text-destructive cursor-pointer"
-                          onClick={async () => {
-                            await fetch(
-                              `/api/invoices/${invoice.id}/attachments?attachmentId=${att.id}`,
-                              { method: "DELETE" },
-                            );
-                            router.refresh();
-                          }}
+                          disabled={busy}
+                          onClick={() =>
+                            setDeleteAttachmentTarget({ id: att.id, filename: att.filename })
+                          }
                         >
                           Odebrat
                         </button>

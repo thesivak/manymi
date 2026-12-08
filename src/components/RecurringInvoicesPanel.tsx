@@ -33,6 +33,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -220,6 +221,7 @@ export function RecurringInvoicesPanel({
   const [showForm, setShowForm] = useState(false);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [previewDatesId, setPreviewDatesId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<RecurringInvoice | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   /** Problémy z posledního ručního vystavení (nevystavené vzory, neodeslané e-maily). */
   const [runIssues, setRunIssues] = useState<{ title: string; lines: string[] } | null>(null);
@@ -569,7 +571,13 @@ export function RecurringInvoicesPanel({
         onToast(active ? "Pravidelná faktura aktivována." : "Pravidelná faktura pozastavena.");
         router.refresh();
       } else if (action === "delete") {
-        await fetch(`/api/recurring?id=${id}`, { method: "DELETE" });
+        const res = await fetch(`/api/recurring?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          onToast(d.error ?? "Pravidelný vzor se nepodařilo odstranit.");
+          return;
+        }
+        setDeleteTarget(null);
         onToast("Pravidelný vzor byl odstraněn.");
         router.refresh();
       }
@@ -1635,7 +1643,9 @@ export function RecurringInvoicesPanel({
                         size="icon"
                         className="h-7 w-7 hover:text-destructive"
                         title="Smazat vzor"
-                        onClick={() => void runAction(r.id, "delete")}
+                        aria-label={`Smazat pravidelnou fakturu ${r.name}`}
+                        disabled={busyId === r.id}
+                        onClick={() => setDeleteTarget(r)}
                       >
                         <Trash2 className="size-3.5" />
                       </Button>
@@ -1647,6 +1657,28 @@ export function RecurringInvoicesPanel({
           </TableBody>
         </Table>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Smazat pravidelnou fakturu?"
+        description={
+          deleteTarget ? (
+            <>
+              Opravdu chcete trvale smazat pravidelný vzor{" "}
+              <strong className="text-foreground">„{deleteTarget.name}“</strong>? Již vystavené
+              faktury zůstanou zachovány.
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Smazat vzor"
+        busy={Boolean(deleteTarget && busyId === deleteTarget.id)}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) return runAction(deleteTarget.id, "delete");
+        }}
+      />
     </div>
   );
 }
