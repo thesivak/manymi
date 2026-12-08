@@ -53,7 +53,7 @@ function validateIsdocAgainstXsd(xml: string): void {
   );
   fs.writeFileSync(tmpFile, xml, "utf8");
   try {
-    execFileSync("/usr/bin/xmllint", ["--noout", "--schema", XSD_PATH, tmpFile], {
+    execFileSync("xmllint", ["--noout", "--schema", XSD_PATH, tmpFile], {
       stdio: "pipe",
       encoding: "utf8",
     });
