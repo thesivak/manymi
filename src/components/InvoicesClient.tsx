@@ -22,6 +22,7 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -152,6 +153,7 @@ export function InvoicesClient({
   const [sortBy, setSortBy] = useState<"issueDate" | "dueDate" | "totalMinor">("issueDate");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deleteTemplateTarget, setDeleteTemplateTarget] = useState<InvoiceTemplate | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -531,11 +533,7 @@ export function InvoicesClient({
                           <button
                             type="button"
                             className="text-muted-foreground hover:text-destructive cursor-pointer"
-                            onClick={async () => {
-                              await fetch(`/api/templates?id=${t.id}`, { method: "DELETE" });
-                              showToast("Šablona odstraněna.");
-                              router.refresh();
-                            }}
+                            onClick={() => setDeleteTemplateTarget(t)}
                           >
                             Smazat
                           </button>
@@ -837,6 +835,43 @@ export function InvoicesClient({
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTemplateTarget)}
+        title="Smazat šablonu?"
+        description={
+          deleteTemplateTarget ? (
+            <>
+              Opravdu chcete trvale smazat šablonu{" "}
+              <strong className="text-foreground">„{deleteTemplateTarget.name}“</strong>?
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Smazat šablonu"
+        busy={Boolean(deleteTemplateTarget && busyId === deleteTemplateTarget.id)}
+        onCancel={() => setDeleteTemplateTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTemplateTarget) return;
+          setBusyId(deleteTemplateTarget.id);
+          try {
+            const res = await fetch(`/api/templates?id=${encodeURIComponent(deleteTemplateTarget.id)}`, {
+              method: "DELETE",
+            });
+            if (!res.ok) {
+              const d = await res.json().catch(() => ({}));
+              showToast(d.error ?? "Šablonu se nepodařilo smazat.");
+              return;
+            }
+            setDeleteTemplateTarget(null);
+            showToast("Šablona odstraněna.");
+            router.refresh();
+          } finally {
+            setBusyId(null);
+          }
+        }}
+      />
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">
