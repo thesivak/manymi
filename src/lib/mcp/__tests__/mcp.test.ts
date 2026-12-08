@@ -87,6 +87,10 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
           name: "MCP Test Studio s.r.o.",
           ico: "08765430",
           dic: "CZ08765430",
+          street: "Karlínské náměstí 12",
+          city: "Praha",
+          zip: "186 00",
+          registryNote: "Zapsána v OR u MS v Praze, oddíl C, vložka 123456",
           vatPayer: true,
           createdAt: now,
           updatedAt: now,
@@ -153,6 +157,9 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
             arguments: {
               action: "issue",
               customerName: "MCP Odběratel s.r.o.",
+              customerStreet: "Jankovcova 1522/53",
+              customerCity: "Praha 7",
+              customerZip: "170 00",
               dueDays: 14,
               items: [
                 { description: "Vývoj MCP rozhraní", quantity: 2, unit: "hod", unitPriceCzk: 2500, vatRate: 21 },
@@ -184,7 +191,7 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
           (draftRes?.result as { content: Array<{ text: string }> }).content[0].text,
         );
         expect(draft.status).toBe("draft");
-        expect(draft.number).toBe(`MCP-${year}-0002`);
+        expect(draft.number).toMatch(/^KONCEPT-/);
 
         // 5a. přeplatek je odmítnut
         const overRes = await handleMcpJsonRpc(company, {

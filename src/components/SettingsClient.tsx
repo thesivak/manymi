@@ -10,6 +10,11 @@ import {
   validateIco,
 } from "@/lib/domain/czech";
 import { formatDateCz } from "@/lib/domain/money";
+import {
+  COMPANY_VAT_STATUS_LABELS,
+  normalizeCompanyVatStatus,
+  type CompanyVatStatus,
+} from "@/lib/domain/tax";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,7 +35,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
 import { McpConnectGuide } from "@/components/McpConnectGuide";
-import type { BankAccount, Company, NumberSequence } from "@/db/schema";
+import type { BankAccount, ClosedPeriod, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
 
 interface ApiKeySummary {
@@ -62,6 +67,7 @@ interface SettingsClientProps {
   companies: Company[];
   bankAccounts: BankAccount[];
   sequences: NumberSequence[];
+  closedPeriods?: ClosedPeriod[];
   apiKeys: ApiKeySummary[];
   invitations?: InvitationRow[];
   mcpTools: McpToolSummary[];
@@ -69,6 +75,20 @@ interface SettingsClientProps {
   /** Jen vlastník smí měnit nastavení firmy, API klíče a pozvánky (API vrací 403). */
   isOwner: boolean;
 }
+
+const SEQUENCE_DOC_TYPE_LABELS: Record<string, string> = {
+  invoice: "Vydaná faktura",
+  proforma: "Zálohová faktura",
+  tax_document: "Daňový doklad k platbě",
+  credit_note: "Dobropis",
+  debit_note: "Vrubopis",
+  quote: "Cenová nabídka",
+  sales_receipt: "Prodejka",
+  received_invoice: "Přijatá faktura",
+  receipt: "Účtenka (nákup)",
+  cash_in: "Příjmový pokladní doklad",
+  cash_out: "Výdajový pokladní doklad",
+};
 
 const OWNER_ONLY_NOTE = "Tuto část může měnit jen vlastník firmy.";
 
@@ -92,6 +112,7 @@ export function SettingsClient({
   companies,
   bankAccounts,
   sequences,
+  closedPeriods = [],
   apiKeys,
   invitations = [],
   mcpTools,
@@ -113,11 +134,13 @@ export function SettingsClient({
   );
 
   // Company form
+  const initialVatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
   const [comp, setComp] = useState({
     name: company.name,
     ico: company.ico,
     dic: company.dic,
-    vatPayer: company.vatPayer,
+    vatStatus: initialVatStatus as CompanyVatStatus,
+    vatPayer: initialVatStatus === "vat_payer",
     vatPeriod: company.vatPeriod,
     street: company.street,
     city: company.city,
@@ -132,14 +155,73 @@ export function SettingsClient({
     defaultVatRate: company.defaultVatRate,
     defaultRounding: company.defaultRounding,
     defaultNoteAfter: company.defaultNoteAfter,
+    reminderEnabled: company.reminderEnabled,
+    reminderDaysAfter: company.reminderDaysAfter || 7,
     annualPlanCzk: Math.round(company.annualPlanMinor / 100),
+  });
+
+  // Period close form
+  const [closeDate, setCloseDate] = useState("");
+  const [closeNote, setCloseNote] = useState("");
+  const [exportDateBasis, setExportDateBasis] = useState<"duzp" | "issue">("duzp");
+  const [exportIncludeAll, setExportIncludeAll] = useState(true);
+  const [exportMarkLocked, setExportMarkLocked] = useState(false);
+
+  async function downloadMarkedExport(format: "pohoda" | "csv") {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/exports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "export",
+          format,
+          dateField: exportDateBasis === "issue" ? "issueDate" : "duzp",
+          scope: format === "pohoda" && exportIncludeAll ? "all" : "sales",
+          markExported: true,
+        }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        showToast(json.error ?? "Export se nepodařilo vytvořit.");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = format === "pohoda" ? "manymi-pohoda-export.xml" : "manymi-faktury.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast("Export stažen a exportované doklady byly označeny jako předané účetní.");
+      router.refresh();
+    } catch {
+      showToast("Chyba spojení při vytváření exportu.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // New number sequence
+  const [newSeq, setNewSeq] = useState({
+    docType: "invoice",
+    name: "",
+    prefix: "",
+    year: new Date().getFullYear(),
+    nextNumber: 1,
+    padding: 4,
+    isDefault: false,
   });
 
   // New bank account
   const [newBank, setNewBank] = useState({
     label: "",
     accountNumber: "",
+    iban: "",
     swift: "",
+    currency: "CZK",
     isDefault: bankAccounts.length === 0,
   });
 
@@ -148,7 +230,7 @@ export function SettingsClient({
     name: "",
     ico: "",
     dic: "",
-    vatMode: "none" as "monthly" | "quarterly" | "none",
+    vatMode: "none" as "monthly" | "quarterly" | "identified" | "none",
     street: "",
     city: "",
     zip: "",
@@ -196,6 +278,7 @@ export function SettingsClient({
         street: d.street || "",
         city: d.city || "",
         zip: d.zip || "",
+        registryNote: d.registryNote || "",
       }));
       setNewCompAresStatus("found");
       setNewCompAresMessage(
@@ -249,10 +332,12 @@ export function SettingsClient({
       ico: d.ico,
       name: d.name || p.name,
       dic: d.dic || p.dic,
+      vatStatus: d.vatPayer ? "vat_payer" : p.vatStatus === "identified_person" ? "identified_person" : "non_vat_payer",
       vatPayer: Boolean(d.vatPayer),
       street: d.street || p.street,
       city: d.city || p.city,
       zip: d.zip || p.zip,
+      registryNote: d.registryNote || "",
     }));
     showToast("Údaje firmy byly doplněny z ARES.");
   }
@@ -268,8 +353,9 @@ export function SettingsClient({
           name: comp.name,
           ico: comp.ico,
           dic: comp.dic,
-          vatPayer: comp.vatPayer,
-          vatPeriod: comp.vatPayer ? comp.vatPeriod : "none",
+          vatStatus: comp.vatStatus,
+          vatPayer: comp.vatStatus === "vat_payer",
+          vatPeriod: comp.vatStatus === "vat_payer" ? comp.vatPeriod : "none",
           street: comp.street,
           city: comp.city,
           zip: comp.zip,
@@ -283,6 +369,8 @@ export function SettingsClient({
           defaultVatRate: Number(comp.defaultVatRate),
           defaultRounding: comp.defaultRounding,
           defaultNoteAfter: comp.defaultNoteAfter,
+          reminderEnabled: comp.reminderEnabled,
+          reminderDaysAfter: Math.max(1, Number(comp.reminderDaysAfter) || 7),
           annualPlanMinor: Math.max(0, Math.round(Number(comp.annualPlanCzk) || 0) * 100),
         }),
       });
@@ -307,10 +395,11 @@ export function SettingsClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "add_bank",
-          label: newBank.label || "Bankovní účet",
-          accountNumber: newBank.accountNumber,
+          label: newBank.label || `Bankovní účet ${newBank.currency}`,
+          accountNumber: newBank.accountNumber || newBank.iban,
+          iban: newBank.iban,
           swift: newBank.swift,
-          currency: "CZK",
+          currency: newBank.currency,
           isDefault: newBank.isDefault,
         }),
       });
@@ -318,10 +407,12 @@ export function SettingsClient({
         const d = await res.json().catch(() => ({}));
         showToast(d.error ?? "Nepodařilo se přidat účet.");
       } else {
-        setNewBank({ label: "", accountNumber: "", swift: "", isDefault: false });
+        setNewBank({ label: "", accountNumber: "", iban: "", swift: "", currency: "CZK", isDefault: false });
         showToast("Bankovní účet byl přidán.");
         router.refresh();
       }
+    } catch {
+      showToast("Chyba spojení se serverem.");
     } finally {
       setSaving(false);
     }
@@ -349,8 +440,10 @@ export function SettingsClient({
       body: JSON.stringify({
         kind: "upsert_sequence",
         id: seq.id,
+        docType: seq.docType,
         name: seq.name,
         prefix,
+        separator: seq.separator,
         year: seq.year,
         nextNumber,
         padding: seq.padding,
@@ -365,21 +458,107 @@ export function SettingsClient({
     router.refresh();
   }
 
+  async function addSequence(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newSeq.name.trim()) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "upsert_sequence",
+          docType: newSeq.docType,
+          name: newSeq.name.trim(),
+          prefix: newSeq.prefix.trim(),
+          year: Number(newSeq.year) || new Date().getFullYear(),
+          nextNumber: Math.max(1, Number(newSeq.nextNumber) || 1),
+          padding: Math.min(6, Math.max(2, Number(newSeq.padding) || 4)),
+          isDefault: newSeq.isDefault,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(d.error ?? "Číselnou řadu se nepodařilo přidat.");
+        return;
+      }
+      setNewSeq((p) => ({ ...p, name: "", prefix: "" }));
+      showToast("Nová číselná řada byla přidána.");
+      router.refresh();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function closePeriodSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!closeDate) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "close_period",
+          closedThroughDuzp: closeDate,
+          note: closeNote.trim(),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(d.error ?? "Uzávěrku se nepodařilo uložit.");
+      } else {
+        setCloseDate("");
+        setCloseNote("");
+        showToast(`Období do DUZP ${formatDateCz(d.closedThroughDuzp)} bylo uzavřeno.`);
+        router.refresh();
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reopenPeriod(id: string) {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "reopen_period", id }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        showToast(d.error ?? "Uzávěrku se nepodařilo zrušit.");
+      } else {
+        showToast("Uzávěrka období byla zrušena.");
+        router.refresh();
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function createNewCompany(e: React.FormEvent) {
     e.preventDefault();
     if (!newComp.name.trim()) return;
     setSaving(true);
     try {
-      const vatPayer = newComp.vatMode !== "none";
+      const vatPayer = newComp.vatMode === "monthly" || newComp.vatMode === "quarterly";
+      const vatStatus: CompanyVatStatus = vatPayer
+        ? "vat_payer"
+        : newComp.vatMode === "identified"
+          ? "identified_person"
+          : "non_vat_payer";
       const res = await fetch("/api/companies", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newComp.name,
           ico: newComp.ico,
-          dic: vatPayer ? newComp.dic : "",
+          dic: vatStatus !== "non_vat_payer" ? newComp.dic : "",
+          vatStatus,
           vatPayer,
-          vatPeriod: newComp.vatMode,
+          vatPeriod: vatPayer ? newComp.vatMode : "none",
           street: newComp.street,
           city: newComp.city,
           zip: newComp.zip,
@@ -597,34 +776,76 @@ export function SettingsClient({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-6 pt-1 pb-2">
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={comp.vatPayer}
-                  onChange={(e) => setComp((p) => ({ ...p, vatPayer: e.target.checked }))}
-                />
-                Plátce DPH
-              </label>
-              {comp.vatPayer && (
+            <div className="grid grid-cols-1 gap-4 pt-1 pb-2 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="s-vatstatus">Daňový status firmy (ZDPH)</Label>
                 <Select
-                  aria-label="Období DPH"
-                  className="h-8 w-36 text-xs"
-                  value={comp.vatPeriod === "quarterly" ? "quarterly" : "monthly"}
-                  onChange={(e) => setComp((p) => ({ ...p, vatPeriod: e.target.value }))}
+                  id="s-vatstatus"
+                  value={comp.vatStatus}
+                  onChange={(e) => {
+                    const next = e.target.value as CompanyVatStatus;
+                    setComp((p) => ({
+                      ...p,
+                      vatStatus: next,
+                      vatPayer: next === "vat_payer",
+                    }));
+                  }}
                 >
-                  <option value="monthly">Měsíční plátce</option>
-                  <option value="quarterly">Čtvrtletní plátce</option>
+                  <option value="vat_payer">{COMPANY_VAT_STATUS_LABELS.vat_payer}</option>
+                  <option value="identified_person">
+                    {COMPANY_VAT_STATUS_LABELS.identified_person}
+                  </option>
+                  <option value="non_vat_payer">{COMPANY_VAT_STATUS_LABELS.non_vat_payer}</option>
                 </Select>
+              </div>
+              {comp.vatStatus === "vat_payer" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="s-vatperiod">Zdaňovací období DPH</Label>
+                  <Select
+                    id="s-vatperiod"
+                    value={comp.vatPeriod === "quarterly" ? "quarterly" : "monthly"}
+                    onChange={(e) => setComp((p) => ({ ...p, vatPeriod: e.target.value }))}
+                  >
+                    <option value="monthly">Měsíční plátce</option>
+                    <option value="quarterly">Čtvrtletní plátce</option>
+                  </Select>
+                </div>
               )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 pt-1 pb-2">
               <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
                 <input
                   type="checkbox"
                   checked={comp.defaultRounding}
                   onChange={(e) => setComp((p) => ({ ...p, defaultRounding: e.target.checked }))}
                 />
-                Výchozí zaokrouhlování na celé Kč
+                Výchozí zaokrouhlování CZK na celé koruny
               </label>
+              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={comp.reminderEnabled}
+                  onChange={(e) => setComp((p) => ({ ...p, reminderEnabled: e.target.checked }))}
+                />
+                Automatické upomínky po splatnosti
+              </label>
+              {comp.reminderEnabled && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  po
+                  <Input
+                    type="number"
+                    min={1}
+                    max={90}
+                    className="h-8 w-16 num text-right"
+                    value={comp.reminderDaysAfter}
+                    onChange={(e) =>
+                      setComp((p) => ({ ...p, reminderDaysAfter: Number(e.target.value) || 7 }))
+                    }
+                  />
+                  dnech
+                </label>
+              )}
             </div>
 
             {isOwner && (
@@ -726,7 +947,12 @@ export function SettingsClient({
                 bankAccounts.map((acc) => (
                   <TableRow key={acc.id}>
                     <TableCell>
-                      <span className="block font-semibold">{acc.label}</span>
+                      <span className="inline-flex items-center gap-2 font-semibold">
+                        <span>{acc.label}</span>
+                        <span className="rounded-[2px] border border-border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground num">
+                          {acc.currency || "CZK"}
+                        </span>
+                      </span>
                       {acc.isDefault && (
                         <span className="block text-xs text-muted-foreground">Výchozí účet</span>
                       )}
@@ -773,7 +999,7 @@ export function SettingsClient({
               </CardHeader>
               <CardContent>
                 <form onSubmit={addBankAccount} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="b-label">Název</Label>
                       <Input
@@ -785,18 +1011,44 @@ export function SettingsClient({
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="b-num">Číslo účtu</Label>
+                      <Label htmlFor="b-currency">Měna účtu</Label>
+                      <Select
+                        id="b-currency"
+                        value={newBank.currency}
+                        onChange={(e) => setNewBank((p) => ({ ...p, currency: e.target.value }))}
+                      >
+                        <option value="CZK">CZK (Kč)</option>
+                        <option value="EUR">EUR (€)</option>
+                        <option value="USD">USD ($)</option>
+                        <option value="GBP">GBP (£)</option>
+                        <option value="PLN">PLN (zł)</option>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="b-num">Číslo účtu (nebo IBAN)</Label>
                       <Input
                         id="b-num"
                         className="num"
-                        required
-                        placeholder="2104891234/2010"
+                        required={!newBank.iban.trim()}
+                        placeholder="19-2000145399/0800"
                         value={newBank.accountNumber}
                         onChange={(e) => setNewBank((p) => ({ ...p, accountNumber: e.target.value }))}
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="b-swift">SWIFT</Label>
+                      <Label htmlFor="b-iban">IBAN (volitelné pro CZK)</Label>
+                      <Input
+                        id="b-iban"
+                        className="mono"
+                        placeholder="CZ65 0800 0000 1920 0014 5399"
+                        value={newBank.iban}
+                        onChange={(e) => setNewBank((p) => ({ ...p, iban: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="b-swift">SWIFT / BIC</Label>
                       <Input
                         id="b-swift"
                         className="mono"
@@ -822,12 +1074,13 @@ export function SettingsClient({
       )}
 
       {tab === "sequences" && (
-        <div className="space-y-4 pt-2">
+        <div className="space-y-6 pt-2">
           {!isOwner && <OwnerOnlyNote />}
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Název řady</TableHead>
+                <TableHead>Typ dokladu</TableHead>
                 <TableHead>Rok</TableHead>
                 <TableHead>Prefix</TableHead>
                 <TableHead>Další pořadí</TableHead>
@@ -841,6 +1094,95 @@ export function SettingsClient({
               ))}
             </TableBody>
           </Table>
+
+          {isOwner && (
+            <Card className="max-w-2xl border-foreground">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Přidat číselnou řadu</CardTitle>
+                <CardDescription>
+                  Vytvořte oddělenou řadu pro faktury, zálohy, dobropisy, vrubopisy, přijaté doklady
+                  nebo pokladnu.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={addSequence} className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-doctype">Typ dokladu</Label>
+                      <Select
+                        id="ns-doctype"
+                        value={newSeq.docType}
+                        onChange={(e) => setNewSeq((p) => ({ ...p, docType: e.target.value }))}
+                      >
+                        {Object.entries(SEQUENCE_DOC_TYPE_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-name">Název řady</Label>
+                      <Input
+                        id="ns-name"
+                        required
+                        placeholder="např. Dobropisy 2026"
+                        value={newSeq.name}
+                        onChange={(e) => setNewSeq((p) => ({ ...p, name: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-prefix">Prefix</Label>
+                      <Input
+                        id="ns-prefix"
+                        placeholder="DOB"
+                        value={newSeq.prefix}
+                        onChange={(e) => setNewSeq((p) => ({ ...p, prefix: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-year">Rok</Label>
+                      <Input
+                        id="ns-year"
+                        type="number"
+                        className="num"
+                        value={newSeq.year}
+                        onChange={(e) => setNewSeq((p) => ({ ...p, year: Number(e.target.value) }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-next">Počáteční číslo</Label>
+                      <Input
+                        id="ns-next"
+                        type="number"
+                        min={1}
+                        className="num"
+                        value={newSeq.nextNumber}
+                        onChange={(e) =>
+                          setNewSeq((p) => ({ ...p, nextNumber: Math.max(1, Number(e.target.value) || 1) }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newSeq.isDefault}
+                      onChange={(e) => setNewSeq((p) => ({ ...p, isDefault: e.target.checked }))}
+                    />
+                    Nastavit jako výchozí řadu pro tento typ dokladu a rok
+                  </label>
+                  <div>
+                    <Button type="submit" disabled={saving}>
+                      Přidat řadu
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 
@@ -860,22 +1202,156 @@ export function SettingsClient({
               <h2 className="h3">Účetní exporty</h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
                 Exportujte vystavené doklady pro vaši účetní nebo účetní software (Stormware Pohoda
-                XML, CSV pro Excel nebo jednotlivé faktury v ISDOC 6.0.2 XML).
+                XML, CSV pro Excel nebo jednotlivé faktury v ISDOC 6.0.2 XML). Koncepty, nabídky a
+                storna se do účetního exportu nezahrnují; daňové doklady k přijatým zálohám se do
+                Pohody exportují jako interní doklady.
               </p>
-              <div className="flex flex-wrap gap-3">
-                <Button asChild>
-                  <a href="/api/exports?format=pohoda">
-                    <Download className="size-4" />
-                    Stáhnout Pohoda XML
-                  </a>
-                </Button>
-                <Button asChild variant="outline">
-                  <a href="/api/exports?format=csv">
-                    <Download className="size-4" />
-                    Stáhnout CSV (Excel)
-                  </a>
-                </Button>
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <label className="inline-flex items-center gap-1.5">
+                  Období dle:
+                  <Select
+                    className="h-8 w-36 text-xs"
+                    value={exportDateBasis}
+                    onChange={(e) => setExportDateBasis(e.target.value as "duzp" | "issue")}
+                  >
+                    <option value="duzp">DUZP (pro DPH)</option>
+                    <option value="issue">Data vystavení</option>
+                  </Select>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={exportIncludeAll}
+                    onChange={(e) => setExportIncludeAll(e.target.checked)}
+                  />
+                  Včetně přijatých faktur a pokladny (Pohoda)
+                </label>
+                {isOwner && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportMarkLocked}
+                      onChange={(e) => setExportMarkLocked(e.target.checked)}
+                    />
+                    Označit jako předané účetní (zamkne storno)
+                  </label>
+                )}
               </div>
+              <div className="flex flex-wrap gap-3">
+                {isOwner && exportMarkLocked ? (
+                  <>
+                    <Button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void downloadMarkedExport("pohoda")}
+                    >
+                      <Download className="size-4" />
+                      Stáhnout Pohoda XML a zamknout
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={saving}
+                      onClick={() => void downloadMarkedExport("csv")}
+                    >
+                      <Download className="size-4" />
+                      Stáhnout CSV a zamknout
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button asChild>
+                      <a
+                        href={`/api/exports?format=pohoda&dateField=${
+                          exportDateBasis === "issue" ? "issueDate" : "duzp"
+                        }&scope=${exportIncludeAll ? "all" : "sales"}`}
+                      >
+                        <Download className="size-4" />
+                        Stáhnout Pohoda XML
+                      </a>
+                    </Button>
+                    <Button asChild variant="outline">
+                      <a
+                        href={`/api/exports?format=csv&dateField=${
+                          exportDateBasis === "issue" ? "issueDate" : "duzp"
+                        }`}
+                      >
+                        <Download className="size-4" />
+                        Stáhnout CSV (Excel)
+                      </a>
+                    </Button>
+                  </>
+                )}
+              </div>
+
+              <Card className="mt-4 border-foreground">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Uzávěrka období (zámek dle DUZP)</CardTitle>
+                  <CardDescription>
+                    Po podání přiznání k DPH zamkněte období — aplikace zablokuje vystavování nebo
+                    storno dokladů se starším DUZP.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {closedPeriods.length > 0 && (
+                    <ul className="space-y-1.5 text-xs">
+                      {closedPeriods.map((cp) => (
+                        <li
+                          key={cp.id}
+                          className="flex items-center justify-between gap-2 border-b border-border pb-1.5"
+                        >
+                          <span className="num">
+                            Uzavřeno do <strong>{formatDateCz(cp.closedThroughDuzp)}</strong>
+                            {cp.note ? ` · ${cp.note}` : ""}
+                          </span>
+                          {isOwner && (
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-destructive cursor-pointer"
+                              disabled={saving}
+                              onClick={() => reopenPeriod(cp.id)}
+                            >
+                              Odemknout
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {isOwner && (
+                    <form onSubmit={closePeriodSubmit} className="flex flex-wrap items-end gap-2.5">
+                      <div className="space-y-1">
+                        <Label htmlFor="cp-date" className="text-xs">
+                          Uzavřít do DUZP
+                        </Label>
+                        <Input
+                          id="cp-date"
+                          type="date"
+                          className="h-8 num"
+                          required
+                          value={closeDate}
+                          onChange={(e) => setCloseDate(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex-1 min-w-36 space-y-1">
+                        <Label htmlFor="cp-note" className="text-xs">
+                          Poznámka (volitelné)
+                        </Label>
+                        <Input
+                          id="cp-note"
+                          className="h-8"
+                          placeholder="např. Podané DPH Q1/2026"
+                          value={closeNote}
+                          onChange={(e) => setCloseNote(e.target.value)}
+                        />
+                      </div>
+                      <Button type="submit" size="sm" variant="outline" disabled={saving}>
+                        Uzavřít období
+                      </Button>
+                    </form>
+                  )}
+                </CardContent>
+              </Card>
             </div>
 
             <Card className="border-foreground">
@@ -957,11 +1433,13 @@ export function SettingsClient({
                     </TableCell>
                     <TableCell className="num">{c.ico || "—"}</TableCell>
                     <TableCell>
-                      {!c.vatPayer
-                        ? "Neplátce DPH"
-                        : c.vatPeriod === "quarterly"
-                          ? "Plátce DPH (čtvrtletní)"
-                          : "Plátce DPH (měsíční)"}
+                      {normalizeCompanyVatStatus(c.vatStatus, c.vatPayer) === "identified_person"
+                        ? "Identifikovaná osoba"
+                        : !c.vatPayer
+                          ? "Neplátce DPH"
+                          : c.vatPeriod === "quarterly"
+                            ? "Plátce DPH (čtvrtletní)"
+                            : "Plátce DPH (měsíční)"}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-3">
@@ -1000,17 +1478,30 @@ export function SettingsClient({
                               }
                               setSaving(true);
                               try {
-                                const res = await fetch(
+                                let res = await fetch(
                                   `/api/companies?id=${encodeURIComponent(c.id)}`,
                                   { method: "DELETE" },
                                 );
-                                const json = await res.json().catch(() => ({}));
+                                let json = await res.json().catch(() => ({}));
+                                if (res.status === 409) {
+                                  if (
+                                    window.confirm(
+                                      `${json.error}\n\nPotvrzujete, že máte všechny účetní a daňové doklady zálohovány mimo Manymi (archivace 10 let dle § 35 ZDPH) a chcete firmu přesto smazat?`,
+                                    )
+                                  ) {
+                                    res = await fetch(
+                                      `/api/companies?id=${encodeURIComponent(c.id)}&confirmArchive=1`,
+                                      { method: "DELETE" },
+                                    );
+                                    json = await res.json().catch(() => ({}));
+                                  } else {
+                                    return;
+                                  }
+                                }
                                 if (!res.ok) {
                                   showToast(json.error ?? "Firmu se nepodařilo smazat.");
                                 } else {
                                   showToast(`Firma „${c.name}“ byla smazána.`);
-                                  // Plné načtení: seznam firem i přepínač v hlavičce se musí obnovit hned
-                                  // (router.refresh() je na produkci nechával zastaralé).
                                   window.location.assign("/nastaveni?tab=companies");
                                 }
                               } finally {
@@ -1105,11 +1596,12 @@ export function SettingsClient({
                       onChange={(e) =>
                         setNewComp((p) => ({
                           ...p,
-                          vatMode: e.target.value as "monthly" | "quarterly" | "none",
+                          vatMode: e.target.value as "monthly" | "quarterly" | "identified" | "none",
                         }))
                       }
                     >
                       <option value="none">Neplátce DPH</option>
+                      <option value="identified">Identifikovaná osoba (§ 6g–6i ZDPH)</option>
                       <option value="monthly">Plátce DPH (měsíční)</option>
                       <option value="quarterly">Plátce DPH (čtvrtletní)</option>
                     </Select>
@@ -1173,7 +1665,7 @@ export function SettingsClient({
                     <Input
                       id="nc-acc"
                       className="num"
-                      placeholder="2104891234/2010"
+                      placeholder="19-2000145399/0800"
                       value={newComp.accountNumber}
                       onChange={(e) =>
                         setNewComp((p) => ({ ...p, accountNumber: e.target.value }))
@@ -1504,6 +1996,9 @@ function SequenceRow({
   return (
     <TableRow>
       <TableCell className="font-semibold">{seq.name}</TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        {SEQUENCE_DOC_TYPE_LABELS[seq.docType] ?? seq.docType}
+      </TableCell>
       <TableCell className="num">{seq.year}</TableCell>
       <TableCell>
         <Input

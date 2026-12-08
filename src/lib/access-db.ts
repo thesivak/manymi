@@ -10,11 +10,14 @@ import { isSuperadminEmail } from "./superadmin-config";
  * (Nastavení → Waitlist). Pozvánka tak nepotřebuje úpravu proměnných ani redeploy.
  * Deduplikované v rámci požadavku (layout i getAuthContext se ptají na totéž).
  */
-export const hasAccess = cache(async (email: string | null | undefined): Promise<boolean> => {
-  if (isEmailAllowed(email) || isSuperadminEmail(email)) return true;
-  const normalized = email?.trim().toLowerCase();
-  if (!normalized) return false;
-  await ensureDatabaseReady();
+export const hasAccess = cache(
+  async (email: string | null | undefined, readOnly = false): Promise<boolean> => {
+    if (isEmailAllowed(email) || isSuperadminEmail(email)) return true;
+    const normalized = email?.trim().toLowerCase();
+    if (!normalized) return false;
+    if (!readOnly) {
+      await ensureDatabaseReady();
+    }
   // Pozvánka do firmy (např. účetní): čekající platí 14 dní, přijatá trvale.
   const inviteCutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
   // Obě kontroly souběžně: jeden okruh do databáze místo dvou.
@@ -40,7 +43,8 @@ export const hasAccess = cache(async (email: string | null | undefined): Promise
       .limit(1),
   ]);
   return Boolean(invited || invite);
-});
+  },
+);
 
 /** Správa waitlistu a administrace: jen superadmin (viz superadmin-config). */
 export function isOperatorAdmin(email: string | null | undefined): boolean {

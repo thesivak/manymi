@@ -467,7 +467,7 @@ export function IdokladImportWizard({
                       id="imp-ico"
                       className="num h-8 text-xs"
                       maxLength={8}
-                      placeholder="73944726"
+                      placeholder="12345678"
                       value={fileCompany.ico}
                       onChange={(e) =>
                         setFileCompany((p) => ({
@@ -494,7 +494,7 @@ export function IdokladImportWizard({
                   <Input
                     id="imp-name"
                     className="h-8 text-xs"
-                    placeholder="Miroslav Sivák"
+                    placeholder="Jan Novák"
                     value={fileCompany.name}
                     onChange={(e) => setFileCompany((p) => ({ ...p, name: e.target.value }))}
                   />
@@ -503,7 +503,7 @@ export function IdokladImportWizard({
                   <Label htmlFor="imp-vat" className="text-xs">Režim DPH</Label>
                   <Select
                     id="imp-vat"
-                    className="h-8 text-xs"
+                    className="h-9 py-1 text-xs leading-normal"
                     value={fileCompany.vatPeriod}
                     onChange={(e) =>
                       setFileCompany((p) => ({

@@ -11,7 +11,7 @@ export function normalizeBankAccount(value: string, bankCode = ""): string {
     return remainder === 1 ? compact : "";
   }
   if (!/^(?:\d{1,6}-)?\d{1,10}(?:\/\d{4})?$/.test(compact)) return "";
-  return czechAccountToIban(compact, compact.includes("/") ? undefined : bankCode);
+  return czechAccountToIban(compact, compact.includes("/") ? undefined : bankCode, { strict: false });
 }
 
 export function normalizeVs(value: string): string {
@@ -64,13 +64,19 @@ export function suggestBankMatch(movement: MatchMovement, documents: MatchDocume
   const candidates = eligible.filter((doc) => vs
     ? normalizeVs(doc.variableSymbol) === vs
     : doc.totalMinor - doc.paidMinor === movement.amountMinor);
+  const hasDuplicateVs = Boolean(vs && candidates.length > 1);
   const suggestions = candidates.map((doc) => {
     const exact = doc.totalMinor - doc.paidMinor === movement.amountMinor;
     const sameAccount = Boolean(account && account === normalizeBankAccount(doc.counterpartyAccount ?? ""));
     const knownAccount = normalizeBankAccount(doc.counterpartyAccount ?? "");
     const conflict = Boolean(account && knownAccount && account !== knownAccount);
+    // Při kolizi kanonického VS mezi více otevřenými doklady vyžadujeme pro automatické spárování
+    // shodu částky i protiúčtu — jinak necháme rozhodnutí uživateli (prevence chybného spárování).
+    const automatic = !conflict && (vs
+      ? (hasDuplicateVs ? (exact && sameAccount) : (exact || sameAccount))
+      : (exact && sameAccount));
     return {
-      automatic: !conflict && (vs ? (exact || sameAccount) : (exact && sameAccount)),
+      automatic,
       invoiceId: doc.id,
       rank: (exact ? 2 : 0) + (sameAccount ? 1 : 0) - (conflict ? 10 : 0),
       reason: [vs ? "Shoda VS" : "Bez VS", exact ? "částka" : "částečná úhrada / přeplatek", sameAccount ? "účet protistrany" : ""].filter(Boolean).join(" · "),

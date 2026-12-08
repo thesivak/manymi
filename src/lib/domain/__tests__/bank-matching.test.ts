@@ -157,6 +157,17 @@ describe("review regression guards", () => {
     expect(suggestBankMatch({ ...movement, amountMinor: 100, counterpartyAccount: "" }, [document]).invoiceId).toBeNull();
     expect(suggestBankMatch({ ...movement, counterpartyAccount: "111/0800" }, [document]).invoiceId).toBeNull();
   });
+  it("does not auto-match duplicate canonical VS without known counterparty account", () => {
+    const decision = suggestBankMatch(
+      { ...movement, variableSymbol: "20260001", amountMinor: 50_000, counterpartyAccount: "" },
+      [
+        { ...document, id: "inv-a", variableSymbol: "020260001", totalMinor: 100_000, counterpartyAccount: "" },
+        { ...document, id: "inv-b", variableSymbol: "20260001", totalMinor: 50_000, counterpartyAccount: "" },
+      ],
+    );
+    expect(decision.invoiceId).toBeNull();
+    expect(decision.suggestions).toHaveLength(2);
+  });
   it("prefers booking date over due date and rejects ambiguous date headers", () => {
     expect(parseBankCsvStatement("Datum splatnosti;Datum zaúčtování;Částka;Měna\n1.1.2026;3.12.2026;100;CZK")[0].bookedAt).toBe("2026-12-03");
     expect(() => parseBankCsvStatement("Datum splatnosti;Částka;Měna\n1.1.2026;100;CZK")).toThrow();

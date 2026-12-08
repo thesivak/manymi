@@ -1,42 +1,76 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
+  documentAuditEvents,
+  invoiceAdvanceDeductions,
   invoiceItems,
   invoices,
   paymentAllocations,
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { buildSpayd, czechAccountToIban, extractVariableSymbol } from "@/lib/domain/czech";
-import { calculateInvoiceTotals, type PriceType, type VatMode } from "@/lib/domain/money";
-import { isUniqueViolation } from "@/lib/domain/numbering";
-import { lockInvoice } from "@/lib/domain/settlement";
-
-class InvoiceConflict extends Error {}
+import {
+  cancelIssuedDocument,
+  deleteDocument,
+  DocumentDomainError,
+  updateOrIssueDraft,
+} from "@/lib/domain/documents";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
+import type { PriceType, VatMode } from "@/lib/domain/money";
+import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
+import { requireWriteAccess } from "@/lib/permissions";
+
+const vatRegimeEnum = z.enum([
+  "domestic",
+  "domestic_rc_92a",
+  "eu_service_rc",
+  "eu_goods_exempt",
+  "export_goods_exempt",
+  "third_country_service",
+  "exempt_without_credit",
+  "non_vat",
+]);
+
+const lineTaxCategoryEnum = z.enum([
+  "standard",
+  "exempt_books_71i",
+  "exempt_without_credit",
+  "domestic_rc_92a",
+  "eu_service_rc",
+  "eu_goods_exempt",
+  "export_goods_exempt",
+  "third_country_service",
+  "out_of_scope",
+  "non_vat",
+]);
 
 const itemSchema = z.object({
   description: z.string().trim().min(1),
-  quantityMilli: z.number().int().positive(),
+  quantityMilli: z.number().int().refine((v) => v !== 0, "Množství nesmí být nula."),
   unit: z.string().trim().min(1).default("ks"),
-  // Dobropisy mají záporné ceny.
   unitPriceMinor: z.number().int(),
-  // Režim ceny položky (bez/s DPH) se musí zachovat, jinak by se částka při úpravě přepočítala.
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   catalogItemId: z.string().nullable().optional(),
   vatRate: z.number().int().refine((v) => v === 0 || v === 12 || v === 21),
+  taxCategory: lineTaxCategoryEnum.optional(),
+  pdpCode: z.string().trim().optional().default(""),
 });
 
 const patchSchema = z.object({
-  action: z.enum(["update", "issue", "cancel", "restore"]).optional().default("update"),
+  action: z
+    .enum(["update", "issue", "cancel", "restore", "update_metadata"])
+    .optional()
+    .default("update"),
+  reason: z.string().trim().optional(),
+  sequenceId: z.string().nullable().optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
+  printLanguage: z.enum(["cs", "en"]).optional(),
   number: z.string().trim().optional(),
   customer: z
     .object({
-      name: z.string().trim().min(1),
+      name: z.string().trim().optional().default(""),
       ico: z.string().trim().optional().default(""),
       dic: z.string().trim().optional().default(""),
       vatPayer: z.boolean().optional().default(false),
@@ -51,18 +85,47 @@ const patchSchema = z.object({
   duzp: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).optional(),
+  bankAccountId: z.string().nullable().optional(),
   bankAccountNumber: z.string().trim().optional(),
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
   variableSymbol: z.string().trim().optional(),
   constantSymbol: z.string().trim().optional(),
+  specificSymbol: z.string().trim().optional(),
   orderNumber: z.string().trim().optional(),
   discountPercent: z.number().int().min(0).max(100).optional(),
+  currency: z.string().trim().optional(),
+  exchangeRateMilli: z.number().int().positive().optional(),
+  exchangeRate: z.union([z.string(), z.number()]).optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
+  exchangeRateDate: z.string().nullable().optional(),
+  exchangeRateSource: z
+    .enum(["czk", "cnb", "fixed", "manual", "inherited"])
+    .optional(),
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).optional(),
+  vatRegime: vatRegimeEnum.optional(),
+  pdpCode: z.string().trim().optional(),
   roundToWhole: z.boolean().optional(),
   showQr: z.boolean().optional(),
   noteBefore: z.string().optional(),
   noteAfter: z.string().optional(),
+  internalNote: z.string().optional(),
+  tags: z.array(z.string().trim()).optional(),
+  originalDocumentNumber: z.string().trim().optional(),
+  originalDuzp: z.string().nullable().optional(),
+  correctionReason: z.string().trim().optional(),
+  correctionType: z.enum(["base_42", "tax_43", ""]).optional(),
+  advanceDeductionTargets: z
+    .array(
+      z.object({
+        sourceTaxDocumentId: z.string().nullable().optional(),
+        sourceNumber: z.string().trim().max(64).nullable().optional(),
+        taxRate: z.number().int().min(0).max(100),
+        targetTaxRate: z.number().int().min(0).max(100).nullable(),
+      }),
+    )
+    .max(50)
+    .optional(),
   items: z.array(itemSchema).min(1).optional(),
 });
 
@@ -83,7 +146,7 @@ export async function GET(
     return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
   }
 
-  const [items, allocs] = await Promise.all([
+  const [items, allocs, deductions, audit] = await Promise.all([
     db
       .select()
       .from(invoiceItems)
@@ -101,6 +164,25 @@ export async function GET(
       .from(paymentAllocations)
       .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
       .where(eq(paymentAllocations.invoiceId, inv.id)),
+    db
+      .select()
+      .from(invoiceAdvanceDeductions)
+      .where(
+        and(
+          eq(invoiceAdvanceDeductions.invoiceId, inv.id),
+          eq(invoiceAdvanceDeductions.companyId, ctx.activeCompany.id),
+        ),
+      ),
+    db
+      .select()
+      .from(documentAuditEvents)
+      .where(
+        and(
+          eq(documentAuditEvents.companyId, ctx.activeCompany.id),
+          eq(documentAuditEvents.documentId, inv.id),
+        ),
+      )
+      .orderBy(desc(documentAuditEvents.createdAt)),
   ]);
 
   return NextResponse.json({
@@ -111,6 +193,8 @@ export async function GET(
       bank: JSON.parse(inv.bankSnapshotJson),
       items,
       payments: allocs,
+      advanceDeductions: deductions,
+      auditEvents: audit,
       derivedStatus: deriveInvoiceStatus(inv),
     },
   });
@@ -124,6 +208,9 @@ export async function PATCH(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
+
   const { id } = await context.params;
   const [existing] = await db
     .select()
@@ -142,239 +229,147 @@ export async function PATCH(
     );
   }
   const input = parsed.data;
-  const now = new Date().toISOString();
 
-  // Storno a obnovení nad uzamčeným řádkem: souběžně zapsaná úhrada se nesmí přehlédnout.
-  if (input.action === "cancel" || input.action === "restore") {
-    const action = input.action;
-    const result = await db.transaction(async (tx) => {
-      const inv = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
-      if (!inv) return { status: 404 as const, error: "Faktura nenalezena." };
-      if (action === "cancel" && inv.paidMinor !== 0) {
-        return {
-          status: 409 as const,
-          error: "Fakturu s evidovanou úhradou nelze stornovat. Nejdřív úhradu zrušte nebo vystavte dobropis.",
-        };
-      }
-      if (action === "restore" && inv.status !== "cancelled") {
-        return { status: 409 as const, error: "Obnovit lze jen stornovanou fakturu." };
-      }
-      const nextStatus = action === "cancel" ? "cancelled" : "issued";
-      await tx.update(invoices).set({ status: nextStatus, updatedAt: now }).where(eq(invoices.id, inv.id));
-      return { status: 200 as const, nextStatus };
-    });
-    if (result.status !== 200) return NextResponse.json({ error: result.error }, { status: result.status });
-    return NextResponse.json({ ok: true, status: result.nextStatus });
+  // Tiché obnovení stornovaného dokladu na vystavený je v rozporu se zákonem o účetnictví / ZDPH.
+  if (input.action === "restore") {
+    return NextResponse.json(
+      {
+        error:
+          "Stornovaný doklad nelze obnovit. Vystavte nový doklad (např. přes „Kopírovat doklad“).",
+      },
+      { status: 409 },
+    );
   }
 
-  const currentBank = JSON.parse(existing.bankSnapshotJson);
-  const nextBank =
-    input.bankAccountNumber !== undefined
-      ? {
-          ...currentBank,
-          accountNumber: input.bankAccountNumber,
-          iban: input.bankIban || czechAccountToIban(input.bankAccountNumber),
-          swift: input.bankSwift ?? currentBank.swift,
-        }
-      : currentBank;
-
-  const nextNumber = input.number?.trim() || existing.number;
-  const nextVatMode = (input.vatMode ?? existing.vatMode) as VatMode;
-  const nextPaymentMethod = input.paymentMethod ?? existing.paymentMethod;
-  const nextRound =
-    nextPaymentMethod === "cash"
-      ? true
-      : (input.roundToWhole ?? existing.roundToWhole);
-  const nextDiscount = input.discountPercent ?? existing.discountPercent;
-  const nextShowQr = input.showQr ?? existing.showQr;
-  const nextDueDate = input.dueDate ?? existing.dueDate;
-  const nextVs =
-    input.variableSymbol !== undefined
-      ? input.variableSymbol || extractVariableSymbol(nextNumber)
-      : existing.variableSymbol;
-  const nextKs = input.constantSymbol ?? existing.constantSymbol;
-
-  const currentItems = input.items
-    ? input.items
-    : await db
-        .select()
-        .from(invoiceItems)
-        .where(eq(invoiceItems.invoiceId, existing.id))
-        .orderBy(asc(invoiceItems.position));
-
-  const headerPriceType = ((input.priceType ?? existing.priceType) === "with_vat" ? "with_vat" : "without_vat") as PriceType;
-  // Změna režimu ceny v hlavičce bez nových položek se promítne do všech uložených řádků.
-  const headerPriceTypeChanged = !input.items && input.priceType !== undefined && input.priceType !== existing.priceType;
-  const itemPriceType = (it: { priceType?: string | null }): PriceType =>
-    !headerPriceTypeChanged && (it.priceType === "with_vat" || it.priceType === "without_vat")
-      ? it.priceType
-      : headerPriceType;
-  const storedItems = input.items ? null : (currentItems as Array<typeof invoiceItems.$inferSelect>);
-
-  const totals = calculateInvoiceTotals({
-    items: currentItems.map((it) => ({
-      quantityMilli: it.quantityMilli,
-      unitPriceMinor: it.unitPriceMinor,
-      vatRate: it.vatRate,
-      priceType: itemPriceType(it),
-    })),
-    vatMode: nextVatMode,
-    roundToWhole: nextRound,
-    discountPercent: nextDiscount,
-    priceType: headerPriceType,
-    proformaDeductionMinor: existing.proformaDeductionMinor,
-  });
-
-  const spaydString =
-    nextShowQr && nextBank.iban && totals.totalMinor > 0
-      ? buildSpayd({
-          iban: nextBank.iban,
-          amountMinor: totals.totalMinor,
-          currency: existing.currency,
-          dueDate: nextDueDate,
-          variableSymbol: nextVs,
-          constantSymbol: nextKs,
-          message: `Faktura ${nextNumber}`,
-        })
-      : "";
-
-  const nextStatus =
-    input.action === "issue" ? "issued" : existing.status;
-
-
-
-  // Hlavička a položky se mění atomicky — selhání nesmí nechat doklad bez položek (N10).
-  try {
-  await db.transaction(async (tx) => {
-    // Kontroly nad uzamčeným řádkem (souběžná úhrada nebo storno mezi načtením a uložením).
-    const locked = await lockInvoice(tx, ctx.activeCompany.id, existing.id);
-    // Optimistické zamykání: položky i součty se počítaly z načteného stavu; pokud se doklad
-    // mezitím změnil (jiná úprava, úhrada, storno), neukládáme výsledek ze zastaralých dat.
-    if (!locked || locked.status !== existing.status || locked.updatedAt !== existing.updatedAt) {
-      throw new InvoiceConflict("Faktura se mezitím změnila. Načtěte ji prosím znovu.");
+  if (input.action === "cancel") {
+    try {
+      const res = await cancelIssuedDocument({
+        companyId: ctx.activeCompany.id,
+        invoiceId: existing.id,
+        reason: input.reason ?? "",
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "web",
+      });
+      return NextResponse.json({ ok: true, status: res.status });
+    } catch (err) {
+      if (err instanceof DocumentDomainError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
     }
-    // Úprava nesmí snížit částku pod již uhrazenou (přeplatek by nikde nebyl vidět).
-    if (locked.paidMinor !== 0 && Math.abs(totals.totalMinor) < Math.abs(locked.paidMinor)) {
-      throw new InvoiceConflict("Nová částka faktury je nižší než již uhrazená částka. Nejdřív upravte úhrady.");
-    }
-    await tx
+  }
+
+  // Neúčetní provozní metadata (interní poznámka, štítky) smí změnit vlastník i u vystaveného dokladu.
+  if (input.action === "update_metadata") {
+    const now = new Date().toISOString();
+    await db
       .update(invoices)
       .set({
-        number: nextNumber,
-        status: nextStatus,
-        issueDate: input.issueDate ?? existing.issueDate,
-        duzp: input.duzp ?? existing.duzp,
-        dueDate: nextDueDate,
-        paymentMethod: nextPaymentMethod,
-        variableSymbol: nextVs,
-        constantSymbol: nextKs,
-        orderNumber: input.orderNumber ?? existing.orderNumber,
-        discountPercent: nextDiscount,
-        priceType: headerPriceType,
-        vatMode: nextVatMode,
-        roundToWhole: nextRound,
-        showQr: nextShowQr,
-        noteBefore: input.noteBefore ?? existing.noteBefore,
-        noteAfter: input.noteAfter ?? existing.noteAfter,
-        customerSnapshotJson: input.customer
-          ? JSON.stringify(input.customer)
-          : existing.customerSnapshotJson,
-        bankSnapshotJson: JSON.stringify(nextBank),
-        subtotalMinor: totals.subtotalMinor,
-        vatTotalMinor: totals.vatTotalMinor,
-        roundingMinor: totals.roundingMinor,
-        totalMinor: totals.totalMinor,
-        spaydString,
-        issuedAt:
-          nextStatus === "issued" && !existing.issuedAt ? now : existing.issuedAt,
+        ...(input.internalNote !== undefined ? { internalNote: input.internalNote } : {}),
+        ...(input.tags !== undefined ? { tagsJson: JSON.stringify(input.tags) } : {}),
         updatedAt: now,
       })
-      .where(eq(invoices.id, existing.id));
+      .where(and(eq(invoices.id, existing.id), eq(invoices.companyId, ctx.activeCompany.id)));
+    return NextResponse.json({ ok: true, id: existing.id, status: existing.status });
+  }
 
-    if (input.items) {
-      await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, existing.id));
-      await tx.insert(invoiceItems).values(
-        input.items.map((it, i) => {
-          const calc = totals.items[i];
-          return {
-            id: crypto.randomUUID(),
-            invoiceId: existing.id,
-            position: i,
-            description: it.description,
-            quantityMilli: it.quantityMilli,
-            unit: it.unit,
-            unitPriceMinor: it.unitPriceMinor,
-            priceType: itemPriceType(it),
-            catalogItemId: it.catalogItemId ?? null,
-            vatRate: calc.effectiveVatRate,
-            subtotalMinor: calc.subtotalMinor,
-            vatMinor: calc.vatMinor,
-            totalMinor: calc.totalMinor,
-          };
-        }),
-      );
-    } else if (storedItems) {
-      // Bez nových položek (např. změna režimu DPH nebo slevy) přepočítáme i uložené řádky,
-      // aby součty řádků odpovídaly hlavičce.
-      for (const [i, item] of storedItems.entries()) {
-        const calc = totals.items[i];
-        await tx
-          .update(invoiceItems)
-          .set({
-            priceType: itemPriceType(item),
-            vatRate: calc.effectiveVatRate,
-            subtotalMinor: calc.subtotalMinor,
-            vatMinor: calc.vatMinor,
-            totalMinor: calc.totalMinor,
-          })
-          .where(eq(invoiceItems.id, item.id));
-      }
-    }
-  });
+  // Finanční a právní pole: pouze nad konceptem (`status === "draft"`).
+  try {
+    const updated = await updateOrIssueDraft({
+      company: ctx.activeCompany,
+      existing,
+      actorUserId: ctx.userId,
+      actorLabel: ctx.userEmail || "web",
+      action: input.action === "issue" ? "issue" : "update",
+      sequenceId: input.sequenceId,
+      number: input.number,
+      customer: input.customer,
+      issueDate: input.issueDate,
+      duzp: input.duzp,
+      dueDate: input.dueDate,
+      paymentMethod: input.paymentMethod,
+      bankAccountId: input.bankAccountId,
+      bankAccountNumber: input.bankAccountNumber,
+      bankIban: input.bankIban,
+      bankSwift: input.bankSwift,
+      variableSymbol: input.variableSymbol,
+      constantSymbol: input.constantSymbol,
+      specificSymbol: input.specificSymbol,
+      orderNumber: input.orderNumber,
+      discountPercent: input.discountPercent,
+      currency: input.currency,
+      exchangeRate: input.exchangeRate,
+      exchangeRateAmount: input.exchangeRateAmount,
+      exchangeRateDate: input.exchangeRateDate,
+      exchangeRateSource: input.exchangeRateSource,
+      exchangeRateMilli: input.exchangeRateMilli,
+      printLanguage: input.printLanguage,
+      priceType: input.priceType as PriceType | undefined,
+      vatMode: input.vatMode as VatMode | undefined,
+      vatRegime: input.vatRegime as VatRegime | undefined,
+      pdpCode: input.pdpCode,
+      roundToWhole: input.roundToWhole,
+      showQr: input.showQr,
+      noteBefore: input.noteBefore,
+      noteAfter: input.noteAfter,
+      internalNote: input.internalNote,
+      originalDocumentNumber: input.originalDocumentNumber,
+      originalDuzp: input.originalDuzp,
+      correctionReason: input.correctionReason,
+      correctionType: input.correctionType,
+      advanceDeductionTargets: input.advanceDeductionTargets,
+      items: input.items?.map((it) => ({
+        ...it,
+        taxCategory: it.taxCategory as LineTaxCategory | undefined,
+      })),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      id: updated.id,
+      number: updated.number,
+      status: updated.status,
+      warnings: updated.warnings,
+    });
   } catch (err) {
-    if (err instanceof InvoiceConflict) {
-      return NextResponse.json({ error: err.message }, { status: 409 });
-    }
-    if (isUniqueViolation(err)) {
-      return NextResponse.json({ error: `Číslo dokladu ${nextNumber} už ve firmě existuje.` }, { status: 409 });
+    if (err instanceof DocumentDomainError) {
+      return NextResponse.json(
+        { error: err.message, warnings: err.warnings },
+        { status: err.status },
+      );
     }
     throw err;
   }
-
-  return NextResponse.json({ ok: true, id: existing.id, status: nextStatus });
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
   const ctx = await getAuthContext();
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
+
   const { id } = await context.params;
-  const [existing] = await db
-    .select()
-    .from(invoices)
-    .where(and(eq(invoices.id, id), eq(invoices.companyId, ctx.activeCompany.id)));
-  if (!existing) {
-    return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
+  const body = (await req.json().catch(() => null)) as { reason?: unknown } | null;
+  const reason = typeof body?.reason === "string" ? body.reason : undefined;
+
+  try {
+    const result = await deleteDocument({
+      companyId: ctx.activeCompany.id,
+      invoiceId: id,
+      actorUserId: ctx.userId,
+      actorLabel: ctx.userEmail || "web",
+      reason,
+    });
+    return NextResponse.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof DocumentDomainError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    throw err;
   }
-  if (existing.status !== "draft") {
-    return NextResponse.json(
-      { error: "Vystavenou fakturu nelze smazat — použijte storno." },
-      { status: 400 },
-    );
-  }
-  // Podmínka na stav i v samotném DELETE: souběžné vystavení nesmí vést ke smazání vydané faktury.
-  const deleted = await db
-    .delete(invoices)
-    .where(
-      and(eq(invoices.id, existing.id), eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.status, "draft")),
-    )
-    .returning({ id: invoices.id });
-  if (deleted.length === 0) {
-    return NextResponse.json({ error: "Fakturu mezitím někdo vystavil — smazat ji nelze." }, { status: 409 });
-  }
-  return NextResponse.json({ ok: true });
 }

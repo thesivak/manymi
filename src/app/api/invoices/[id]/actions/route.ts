@@ -1,42 +1,59 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
+  documentAuditEvents,
   emailLogs,
+  invoiceAdvanceDeductions,
   invoiceItems,
   invoices,
   invoiceTemplates,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { addDaysIso, todayIso } from "@/lib/domain/czech";
 import {
-  addDaysIso,
-  buildSpayd,
-  extractVariableSymbol,
-  todayIso,
-} from "@/lib/domain/czech";
+  convertToInvoiceDraft,
+  createCorrectiveDocumentDraft,
+  createOrIssueDocument,
+  DocumentDomainError,
+  issueAdvanceTaxDocument,
+  type BankSnapshotInput,
+  type CustomerSnapshotInput,
+} from "@/lib/domain/documents";
 import {
-  calculateInvoiceTotals,
   DOC_TYPE_LABELS,
   formatCzk,
+  parseVatBreakdownSnapshot,
+  resolveTaxDocHistoricalRate,
   type PriceType,
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
-import {
-  allocateDocumentNumber,
-  isUniqueViolation,
-  NumberingError,
-} from "@/lib/domain/numbering";
+import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
+import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("duplicate") }),
-  z.object({ action: z.literal("credit_note"), reason: z.string().optional().default("Opravný daňový doklad") }),
+  z.object({
+    action: z.literal("credit_note"),
+    reason: z.string().trim().optional().default(""),
+    correctionType: z.enum(["base_42", "tax_43"]).optional().default("base_42"),
+  }),
+  z.object({
+    action: z.literal("debit_note"),
+    reason: z.string().trim().optional().default(""),
+    correctionType: z.enum(["base_42", "tax_43"]).optional().default("base_42"),
+  }),
   z.object({ action: z.literal("convert_to_invoice") }),
-  z.object({ action: z.literal("tax_document") }),
+  z.object({
+    action: z.literal("tax_document"),
+    paymentId: z.string().optional(),
+  }),
   z.object({ action: z.literal("save_template"), name: z.string().trim().min(1) }),
   z.object({
     action: z.literal("send_email"),
@@ -59,6 +76,9 @@ export async function POST(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
+
   const { id } = await context.params;
   const [src] = await db
     .select()
@@ -88,10 +108,16 @@ export async function POST(
   const input = parsed.data;
 
   if (input.action === "quote_status") {
+    if (src.docType !== "quote") {
+      return NextResponse.json(
+        { error: "Stav nabídky lze měnit pouze u cenové nabídky." },
+        { status: 400 },
+      );
+    }
     await db
       .update(invoices)
       .set({ quoteStatus: input.quoteStatus, updatedAt: now })
-      .where(eq(invoices.id, src.id));
+      .where(and(eq(invoices.id, src.id), eq(invoices.companyId, ctx.activeCompany.id)));
     return NextResponse.json({ ok: true, quoteStatus: input.quoteStatus });
   }
 
@@ -119,6 +145,7 @@ export async function POST(
           unitPriceMinor: it.unitPriceMinor,
           priceType: it.priceType,
           vatRate: it.vatRate,
+          taxCategory: it.taxCategory,
         })),
       ),
       noteBefore: src.noteBefore,
@@ -129,17 +156,41 @@ export async function POST(
   }
 
   if (input.action === "send_email") {
+    if (src.status !== "issued") {
+      return NextResponse.json(
+        { error: "E-mailem lze odeslat pouze vystavený doklad (nikoli koncept nebo storno)." },
+        { status: 409 },
+      );
+    }
+
+    const proformaSettlement =
+      src.docType === "proforma"
+        ? await findIssuedSettlementForProforma(db, ctx.activeCompany.id, src.id)
+        : null;
+    if (input.kind === "reminder" && src.docType === "proforma" && proformaSettlement) {
+      return NextResponse.json(
+        {
+          error:
+            "K vyúčtované zálohové faktuře nelze odeslat upomínku — odešlete ji ke konečné faktuře.",
+        },
+        { status: 409 },
+      );
+    }
+
     const customer = JSON.parse(src.customerSnapshotJson) as { name?: string };
+    const docLabel = DOC_TYPE_LABELS[(src.docType as SalesDocType) ?? "invoice"]?.short ?? "Doklad";
     const defaultSubject =
       input.kind === "reminder"
         ? `Upomínka k úhradě faktury ${src.number}`
         : input.kind === "thank_you"
           ? `Děkujeme za úhradu faktury ${src.number}`
-          : `${DOC_TYPE_LABELS[(src.docType as SalesDocType) ?? "invoice"].short} ${src.number} — ${ctx.activeCompany.name}`;
+          : `${docLabel} ${src.number} — ${ctx.activeCompany.name}`;
+    const remainingMinor =
+      src.totalMinor > 0 ? Math.max(0, src.totalMinor - src.paidMinor) : src.totalMinor;
     const defaultBody =
       input.kind === "reminder"
-        ? `Dobrý den,\n\ndovolujeme si připomenout neuhrazenou fakturu ${src.number} na částku ${formatCzk(src.totalMinor, { currency: src.currency })} (VS ${src.variableSymbol}).\n\nS pozdravem,\n${ctx.activeCompany.name}`
-        : `Dobrý den${customer.name ? ` (${customer.name})` : ""},\n\nzasíláme doklad ${src.number} na částku ${formatCzk(src.totalMinor, { currency: src.currency })}.\n\nS pozdravem,\n${ctx.activeCompany.name}`;
+        ? `Dobrý den,\n\ndovolujeme si připomenout neuhrazenou fakturu ${src.number} (zbývá k úhradě ${formatCzk(remainingMinor, { currency: src.currency })}, VS ${src.variableSymbol}).\n\nS pozdravem,\n${ctx.activeCompany.name}`
+        : `Dobrý den${customer.name ? ` (${customer.name})` : ""},\n\nzasíláme doklad ${src.number} na částku ${formatCzk(src.totalMinor, { currency: src.currency })}${src.paidMinor > 0 && remainingMinor < src.totalMinor ? ` (zbývá k úhradě ${formatCzk(remainingMinor, { currency: src.currency })})` : ""}.\n\nS pozdravem,\n${ctx.activeCompany.name}`;
 
     const finalSubject = input.subject || defaultSubject;
     const finalBody = input.body || defaultBody;
@@ -150,8 +201,47 @@ export async function POST(
     let pdfError = "";
     if (input.kind !== "thank_you") {
       try {
+        const deductions = await db
+          .select()
+          .from(invoiceAdvanceDeductions)
+          .where(
+            and(
+              eq(invoiceAdvanceDeductions.invoiceId, src.id),
+              eq(invoiceAdvanceDeductions.companyId, ctx.activeCompany.id),
+            ),
+          );
+        const dedTaxDocIds = [
+          ...new Set(
+            deductions.map((d) => d.sourceTaxDocumentId).filter((v): v is string => Boolean(v)),
+          ),
+        ];
+        const dedTaxDocRows =
+          dedTaxDocIds.length > 0
+            ? await db
+                .select({
+                  id: invoices.id,
+                  exchangeRate: invoices.exchangeRate,
+                  exchangeRateAmount: invoices.exchangeRateAmount,
+                  exchangeRateMilli: invoices.exchangeRateMilli,
+                  exchangeRateSource: invoices.exchangeRateSource,
+                })
+                .from(invoices)
+                .where(
+                  and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
+                )
+            : [];
+        const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
+        const effectiveQuoteStatus =
+          src.docType === "proforma"
+            ? proformaSettlement
+              ? "converted"
+              : "open"
+            : src.quoteStatus;
         const pdfBuf = await generateInvoicePdfBuffer({
           number: src.number,
+          status: src.status,
+          quoteStatus: effectiveQuoteStatus,
+          paidMinor: src.paidMinor,
           docType: (src.docType as SalesDocType) || "invoice",
           printLanguage: src.printLanguage === "en" ? "en" : "cs",
           priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
@@ -162,10 +252,22 @@ export async function POST(
           paymentMethod: src.paymentMethod,
           variableSymbol: src.variableSymbol,
           constantSymbol: src.constantSymbol,
+          specificSymbol: src.specificSymbol,
           orderNumber: src.orderNumber,
           discountPercent: src.discountPercent,
           currency: src.currency,
+          exchangeRate: src.exchangeRate,
+          exchangeRateAmount: src.exchangeRateAmount,
+          exchangeRateDate: src.exchangeRateDate,
+          exchangeRateSource: src.exchangeRateSource,
+          exchangeRateMilli: src.exchangeRateMilli,
           vatMode: src.vatMode as VatMode,
+          vatRegime: (src.vatRegime as VatRegime) || undefined,
+          pdpCode: src.pdpCode,
+          vatClause: src.vatClause,
+          originalDocumentNumber: src.originalDocumentNumber,
+          originalDuzp: src.originalDuzp,
+          correctionReason: src.correctionReason,
           roundToWhole: src.roundToWhole,
           showQr: src.showQr,
           spaydString: src.spaydString,
@@ -174,7 +276,29 @@ export async function POST(
           supplier: JSON.parse(src.supplierSnapshotJson),
           customer: JSON.parse(src.customerSnapshotJson),
           bank: JSON.parse(src.bankSnapshotJson),
-          items,
+          storedBreakdown: parseVatBreakdownSnapshot(src.vatBreakdownJson),
+          advanceDeductions: deductions.map((d) => {
+            const td = d.sourceTaxDocumentId ? dedTaxDocById.get(d.sourceTaxDocumentId) : undefined;
+            const hist = resolveTaxDocHistoricalRate(td, src.currency);
+            return {
+              ...d,
+              targetTaxRate: d.targetTaxRate ?? undefined,
+              hasHistoricalCzk: Boolean(d.hasHistoricalCzk),
+              ...hist,
+            };
+          }),
+          items: items.map((it) => ({
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            priceType: (it.priceType as PriceType) || "without_vat",
+            vatRate: it.vatRate,
+            taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
+            subtotalMinor: it.subtotalMinor,
+            vatMinor: it.vatMinor,
+            totalMinor: it.totalMinor,
+          })),
         });
         const safeNum = src.number.replace(/[^A-Za-z0-9_-]/g, "_");
         pdfAttachment = {
@@ -184,11 +308,11 @@ export async function POST(
         };
       } catch (err) {
         console.error("[send_email] PDF generation failed", { invoiceId: src.id, err });
-        pdfError = "PDF dokladu se nepodařilo vygenerovat, e-mail nebyl odeslán. Zkuste to prosím znovu.";
+        pdfError =
+          "PDF dokladu se nepodařilo vygenerovat, e-mail nebyl odeslán. Zkuste to prosím znovu.";
       }
     }
 
-    // Záznam vzniká před odesláním a po něm se aktualizuje skutečným výsledkem (N13).
     const logId = crypto.randomUUID();
     await db.insert(emailLogs).values({
       id: logId,
@@ -203,7 +327,6 @@ export async function POST(
       sentAt: now,
     });
 
-    // Fail closed: bez přílohy dokladu se e-mail neodesílá.
     if (pdfError) {
       return NextResponse.json(
         { error: pdfError, emailLogId: logId, status: "failed" },
@@ -232,9 +355,10 @@ export async function POST(
       };
     }
 
+    const sentTime = new Date().toISOString();
     await db
       .update(emailLogs)
-      .set({ status: delivery.status, sentAt: new Date().toISOString() })
+      .set({ status: delivery.status, sentAt: sentTime })
       .where(and(eq(emailLogs.id, logId), eq(emailLogs.companyId, ctx.activeCompany.id)));
 
     if (delivery.status === "failed") {
@@ -249,6 +373,26 @@ export async function POST(
       );
     }
 
+    // Zaznamenat doručení dokladu (sentAt zamkne tiché storno — pro opravu je pak nutný dobropis)
+    if (input.kind === "invoice" || input.kind === "quote" || input.kind === "accountant") {
+      await db
+        .update(invoices)
+        .set({ sentAt: src.sentAt ?? sentTime, updatedAt: sentTime })
+        .where(and(eq(invoices.id, src.id), eq(invoices.companyId, ctx.activeCompany.id)));
+      await db.insert(documentAuditEvents).values({
+        id: crypto.randomUUID(),
+        companyId: ctx.activeCompany.id,
+        docKind: "invoice",
+        documentId: src.id,
+        action: "sent",
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "web",
+        reason: "",
+        detailJson: JSON.stringify({ recipientEmail: input.recipientEmail, kind: input.kind }),
+        createdAt: sentTime,
+      });
+    }
+
     return NextResponse.json(
       {
         ok: true,
@@ -261,173 +405,111 @@ export async function POST(
     );
   }
 
-  // Document derivation actions: duplicate | credit_note | convert_to_invoice | tax_document
-  const targetDocType: SalesDocType =
-    input.action === "duplicate"
-      ? (src.docType as SalesDocType)
-      : input.action === "credit_note"
-        ? "credit_note"
-        : input.action === "tax_document"
-          ? "tax_document"
-          : "invoice";
-
-  const newId = crypto.randomUUID();
-  const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
-  const bank = JSON.parse(src.bankSnapshotJson) as { iban?: string };
-
-  const derivedItems = items.map((it) => ({
-    description: it.description,
-    quantityMilli: it.quantityMilli,
-    unit: it.unit,
-    unitPriceMinor: input.action === "credit_note" ? -Math.abs(it.unitPriceMinor) : it.unitPriceMinor,
-    priceType: (it.priceType as PriceType) ?? "without_vat",
-    vatRate: it.vatRate,
-    catalogItemId: it.catalogItemId,
-  }));
-
-  const proformaDeductionMinor =
-    input.action === "convert_to_invoice" && src.docType === "proforma" && src.paidMinor > 0
-      ? src.paidMinor
-      : 0;
-
-  const totals = calculateInvoiceTotals({
-    items: derivedItems,
-    vatMode: src.vatMode as VatMode,
-    roundToWhole: src.roundToWhole,
-    discountPercent: src.discountPercent,
-    priceType: (src.priceType as PriceType) ?? "without_vat",
-    proformaDeductionMinor,
-  });
-
-  const newStatus = input.action === "duplicate" ? "draft" : "issued";
-
-  let newNumber: string;
   try {
-    // Číslo, hlavička, položky a změna zdroje v jedné transakci (N01/E04).
-    newNumber = await db.transaction(async (tx) => {
-      const allocated = await allocateDocumentNumber(tx, {
-        companyId: ctx.activeCompany.id,
-        docType: targetDocType,
-        issueDate: today,
+    if (input.action === "credit_note" || input.action === "debit_note") {
+      const created = await createCorrectiveDocumentDraft({
+        company: ctx.activeCompany,
+        sourceInvoiceId: src.id,
+        docType: input.action,
+        reason: input.reason,
+        correctionType: input.correctionType,
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "web",
       });
-      const { sequenceId, number } = allocated;
-      const vs = extractVariableSymbol(number);
-
-      const spayd =
-        bank.iban && totals.totalMinor > 0 && targetDocType !== "credit_note" && targetDocType !== "quote"
-          ? buildSpayd({
-              iban: bank.iban,
-              amountMinor: totals.totalMinor,
-              currency: src.currency,
-              dueDate,
-              variableSymbol: vs,
-              constantSymbol: src.constantSymbol,
-              message: `${DOC_TYPE_LABELS[targetDocType].short} ${number}`,
-            })
-          : "";
-
-      await tx.insert(invoices).values({
-        id: newId,
-        companyId: ctx.activeCompany.id,
-        sequenceId,
-        contactId: src.contactId,
-        docType: targetDocType,
-        number,
-        status: newStatus,
-        quoteStatus: "open",
-        description:
-          input.action === "credit_note"
-            ? `Dobropis k faktuře ${src.number}`
-            : input.action === "tax_document"
-              ? `Daňový doklad k záloze ${src.number}`
-              : src.description,
-        issueDate: today,
-        duzp: today,
-        dueDate,
-        paymentMethod: src.paymentMethod,
-        variableSymbol: vs,
-        constantSymbol: src.constantSymbol,
-        orderNumber: src.orderNumber,
-        discountPercent: src.discountPercent,
-        currency: src.currency,
-        exchangeRateMilli: src.exchangeRateMilli,
-        printLanguage: src.printLanguage,
-        priceType: src.priceType,
-        vatMode: src.vatMode,
-        roundToWhole: src.roundToWhole,
-        showQr: targetDocType !== "credit_note" && targetDocType !== "quote",
-        noteBefore:
-          input.action === "credit_note"
-            ? `Opravný daňový doklad k původní faktuře č. ${src.number}. ${input.reason}`
-            : proformaDeductionMinor > 0
-              ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zaplacené zálohy ${formatCzk(proformaDeductionMinor, { currency: src.currency })}).`
-              : src.noteBefore,
-        noteAfter: src.noteAfter,
-        tagsJson: src.tagsJson,
-        relatedDocumentId: input.action === "duplicate" ? null : src.id,
-        proformaDeductionMinor,
-        supplierSnapshotJson: src.supplierSnapshotJson,
-        customerSnapshotJson: src.customerSnapshotJson,
-        bankSnapshotJson: src.bankSnapshotJson,
-        subtotalMinor: totals.subtotalMinor,
-        vatTotalMinor: totals.vatTotalMinor,
-        roundingMinor: totals.roundingMinor,
-        totalMinor: totals.totalMinor,
-        paidMinor: targetDocType === "tax_document" ? totals.totalMinor : 0,
-        spaydString: spayd,
-        issuedAt: newStatus === "issued" ? now : null,
-        paidAt: targetDocType === "tax_document" ? today : null,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      if (derivedItems.length > 0) {
-        await tx.insert(invoiceItems).values(
-          derivedItems.map((it, i) => {
-            const calc = totals.items[i];
-            return {
-              id: crypto.randomUUID(),
-              invoiceId: newId,
-              position: i,
-              description: it.description,
-              quantityMilli: it.quantityMilli,
-              unit: it.unit,
-              unitPriceMinor: it.unitPriceMinor,
-              priceType: it.priceType,
-              catalogItemId: it.catalogItemId,
-              vatRate: calc.effectiveVatRate,
-              subtotalMinor: calc.subtotalMinor,
-              vatMinor: calc.vatMinor,
-              totalMinor: calc.totalMinor,
-            };
-          }),
-        );
-      }
-
-      if (input.action === "convert_to_invoice" && src.docType === "quote") {
-        await tx
-          .update(invoices)
-          .set({ quoteStatus: "converted", updatedAt: now })
-          .where(eq(invoices.id, src.id));
-      }
-
-      return number;
-    });
-  } catch (err) {
-    if (err instanceof NumberingError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
+      return NextResponse.json({ ok: true, ...created }, { status: 201 });
     }
-    if (isUniqueViolation(err)) {
+
+    if (input.action === "tax_document") {
+      const created = await issueAdvanceTaxDocument({
+        company: ctx.activeCompany,
+        proformaId: src.id,
+        paymentId: input.paymentId,
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "web",
+      });
+      return NextResponse.json({ ok: true, ...created, docType: "tax_document" }, { status: 201 });
+    }
+
+    if (input.action === "convert_to_invoice") {
+      const created = await convertToInvoiceDraft({
+        company: ctx.activeCompany,
+        sourceId: src.id,
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "web",
+      });
+      return NextResponse.json({ ok: true, ...created, docType: "invoice" }, { status: 201 });
+    }
+
+    // duplicate -> nový KONCEPT bez spotřebování číselné řady
+    if (src.docType === "tax_document") {
       return NextResponse.json(
-        { error: "Doklad s tímto číslem už existuje. Zkontrolujte číselnou řadu v nastavení." },
-        { status: 409 },
+        {
+          error:
+            "Daňový doklad k přijaté platbě nelze duplikovat — vystavte nový daňový doklad přímo z přijaté úhrady na zálohové faktuře.",
+        },
+        { status: 400 },
+      );
+    }
+    const dueDate = addDaysIso(today, ctx.activeCompany.defaultDueDays);
+    const bank = JSON.parse(src.bankSnapshotJson) as BankSnapshotInput;
+    const customer = JSON.parse(src.customerSnapshotJson) as CustomerSnapshotInput;
+
+    const duplicated = await createOrIssueDocument({
+      company: ctx.activeCompany,
+      actorUserId: ctx.userId,
+      actorLabel: ctx.userEmail || "web",
+      action: "draft",
+      docType: (src.docType as SalesDocType) || "invoice",
+      contactId: src.contactId,
+      saveContact: false,
+      description: src.description,
+      customer,
+      issueDate: today,
+      duzp: today,
+      dueDate,
+      paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+      bankAccountNumber: bank.accountNumber,
+      bankIban: bank.iban,
+      bankSwift: bank.swift,
+      constantSymbol: src.constantSymbol,
+      specificSymbol: src.specificSymbol,
+      orderNumber: src.orderNumber,
+      discountPercent: src.discountPercent,
+      currency: src.currency,
+      exchangeRateSource: "cnb",
+      printLanguage: src.printLanguage === "en" ? "en" : "cs",
+      priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
+      vatMode: src.vatMode as VatMode,
+      vatRegime: (src.vatRegime as VatRegime) || undefined,
+      pdpCode: src.pdpCode,
+      roundToWhole: src.roundToWhole,
+      showQr: src.showQr,
+      noteBefore: src.noteBefore,
+      noteAfter: src.noteAfter,
+      items: items.map((it) => ({
+        description: it.description,
+        quantityMilli: it.quantityMilli,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        priceType: (it.priceType as PriceType) || "without_vat",
+        catalogItemId: it.catalogItemId,
+        vatRate: it.vatRate,
+        taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
+        pdpCode: it.pdpCode,
+      })),
+    });
+
+    return NextResponse.json(
+      { ok: true, id: duplicated.id, number: duplicated.number, docType: duplicated.docType },
+      { status: 201 },
+    );
+  } catch (err) {
+    if (err instanceof DocumentDomainError) {
+      return NextResponse.json(
+        { error: err.message, warnings: err.warnings },
+        { status: err.status },
       );
     }
     throw err;
   }
-
-  return NextResponse.json(
-    { ok: true, id: newId, number: newNumber, docType: targetDocType },
-    { status: 201 },
-  );
 }

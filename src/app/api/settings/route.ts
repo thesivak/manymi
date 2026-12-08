@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { bankAccounts, companies, numberSequences } from "@/db/schema";
+import { bankAccounts, closedPeriods, companies, numberSequences } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { czechAccountToIban } from "@/lib/domain/czech";
+import { isRealIsoDate, validateBankAccountInput } from "@/lib/domain/czech";
+import { recordDocumentAudit } from "@/lib/domain/documents";
 import { requireOwner } from "@/lib/permissions";
 
 const companyPatchSchema = z.object({
@@ -13,6 +14,7 @@ const companyPatchSchema = z.object({
   ico: z.string().trim().default(""),
   dic: z.string().trim().default(""),
   vatPayer: z.boolean().default(true),
+  vatStatus: z.enum(["vat_payer", "identified_person", "non_vat_payer"]).optional(),
   vatPeriod: z.enum(["monthly", "quarterly", "none"]).default("monthly"),
   street: z.string().trim().default(""),
   city: z.string().trim().default(""),
@@ -42,7 +44,7 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("add_bank"),
     label: z.string().trim().min(1, "Zadejte název účtu."),
-    accountNumber: z.string().trim().min(3, "Zadejte číslo účtu."),
+    accountNumber: z.string().trim().optional().default(""),
     iban: z.string().trim().optional().default(""),
     swift: z.string().trim().optional().default(""),
     currency: z.string().trim().default("CZK"),
@@ -59,11 +61,38 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("upsert_sequence"),
     id: z.string().optional(),
+    docType: z
+      .enum([
+        "invoice",
+        "proforma",
+        "tax_document",
+        "credit_note",
+        "debit_note",
+        "quote",
+        "sales_receipt",
+        "received_invoice",
+        "receipt",
+        "cash_in",
+        "cash_out",
+      ])
+      .optional()
+      .default("invoice"),
     name: z.string().trim().min(1),
     prefix: z.string().trim().default(""),
+    separator: z.string().max(3).optional().default("-"),
     year: z.number().int().min(2000).max(2100),
     nextNumber: z.number().int().min(1),
     padding: z.number().int().min(2).max(6).default(4),
+    isDefault: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("close_period"),
+    closedThroughDuzp: z.string().refine(isRealIsoDate, "Neplatné datum uzávěrky."),
+    note: z.string().trim().optional().default(""),
+  }),
+  z.object({
+    kind: z.literal("reopen_period"),
+    id: z.string().min(1),
   }),
 ]);
 
@@ -73,7 +102,7 @@ export async function GET() {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
 
-  const [accounts, sequences] = await Promise.all([
+  const [accounts, sequences, periods] = await Promise.all([
     db
       .select()
       .from(bankAccounts)
@@ -84,6 +113,11 @@ export async function GET() {
       .from(numberSequences)
       .where(eq(numberSequences.companyId, ctx.activeCompany.id))
       .orderBy(asc(numberSequences.year)),
+    db
+      .select()
+      .from(closedPeriods)
+      .where(eq(closedPeriods.companyId, ctx.activeCompany.id))
+      .orderBy(desc(closedPeriods.closedThroughDuzp)),
   ]);
 
   return NextResponse.json({
@@ -91,6 +125,7 @@ export async function GET() {
     companies: ctx.companies,
     bankAccounts: accounts,
     numberSequences: sequences,
+    closedPeriods: periods,
   });
 }
 
@@ -110,42 +145,55 @@ export async function PATCH(req: Request) {
     );
   }
 
-  const { bankAccountNumber, bankSwift, ...companyFields } = parsed.data;
+  const { bankAccountNumber, bankSwift, vatStatus: reqVatStatus, ...companyFields } = parsed.data;
+  const resolvedVatStatus =
+    reqVatStatus ?? (companyFields.vatPayer ? "vat_payer" : "non_vat_payer");
+  const resolvedVatPayer = resolvedVatStatus === "vat_payer";
   const now = new Date().toISOString();
+
+  let validatedBank: { accountNumber: string; bankCode: string; iban: string } | null = null;
+  if (bankAccountNumber) {
+    const check = validateBankAccountInput({ accountNumber: bankAccountNumber, currency: "CZK" });
+    if (!check.ok) {
+      return NextResponse.json({ error: check.error }, { status: 400 });
+    }
+    validatedBank = check;
+  }
 
   await db
     .update(companies)
     .set({
       ...companyFields,
+      vatStatus: resolvedVatStatus,
+      vatPayer: resolvedVatPayer,
+      vatPeriod: resolvedVatPayer ? companyFields.vatPeriod : "none",
       updatedAt: now,
     })
     .where(eq(companies.id, ctx.activeCompany.id));
 
-  if (bankAccountNumber) {
-    const bankCode = bankAccountNumber.includes("/")
-      ? bankAccountNumber.split("/")[1] ?? ""
-      : "";
-    const iban = czechAccountToIban(bankAccountNumber, bankCode);
+  if (validatedBank) {
+    const { accountNumber: normAccount, bankCode, iban } = validatedBank;
     // Stejný účet se nepřidává znovu: jen se nastaví jako výchozí.
     const [sameAccount] = await db
       .select({ id: bankAccounts.id })
       .from(bankAccounts)
-      .where(and(eq(bankAccounts.companyId, ctx.activeCompany.id), eq(bankAccounts.accountNumber, bankAccountNumber)));
+      .where(and(eq(bankAccounts.companyId, ctx.activeCompany.id), eq(bankAccounts.accountNumber, normAccount)));
     await db
       .update(bankAccounts)
       .set({ isDefault: false })
       .where(eq(bankAccounts.companyId, ctx.activeCompany.id));
+    const inferredCurrency = iban.startsWith("CZ") || bankCode ? "CZK" : "EUR";
     if (sameAccount) {
-      await db.update(bankAccounts).set({ isDefault: true }).where(eq(bankAccounts.id, sameAccount.id));
+      await db.update(bankAccounts).set({ isDefault: true, iban, bankCode }).where(eq(bankAccounts.id, sameAccount.id));
     } else await db.insert(bankAccounts).values({
       id: crypto.randomUUID(),
       companyId: ctx.activeCompany.id,
-      label: "Hlavní účet CZK",
-      accountNumber: bankAccountNumber,
+      label: `Hlavní účet ${inferredCurrency}`,
+      accountNumber: normAccount,
       bankCode,
       iban,
       swift: bankSwift ?? "",
-      currency: "CZK",
+      currency: inferredCurrency,
       isDefault: true,
       createdAt: now,
     });
@@ -179,10 +227,14 @@ export async function POST(req: Request) {
   const data = parsed.data;
 
   if (data.kind === "add_bank") {
-    const bankCode = data.accountNumber.includes("/")
-      ? data.accountNumber.split("/")[1] ?? ""
-      : "";
-    const iban = data.iban || czechAccountToIban(data.accountNumber, bankCode);
+    const check = validateBankAccountInput({
+      accountNumber: data.accountNumber,
+      iban: data.iban,
+      currency: data.currency,
+    });
+    if (!check.ok) {
+      return NextResponse.json({ error: check.error }, { status: 400 });
+    }
     if (data.isDefault) {
       await db
         .update(bankAccounts)
@@ -194,11 +246,11 @@ export async function POST(req: Request) {
       id,
       companyId,
       label: data.label,
-      accountNumber: data.accountNumber,
-      bankCode,
-      iban,
+      accountNumber: check.accountNumber,
+      bankCode: check.bankCode,
+      iban: check.iban,
       swift: data.swift,
-      currency: data.currency,
+      currency: data.currency.trim().toUpperCase() || "CZK",
       isDefault: data.isDefault,
       createdAt: now,
     });
@@ -225,15 +277,29 @@ export async function POST(req: Request) {
   }
 
   if (data.kind === "upsert_sequence") {
+    if (data.isDefault) {
+      await db
+        .update(numberSequences)
+        .set({ isDefault: false })
+        .where(
+          and(
+            eq(numberSequences.companyId, companyId),
+            eq(numberSequences.docType, data.docType),
+            eq(numberSequences.year, data.year),
+          ),
+        );
+    }
     if (data.id) {
       await db
         .update(numberSequences)
         .set({
           name: data.name,
           prefix: data.prefix,
+          separator: data.separator,
           year: data.year,
           nextNumber: data.nextNumber,
           padding: data.padding,
+          ...(data.isDefault !== undefined ? { isDefault: data.isDefault } : {}),
         })
         .where(and(eq(numberSequences.id, data.id), eq(numberSequences.companyId, companyId)));
       return NextResponse.json({ ok: true, id: data.id });
@@ -242,16 +308,65 @@ export async function POST(req: Request) {
     await db.insert(numberSequences).values({
       id,
       companyId,
-      docType: "invoice",
+      docType: data.docType,
       name: data.name,
       prefix: data.prefix,
+      separator: data.separator,
       year: data.year,
       nextNumber: data.nextNumber,
       padding: data.padding,
-      isDefault: false,
+      isDefault: data.isDefault ?? false,
       createdAt: now,
     });
     return NextResponse.json({ ok: true, id }, { status: 201 });
+  }
+
+  if (data.kind === "close_period") {
+    const id = crypto.randomUUID();
+    await db.transaction(async (tx) => {
+      await tx.insert(closedPeriods).values({
+        id,
+        companyId,
+        closedThroughDuzp: data.closedThroughDuzp,
+        closedBy: ctx.userEmail || ctx.userId,
+        note: data.note,
+        createdAt: now,
+      });
+      await recordDocumentAudit(tx, {
+        companyId,
+        documentId: id,
+        action: "period_closed",
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "owner",
+        reason: data.note,
+        detail: { closedThroughDuzp: data.closedThroughDuzp },
+        now,
+      });
+    });
+    return NextResponse.json({ ok: true, id, closedThroughDuzp: data.closedThroughDuzp }, { status: 201 });
+  }
+
+  if (data.kind === "reopen_period") {
+    await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(closedPeriods)
+        .where(and(eq(closedPeriods.id, data.id), eq(closedPeriods.companyId, companyId)));
+      if (!existing) return;
+      await tx
+        .delete(closedPeriods)
+        .where(and(eq(closedPeriods.id, data.id), eq(closedPeriods.companyId, companyId)));
+      await recordDocumentAudit(tx, {
+        companyId,
+        documentId: data.id,
+        action: "period_reopened",
+        actorUserId: ctx.userId,
+        actorLabel: ctx.userEmail || "owner",
+        detail: { closedThroughDuzp: existing.closedThroughDuzp },
+        now,
+      });
+    });
+    return NextResponse.json({ ok: true });
   }
 
   return NextResponse.json({ error: "Neznámá akce." }, { status: 400 });

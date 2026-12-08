@@ -6,6 +6,7 @@ import { Upload } from "lucide-react";
 import { formatCzk, formatDateCz, parseCzechAmountToMinor } from "@/lib/domain/money";
 import { todayIso } from "@/lib/domain/czech";
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -47,6 +48,7 @@ export function FinanceClient({
   registers,
   vouchers,
   payments,
+  canRecordInternalTransfer = false,
 }: {
   transactions: BankTransaction[];
   accounts: BankAccount[];
@@ -57,12 +59,14 @@ export function FinanceClient({
   registers: RegisterWithBalance[];
   vouchers: CashVoucher[];
   payments: Payment[];
+  canRecordInternalTransfer?: boolean;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"bank" | "cash" | "payments">("bank");
   const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [voucherError, setVoucherError] = useState("");
   const [onlyUnmatched, setOnlyUnmatched] = useState(false);
   const [showCsv, setShowCsv] = useState(false);
   const [csvText, setCsvText] = useState(
@@ -85,6 +89,7 @@ export function FinanceClient({
     counterpartyName: "",
     description: "",
     issuedAt: todayIso(),
+    isInternalTransfer: false,
   });
 
   function showToast(msg: string) {
@@ -197,8 +202,13 @@ export function FinanceClient({
 
   async function createVoucher(e: React.FormEvent) {
     e.preventDefault();
+    setVoucherError("");
+    setToast("");
     const amountMinor = parseCzechAmountToMinor(voucherForm.amountCzk);
-    if (amountMinor <= 0) return;
+    if (amountMinor <= 0) {
+      setVoucherError("Zadejte kladnou částku pokladního dokladu.");
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch("/api/cash", {
@@ -208,17 +218,61 @@ export function FinanceClient({
           cashRegisterId: voucherForm.cashRegisterId,
           direction: voucherForm.direction,
           amountMinor,
-          counterpartyName: voucherForm.counterpartyName,
+          counterpartyName: voucherForm.isInternalTransfer ? "" : voucherForm.counterpartyName,
           description: voucherForm.description,
           issuedAt: voucherForm.issuedAt,
+          isInternalTransfer: canRecordInternalTransfer && voucherForm.isInternalTransfer,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        setVoucherForm((p) => ({ ...p, amountCzk: "", counterpartyName: "", description: "" }));
+        setVoucherForm((p) => ({
+          ...p,
+          amountCzk: "",
+          counterpartyName: "",
+          description: "",
+          isInternalTransfer: false,
+        }));
         showToast(`Pokladní doklad ${json.number} byl vystaven.`);
         router.refresh();
+      } else {
+        setVoucherError(json.error ?? "Nepodařilo se vystavit pokladní doklad.");
       }
+    } catch {
+      setVoucherError("Chyba spojení se serverem — pokladní doklad nebyl vystaven.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stornoVoucher(v: CashVoucher) {
+    const reason = window.prompt(
+      `Důvod storna pokladního dokladu ${v.number} (povinný dle § 35 ZoÚ):`,
+      "Chybné zadání",
+    );
+    if (reason === null) return;
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      setVoucherError("Pro storno pokladního dokladu zadejte důvod.");
+      return;
+    }
+    setVoucherError("");
+    setToast("");
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/cash?id=${encodeURIComponent(v.id)}&reason=${encodeURIComponent(trimmed)}`,
+        { method: "DELETE" },
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setVoucherError(json.error ?? "Storno pokladního dokladu selhalo.");
+      } else {
+        showToast(`Pokladní doklad ${v.number} byl stornován.`);
+        router.refresh();
+      }
+    } catch {
+      setVoucherError("Chyba spojení se serverem při stornu dokladu.");
     } finally {
       setBusy(false);
     }
@@ -554,7 +608,8 @@ export function FinanceClient({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Input
                     placeholder="Protistrana (firma / osoba)"
-                    value={voucherForm.counterpartyName}
+                    disabled={voucherForm.isInternalTransfer}
+                    value={voucherForm.isInternalTransfer ? "" : voucherForm.counterpartyName}
                     onChange={(e) =>
                       setVoucherForm((p) => ({ ...p, counterpartyName: e.target.value }))
                     }
@@ -566,6 +621,28 @@ export function FinanceClient({
                     onChange={(e) => setVoucherForm((p) => ({ ...p, description: e.target.value }))}
                   />
                 </div>
+                {canRecordInternalTransfer && (
+                  <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={voucherForm.isInternalTransfer}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setVoucherForm((p) => ({
+                          ...p,
+                          isInternalTransfer: checked,
+                          counterpartyName: checked ? "" : p.counterpartyName,
+                        }));
+                      }}
+                    />
+                    Interní převod banka ↔ pokladna (nepodléhá limitu 270 000 Kč)
+                  </label>
+                )}
+                {voucherError && (
+                  <Alert role="alert" variant="destructive">
+                    <AlertDescription>{voucherError}</AlertDescription>
+                  </Alert>
+                )}
                 <Button type="submit" disabled={busy}>
                   Vystavit pokladní doklad
                 </Button>
@@ -581,19 +658,27 @@ export function FinanceClient({
                 <TableHead>Směr</TableHead>
                 <TableHead>Popis / Protistrana</TableHead>
                 <TableHead className="text-right">Částka</TableHead>
+                <TableHead className="text-right">Akce</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {vouchers.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-muted-foreground">
+                  <TableCell colSpan={6} className="text-muted-foreground">
                     Zatím nejsou vystaveny žádné pokladní doklady.
                   </TableCell>
                 </TableRow>
               ) : (
                 vouchers.map((v) => (
-                  <TableRow key={v.id}>
-                    <TableCell className="num font-semibold">{v.number}</TableCell>
+                  <TableRow key={v.id} className={v.status === "cancelled" ? "opacity-60" : undefined}>
+                    <TableCell className="num font-semibold">
+                      {v.number}
+                      {v.status === "cancelled" && (
+                        <Badge variant="outline" className="ml-2 text-[10px]">
+                          Stornováno
+                        </Badge>
+                      )}
+                    </TableCell>
                     <TableCell className="num">{formatDateCz(v.issuedAt)}</TableCell>
                     <TableCell>
                       <Badge variant={v.direction === "in" ? "default" : "outline"}>
@@ -611,6 +696,20 @@ export function FinanceClient({
                     <TableCell className="text-right font-bold num">
                       {v.direction === "in" ? "+" : "−"}
                       {formatCzk(v.amountMinor, { currency: v.currency })}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {v.status !== "cancelled" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className="text-xs text-destructive underline underline-offset-4 cursor-pointer"
+                          onClick={() => void stornoVoucher(v)}
+                        >
+                          Stornovat
+                        </button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))

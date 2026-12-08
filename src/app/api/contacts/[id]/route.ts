@@ -4,11 +4,17 @@ import { z } from "zod";
 import { db } from "@/db";
 import { contacts } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { validateDic } from "@/lib/domain/czech";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const updateSchema = z.object({
-  name: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1, "Vyplňte název odběratele.").optional(),
   ico: z.string().trim().optional(),
-  dic: z.string().trim().optional(),
+  dic: z
+    .string()
+    .trim()
+    .optional()
+    .refine((v) => v === undefined || !v || validateDic(v), "Neplatný formát DIČ (např. CZ12345678 nebo DE123456789)."),
   vatPayer: z.boolean().optional(),
   street: z.string().trim().optional(),
   city: z.string().trim().optional(),
@@ -17,7 +23,13 @@ const updateSchema = z.object({
   email: z.string().trim().optional(),
   phone: z.string().trim().optional(),
   web: z.string().trim().optional(),
-  defaultDueDays: z.number().int().min(0).max(365).nullable().optional(),
+  defaultDueDays: z
+    .number({ message: "Výchozí splatnost musí být celé číslo." })
+    .int("Výchozí splatnost musí být celé číslo.")
+    .min(0, "Výchozí splatnost musí být 0 až 365 dní.")
+    .max(365, "Výchozí splatnost musí být 0 až 365 dní.")
+    .nullable()
+    .optional(),
   note: z.string().trim().optional(),
   aresVerifiedAt: z.string().nullable().optional(),
 });
@@ -30,6 +42,8 @@ export async function PATCH(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const { id } = await context.params;
   const body = await req.json().catch(() => null);
   const parsed = updateSchema.safeParse(body);
@@ -48,9 +62,26 @@ export async function PATCH(
     return NextResponse.json({ error: "Kontakt nenalezen." }, { status: 404 });
   }
 
+  const dicChanged =
+    parsed.data.dic !== undefined &&
+    parsed.data.dic.replace(/[\s\-./]+/g, "").toUpperCase() !==
+      existing.dic.replace(/[\s\-./]+/g, "").toUpperCase();
+
   await db
     .update(contacts)
-    .set({ ...parsed.data, updatedAt: new Date().toISOString() })
+    .set({
+      ...parsed.data,
+      ...(dicChanged
+        ? {
+            adisVerifiedAt: null,
+            unreliableVatPayer: false,
+            publishedBankAccountsJson: "[]",
+            viesVerifiedAt: null,
+            viesConsultationNumber: "",
+          }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    })
     .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
 
   const [updated] = await db
@@ -68,6 +99,8 @@ export async function DELETE(
   if (!ctx) {
     return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   }
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const { id } = await context.params;
   await db
     .delete(contacts)

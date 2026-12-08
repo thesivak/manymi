@@ -1,12 +1,14 @@
 import { notFound } from "next/navigation";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   bankAccounts,
   catalogItems,
   contacts,
   documentAttachments,
+  documentAuditEvents,
   emailLogs,
+  invoiceAdvanceDeductions,
   invoiceItems,
   invoices,
   numberSequences,
@@ -15,8 +17,21 @@ import {
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
+import { checkIssuedDocumentDeletable } from "@/lib/domain/documents";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
-import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
+import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
+import {
+  resolveTaxDocHistoricalRate,
+  type PriceType,
+  type SalesDocType,
+  type VatMode,
+} from "@/lib/domain/money";
+import {
+  deriveRegimeFromLegacyVatMode,
+  normalizeCompanyVatStatus,
+  type LineTaxCategory,
+  type VatRegime,
+} from "@/lib/domain/tax";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 
@@ -38,7 +53,7 @@ export default async function InvoiceDetailPage({
 
   if (!inv) notFound();
 
-  const [items, allocs, attachments, emails] = await Promise.all([
+  const [items, allocs, attachments, emails, advanceDeductions, auditEvents, linkedTaxDocs, issuedSettlement] = await Promise.all([
     db
       .select()
       .from(invoiceItems)
@@ -88,14 +103,96 @@ export default async function InvoiceDetailPage({
         ),
       )
       .orderBy(desc(emailLogs.sentAt)),
+    db
+      .select({
+        id: invoiceAdvanceDeductions.id,
+        sourceTaxDocumentId: invoiceAdvanceDeductions.sourceTaxDocumentId,
+        sourceNumber: invoiceAdvanceDeductions.sourceNumber,
+        sourceDate: invoiceAdvanceDeductions.sourceDate,
+        taxRate: invoiceAdvanceDeductions.taxRate,
+        targetTaxRate: invoiceAdvanceDeductions.targetTaxRate,
+        baseMinor: invoiceAdvanceDeductions.baseMinor,
+        vatMinor: invoiceAdvanceDeductions.vatMinor,
+        totalMinor: invoiceAdvanceDeductions.totalMinor,
+        baseCzkMinor: invoiceAdvanceDeductions.baseCzkMinor,
+        vatCzkMinor: invoiceAdvanceDeductions.vatCzkMinor,
+        hasHistoricalCzk: invoiceAdvanceDeductions.hasHistoricalCzk,
+        wasTaxed: invoiceAdvanceDeductions.wasTaxed,
+      })
+      .from(invoiceAdvanceDeductions)
+      .where(
+        and(
+          eq(invoiceAdvanceDeductions.companyId, ctx.activeCompany.id),
+          eq(invoiceAdvanceDeductions.invoiceId, inv.id),
+        ),
+      ),
+    db
+      .select({
+        id: documentAuditEvents.id,
+        action: documentAuditEvents.action,
+        actorLabel: documentAuditEvents.actorLabel,
+        reason: documentAuditEvents.reason,
+        createdAt: documentAuditEvents.createdAt,
+      })
+      .from(documentAuditEvents)
+      .where(
+        and(
+          eq(documentAuditEvents.companyId, ctx.activeCompany.id),
+          eq(documentAuditEvents.documentId, inv.id),
+        ),
+      )
+      .orderBy(desc(documentAuditEvents.createdAt))
+      .limit(20),
+    inv.docType === "proforma"
+      ? db
+          .select({
+            id: invoices.id,
+            number: invoices.number,
+            sourcePaymentId: invoices.sourcePaymentId,
+          })
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.companyId, ctx.activeCompany.id),
+              eq(invoices.relatedDocumentId, inv.id),
+              eq(invoices.docType, "tax_document"),
+              eq(invoices.status, "issued"),
+            ),
+          )
+      : Promise.resolve([]),
+    inv.docType === "proforma"
+      ? findIssuedSettlementForProforma(db, ctx.activeCompany.id, inv.id)
+      : Promise.resolve(null),
   ]);
 
-  const supplier = JSON.parse(inv.supplierSnapshotJson);
+  const taxDocsByPayment: Record<string, { id: string; number: string }> = {};
+  for (const td of linkedTaxDocs) {
+    if (td.sourcePaymentId) {
+      taxDocsByPayment[td.sourcePaymentId] = { id: td.id, number: td.number };
+    }
+  }
+
+  const rawSupplier = JSON.parse(inv.supplierSnapshotJson);
+  const vatStatus = normalizeCompanyVatStatus(
+    rawSupplier.vatStatus ?? ctx.activeCompany.vatStatus,
+    rawSupplier.vatPayer ?? ctx.activeCompany.vatPayer,
+  );
+  const supplier = { ...rawSupplier, vatStatus, vatPayer: vatStatus === "vat_payer" };
   const customer = JSON.parse(inv.customerSnapshotJson);
   const bank = JSON.parse(inv.bankSnapshotJson);
+  const resolvedVatRegime: VatRegime =
+    (inv.vatRegime as VatRegime) ||
+    deriveRegimeFromLegacyVatMode(inv.vatMode as VatMode, vatStatus, customer.country, customer.dic);
 
   if (inv.status === "draft") {
-    const [contactRows, bankRows, seqRows, catalogRows] = await Promise.all([
+    const dedTaxDocIds = [
+      ...new Set(
+        advanceDeductions
+          .map((d) => d.sourceTaxDocumentId)
+          .filter((v): v is string => Boolean(v)),
+      ),
+    ];
+    const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows] = await Promise.all([
       db
         .select()
         .from(contacts)
@@ -116,7 +213,22 @@ export default async function InvoiceDetailPage({
         .from(catalogItems)
         .where(eq(catalogItems.companyId, ctx.activeCompany.id))
         .orderBy(asc(catalogItems.name)),
+      dedTaxDocIds.length > 0
+        ? db
+            .select({
+              id: invoices.id,
+              exchangeRate: invoices.exchangeRate,
+              exchangeRateAmount: invoices.exchangeRateAmount,
+              exchangeRateMilli: invoices.exchangeRateMilli,
+              exchangeRateSource: invoices.exchangeRateSource,
+            })
+            .from(invoices)
+            .where(
+              and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
+            )
+        : Promise.resolve([]),
     ]);
+    const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
 
     return (
       <InvoiceEditorClient
@@ -128,7 +240,10 @@ export default async function InvoiceDetailPage({
         catalogItems={catalogRows}
         sequences={seqRows.map((s) => ({
           id: s.id,
+          docType: s.docType as SalesDocType,
+          year: s.year,
           name: s.name,
+          isDefault: s.isDefault,
           nextFormatted: formatInvoiceNumber(
             s.prefix,
             s.year,
@@ -142,6 +257,16 @@ export default async function InvoiceDetailPage({
           priceType: (inv.priceType as PriceType) || "without_vat",
           printLanguage: inv.printLanguage === "en" ? "en" : "cs",
           exchangeRateMilli: inv.exchangeRateMilli,
+          exchangeRate:
+            inv.currency.toUpperCase() === "CZK"
+              ? 1
+              : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRate ?? 0),
+          exchangeRateAmount:
+            inv.currency.toUpperCase() === "CZK"
+              ? 1
+              : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRateAmount ?? 1),
+          exchangeRateDate: inv.exchangeRateDate ?? "",
+          exchangeRateSource: inv.exchangeRateSource || (inv.currency === "CZK" ? "czk" : "cnb"),
           sequenceId: inv.sequenceId ?? "",
           number: inv.number,
           contactId: inv.contactId ?? "",
@@ -158,10 +283,37 @@ export default async function InvoiceDetailPage({
           bankSwift: bank.swift ?? "",
           variableSymbol: inv.variableSymbol,
           constantSymbol: inv.constantSymbol,
+          specificSymbol: inv.specificSymbol ?? "",
           orderNumber: inv.orderNumber,
           discountPercent: inv.discountPercent,
+          proformaDeductionMinor: inv.proformaDeductionMinor,
+          advanceDeductions: advanceDeductions.map((d) => {
+            const td = d.sourceTaxDocumentId ? dedTaxDocById.get(d.sourceTaxDocumentId) : undefined;
+            const hist = resolveTaxDocHistoricalRate(td, inv.currency);
+            return {
+              sourceTaxDocumentId: d.sourceTaxDocumentId,
+              sourceNumber: d.sourceNumber,
+              sourceDate: d.sourceDate || undefined,
+              taxRate: d.taxRate,
+              targetTaxRate: d.targetTaxRate ?? undefined,
+              baseMinor: d.baseMinor,
+              vatMinor: d.vatMinor,
+              totalMinor: d.totalMinor,
+              baseCzkMinor: d.baseCzkMinor,
+              vatCzkMinor: d.vatCzkMinor,
+              hasHistoricalCzk: Boolean(d.hasHistoricalCzk),
+              ...hist,
+              wasTaxed: d.wasTaxed,
+            };
+          }),
           currency: inv.currency,
           vatMode: inv.vatMode as VatMode,
+          vatRegime: resolvedVatRegime,
+          pdpCode: inv.pdpCode ?? "",
+          originalDocumentNumber: inv.originalDocumentNumber ?? "",
+          originalDuzp: inv.originalDuzp ?? "",
+          correctionReason: inv.correctionReason ?? "",
+          correctionType: inv.correctionType ?? "",
           roundToWhole: inv.roundToWhole,
           showQr: inv.showQr,
           noteBefore: inv.noteBefore,
@@ -173,6 +325,7 @@ export default async function InvoiceDetailPage({
             unit: it.unit,
             unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
             vatRate: it.vatRate,
+            taxCategory: (it.taxCategory || "standard") as LineTaxCategory,
             catalogItemId: it.catalogItemId,
             priceType: (it.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
           })),
@@ -181,14 +334,22 @@ export default async function InvoiceDetailPage({
     );
   }
 
+  const deleteEligibility = await checkIssuedDocumentDeletable(ctx.activeCompany.id, inv);
+
   return (
     <InvoiceDetailClient
+      deleteEligibility={deleteEligibility}
       invoice={{
         id: inv.id,
         docType: (inv.docType as SalesDocType) || "invoice",
         number: inv.number,
         status: inv.status,
-        quoteStatus: inv.quoteStatus || "open",
+        quoteStatus:
+          inv.docType === "proforma"
+            ? issuedSettlement
+              ? "converted"
+              : "open"
+            : inv.quoteStatus || "open",
         printLanguage: inv.printLanguage === "en" ? "en" : "cs",
         priceType: (inv.priceType as PriceType) || "without_vat",
         proformaDeductionMinor: inv.proformaDeductionMinor,
@@ -198,23 +359,54 @@ export default async function InvoiceDetailPage({
         paymentMethod: inv.paymentMethod,
         variableSymbol: inv.variableSymbol,
         constantSymbol: inv.constantSymbol,
+        specificSymbol: inv.specificSymbol ?? "",
         discountPercent: inv.discountPercent,
         currency: inv.currency,
+        exchangeRate:
+          inv.currency.toUpperCase() === "CZK"
+            ? 1
+            : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRate ?? 0),
+        exchangeRateAmount:
+          inv.currency.toUpperCase() === "CZK"
+            ? 1
+            : (resolveTaxDocHistoricalRate(inv, inv.currency).historicalRateAmount ?? 1),
+        exchangeRateDate: inv.exchangeRateDate ?? null,
+        exchangeRateSource: inv.exchangeRateSource,
         vatMode: inv.vatMode as VatMode,
+        vatRegime: resolvedVatRegime,
+        pdpCode: inv.pdpCode ?? "",
+        vatClause: inv.vatClause ?? "",
+        originalDocumentNumber: inv.originalDocumentNumber ?? "",
+        originalDuzp: inv.originalDuzp ?? null,
+        correctionReason: inv.correctionReason ?? "",
+        sentAt: inv.sentAt ?? null,
+        exportedAt: inv.exportedAt ?? null,
+        cancelledAt: inv.cancelledAt ?? null,
+        cancelReason: inv.cancelReason ?? "",
         roundToWhole: inv.roundToWhole,
         showQr: inv.showQr,
         spaydString: inv.spaydString,
         noteBefore: inv.noteBefore,
         noteAfter: inv.noteAfter,
         totalMinor: inv.totalMinor,
+        vatTotalMinor: inv.vatTotalMinor,
+        totalCzkMinor: inv.totalCzkMinor,
+        vatTotalCzkMinor: inv.vatTotalCzkMinor,
         paidMinor: inv.paidMinor,
         supplier,
         customer,
         bank,
-        items,
+        items: items.map((it) => ({
+          ...it,
+          priceType: (it.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
+          taxCategory: (it.taxCategory || "standard") as LineTaxCategory,
+        })),
         payments: allocs,
         attachments,
         emails,
+        advanceDeductions,
+        auditEvents,
+        taxDocsByPayment,
         derived: deriveInvoiceStatus(inv),
       }}
     />

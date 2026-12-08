@@ -10,8 +10,13 @@ import {
   formatDateCz,
   formatShortDateCz,
   pluralCz,
-  toCzkMinor,
+  resolveInvoiceOutputVatCzkMinor,
+  resolveStoredCzkMinor,
 } from "@/lib/domain/money";
+import {
+  normalizeCompanyVatStatus,
+  VAT_TURNOVER_THRESHOLDS_CZK_MINOR,
+} from "@/lib/domain/tax";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { todayIso } from "@/lib/domain/czech";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -32,7 +37,14 @@ import {
 export const dynamic = "force-dynamic";
 
 /** Doklady, které přehled počítá do příjmů (stejně jako isRevenueDocType). */
-const REVENUE_DOC_TYPES = ["invoice", "credit_note", "sales_receipt"];
+const REVENUE_DOC_TYPES = ["invoice", "credit_note", "debit_note", "sales_receipt"];
+/** Doklady, které vstupují do informativního výstupního DPH podle DUZP (isVatOutputDocType). */
+const VAT_OUTPUT_DOC_TYPES = ["invoice", "credit_note", "debit_note", "sales_receipt", "tax_document"];
+/** Doklady tvořící pohledávky. */
+const RECEIVABLE_DOC_TYPES = ["invoice", "debit_note"];
+
+/** Režimy s místem plnění mimo tuzemsko, které nevstupují do obratu pro registraci k DPH (§ 4a ZDPH). */
+const OUT_OF_TURNOVER_REGIMES = new Set(["eu_service_rc", "third_country_service"]);
 
 export default async function DashboardPage() {
   const ctx = await getAuthContext();
@@ -58,16 +70,34 @@ export default async function DashboardPage() {
     number: invoices.number,
     status: invoices.status,
     issueDate: invoices.issueDate,
+    duzp: invoices.duzp,
     dueDate: invoices.dueDate,
     currency: invoices.currency,
+    exchangeRate: invoices.exchangeRate,
+    exchangeRateAmount: invoices.exchangeRateAmount,
     exchangeRateMilli: invoices.exchangeRateMilli,
+    exchangeRateSource: invoices.exchangeRateSource,
+    vatRegime: invoices.vatRegime,
+    proformaDeductionMinor: invoices.proformaDeductionMinor,
+    subtotalMinor: invoices.subtotalMinor,
+    subtotalCzkMinor: invoices.subtotalCzkMinor,
     totalMinor: invoices.totalMinor,
+    totalCzkMinor: invoices.totalCzkMinor,
     vatTotalMinor: invoices.vatTotalMinor,
+    vatTotalCzkMinor: invoices.vatTotalCzkMinor,
     paidMinor: invoices.paidMinor,
     paidAt: invoices.paidAt,
     customerSnapshotJson: invoices.customerSnapshotJson,
   };
-  const [periodInvoices, openReceivables, recentRows, anyInvoice, purchaseStats] = await Promise.all([
+  const [
+    periodInvoices,
+    monthVatDuzpRows,
+    yearTurnoverRows,
+    openReceivables,
+    recentRows,
+    anyInvoice,
+    purchaseStats,
+  ] = await Promise.all([
     db
       .select(invoiceColumns)
       .from(invoices)
@@ -79,6 +109,49 @@ export default async function DashboardPage() {
           inArray(invoices.docType, REVENUE_DOC_TYPES),
         ),
       ),
+    // Informativní DPH na výstupu vždy seskupujeme podle DUZP vč. daňových dokladů k platbě (§ 21 ZDPH).
+    db
+      .select({
+        currency: invoices.currency,
+        exchangeRate: invoices.exchangeRate,
+        exchangeRateAmount: invoices.exchangeRateAmount,
+        exchangeRateMilli: invoices.exchangeRateMilli,
+        exchangeRateSource: invoices.exchangeRateSource,
+        proformaDeductionMinor: invoices.proformaDeductionMinor,
+        vatBreakdownJson: invoices.vatBreakdownJson,
+        vatTotalMinor: invoices.vatTotalMinor,
+        vatTotalCzkMinor: invoices.vatTotalCzkMinor,
+      })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, company.id),
+          eq(invoices.status, "issued"),
+          inArray(invoices.docType, VAT_OUTPUT_DOC_TYPES),
+          sql`${invoices.duzp} like ${`${monthPrefix}%`}`,
+        ),
+      ),
+    // Obrat pro registraci k DPH dle § 4a a § 6 ZDPH — za kalendářní rok podle DUZP, bez služeb s místem plnění mimo tuzemsko.
+    db
+      .select({
+        currency: invoices.currency,
+        exchangeRate: invoices.exchangeRate,
+        exchangeRateAmount: invoices.exchangeRateAmount,
+        exchangeRateMilli: invoices.exchangeRateMilli,
+        exchangeRateSource: invoices.exchangeRateSource,
+        vatRegime: invoices.vatRegime,
+        subtotalMinor: invoices.subtotalMinor,
+        subtotalCzkMinor: invoices.subtotalCzkMinor,
+      })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, company.id),
+          eq(invoices.status, "issued"),
+          inArray(invoices.docType, REVENUE_DOC_TYPES),
+          sql`${invoices.duzp} like ${`${currentYear}-%`}`,
+        ),
+      ),
     db
       .select(invoiceColumns)
       .from(invoices)
@@ -86,7 +159,7 @@ export default async function DashboardPage() {
         and(
           eq(invoices.companyId, company.id),
           eq(invoices.status, "issued"),
-          eq(invoices.docType, "invoice"),
+          inArray(invoices.docType, RECEIVABLE_DOC_TYPES),
           ne(invoices.totalMinor, invoices.paidMinor),
         ),
       ),
@@ -97,14 +170,14 @@ export default async function DashboardPage() {
       .orderBy(desc(invoices.issueDate), desc(invoices.createdAt))
       .limit(6),
     db.select({ id: invoices.id }).from(invoices).where(eq(invoices.companyId, company.id)).limit(1),
-    // Součty nákladů spočítá databáze (náklady za měsíc a neuhrazené závazky).
+    // Součty nákladů v CZK (bez stornovaných nákupů a bez tichého 1:1 přepočtu cizí měny).
     db
       .select({
-        monthExpensesMinor: sql<string>`coalesce(sum(${purchases.totalMinor}) filter (where ${purchases.issueDate} like ${`${monthPrefix}%`}), 0)`,
-        unpaidPayablesMinor: sql<string>`coalesce(sum(greatest(0, ${purchases.totalMinor} - ${purchases.paidMinor})), 0)`,
+        monthExpensesMinor: sql<string>`coalesce(sum(case when upper(${purchases.currency}) = 'CZK' then coalesce(nullif(${purchases.totalCzkMinor}, 0), ${purchases.totalMinor}) when trim(replace(${purchases.exchangeRate}, ',', '.')) ~ '^[0-9]+(\\.[0-9]+)?$' then case when trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric > 0 and (coalesce(${purchases.exchangeRateSource}, '') in ('manual', 'fixed', 'inherited') or not (trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric = 1 and greatest(1, coalesce(${purchases.exchangeRateAmount}, 1)) = 1)) then coalesce(nullif(${purchases.totalCzkMinor}, 0), round(${purchases.totalMinor}::numeric * trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric / greatest(1, coalesce(${purchases.exchangeRateAmount}, 1)))) else 0 end else 0 end) filter (where ${purchases.issueDate} like ${`${monthPrefix}%`}), 0)`,
+        unpaidPayablesMinor: sql<string>`coalesce(sum(case when upper(${purchases.currency}) = 'CZK' then greatest(0, ${purchases.totalMinor} - ${purchases.paidMinor}) when trim(replace(${purchases.exchangeRate}, ',', '.')) ~ '^[0-9]+(\\.[0-9]+)?$' then case when trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric > 0 and (coalesce(${purchases.exchangeRateSource}, '') in ('manual', 'fixed', 'inherited') or not (trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric = 1 and greatest(1, coalesce(${purchases.exchangeRateAmount}, 1)) = 1)) then round(greatest(0, ${purchases.totalMinor} - ${purchases.paidMinor})::numeric * trim(replace(${purchases.exchangeRate}, ',', '.'))::numeric / greatest(1, coalesce(${purchases.exchangeRateAmount}, 1))) else 0 end else 0 end), 0)`,
       })
       .from(purchases)
-      .where(eq(purchases.companyId, company.id)),
+      .where(and(eq(purchases.companyId, company.id), ne(purchases.status, "cancelled"))),
   ]);
   const hasAnyInvoice = anyInvoice.length > 0;
 
@@ -115,13 +188,46 @@ export default async function DashboardPage() {
   const monthExpensesMinor = Number(purchaseStats[0]?.monthExpensesMinor ?? 0);
   const unpaidPayablesMinor = Number(purchaseStats[0]?.unpaidPayablesMinor ?? 0);
 
-  const enrich = (inv: (typeof periodInvoices)[number]) => ({
-    ...inv,
-    customer: JSON.parse(inv.customerSnapshotJson) as { name: string; ico?: string },
-    derived: deriveInvoiceStatus(inv, today),
-    totalCzkMinor: toCzkMinor(inv.totalMinor, inv.currency, inv.exchangeRateMilli),
-    vatTotalCzkMinor: toCzkMinor(inv.vatTotalMinor, inv.currency, inv.exchangeRateMilli),
-  });
+  const enrich = (inv: (typeof periodInvoices)[number]) => {
+    const fx = {
+      currency: inv.currency,
+      exchangeRate: inv.exchangeRate,
+      exchangeRateAmount: inv.exchangeRateAmount,
+      exchangeRateMilli: inv.exchangeRateMilli,
+      exchangeRateSource: inv.exchangeRateSource,
+    };
+    const totalCzkMinor = resolveStoredCzkMinor({
+      ...fx,
+      minor: inv.totalMinor,
+      storedCzkMinor: inv.totalCzkMinor,
+    });
+    // Pro vyúčtovací faktury se zálohou (§ 37a) počítáme do výnosů plnou hodnotu plnění, ne jen doplatek 0 Kč.
+    const revenueCzkMinor =
+      inv.proformaDeductionMinor > 0
+        ? resolveStoredCzkMinor({
+            ...fx,
+            minor: inv.totalMinor + inv.proformaDeductionMinor,
+            storedCzkMinor: null,
+          })
+        : totalCzkMinor;
+    return {
+      ...inv,
+      customer: JSON.parse(inv.customerSnapshotJson) as { name: string; ico?: string },
+      derived: deriveInvoiceStatus(inv, today),
+      subtotalCzkMinor: resolveStoredCzkMinor({
+        ...fx,
+        minor: inv.subtotalMinor,
+        storedCzkMinor: inv.subtotalCzkMinor,
+      }),
+      totalCzkMinor,
+      revenueCzkMinor,
+      vatTotalCzkMinor: resolveStoredCzkMinor({
+        ...fx,
+        minor: inv.vatTotalMinor,
+        storedCzkMinor: inv.vatTotalCzkMinor,
+      }),
+    };
+  };
 
   const activeIssued = periodInvoices.map(enrich);
   const receivableIssued = openReceivables.map(enrich);
@@ -132,19 +238,61 @@ export default async function DashboardPage() {
     i.issueDate.startsWith(`${currentYear}-`),
   );
 
-  const monthTotalMinor = thisMonthIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
-  const monthVatOutputMinor = thisMonthIssued.reduce((a, i) => a + i.vatTotalCzkMinor, 0);
-  const prevMonthTotalMinor = prevMonthIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
-  const yearTotalMinor = thisYearIssued.reduce((a, i) => a + i.totalCzkMinor, 0);
+  const monthTotalMinor = thisMonthIssued.reduce((a, i) => a + i.revenueCzkMinor, 0);
+  const monthVatOutputMinor = monthVatDuzpRows.reduce(
+    (a, r) => a + resolveInvoiceOutputVatCzkMinor(r),
+    0,
+  );
+  const prevMonthTotalMinor = prevMonthIssued.reduce((a, i) => a + i.revenueCzkMinor, 0);
+  const yearTotalMinor = thisYearIssued.reduce((a, i) => a + i.revenueCzkMinor, 0);
+  const yearTurnoverBaseMinor = yearTurnoverRows.reduce((a, r) => {
+    if (OUT_OF_TURNOVER_REGIMES.has(r.vatRegime)) return a;
+    return (
+      a +
+      resolveStoredCzkMinor({
+        minor: r.subtotalMinor,
+        storedCzkMinor: r.subtotalCzkMinor,
+        currency: r.currency,
+        exchangeRate: r.exchangeRate,
+        exchangeRateAmount: r.exchangeRateAmount,
+        exchangeRateMilli: r.exchangeRateMilli,
+        exchangeRateSource: r.exchangeRateSource,
+      })
+    );
+  }, 0);
+  const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
+  const vatLimitLower = VAT_TURNOVER_THRESHOLDS_CZK_MINOR.standard;
+  const vatLimitUpper = VAT_TURNOVER_THRESHOLDS_CZK_MINOR.immediate;
+  const vatLimitPct = Math.min(100, Math.round((yearTurnoverBaseMinor / vatLimitLower) * 100));
 
   const unpaidInvoices = receivableIssued.filter((i) => i.derived.remainingMinor > 0);
   const unpaidTotalMinor = unpaidInvoices.reduce(
-    (a, i) => a + toCzkMinor(i.derived.remainingMinor, i.currency, i.exchangeRateMilli),
+    (a, i) =>
+      a +
+      resolveStoredCzkMinor({
+        minor: i.derived.remainingMinor,
+        storedCzkMinor: null,
+        currency: i.currency,
+        exchangeRate: i.exchangeRate,
+        exchangeRateAmount: i.exchangeRateAmount,
+        exchangeRateMilli: i.exchangeRateMilli,
+        exchangeRateSource: i.exchangeRateSource,
+      }),
     0,
   );
   const overdueInvoices = receivableIssued.filter((i) => i.derived.derived === "overdue");
   const overdueTotalMinor = overdueInvoices.reduce(
-    (a, i) => a + toCzkMinor(i.derived.remainingMinor, i.currency, i.exchangeRateMilli),
+    (a, i) =>
+      a +
+      resolveStoredCzkMinor({
+        minor: i.derived.remainingMinor,
+        storedCzkMinor: null,
+        currency: i.currency,
+        exchangeRate: i.exchangeRate,
+        exchangeRateAmount: i.exchangeRateAmount,
+        exchangeRateMilli: i.exchangeRateMilli,
+        exchangeRateSource: i.exchangeRateSource,
+      }),
     0,
   );
 
@@ -187,7 +335,7 @@ export default async function DashboardPage() {
       monthIndex: idx,
       shortLabel: czechMonthShort(idx),
       fullLabel: czechMonthName(idx),
-      totalMinor: rows.reduce((a, r) => a + r.totalCzkMinor, 0),
+      totalMinor: rows.reduce((a, r) => a + r.revenueCzkMinor, 0),
       count: rows.length,
       isFuture: idx + 1 > currentMonth,
       isCurrent: idx + 1 === currentMonth,
@@ -355,23 +503,32 @@ export default async function DashboardPage() {
             jednotlivého měsíce a počet vystavených dokladů.
           </p>
 
-          {company.vatPayer ? (
+          {vatStatus === "vat_payer" ? (
             <Alert className="mt-6">
               <AlertTitle className="num">
                 Bilance za {monthName.toLowerCase()}: {formatCzk(monthTotalMinor - monthExpensesMinor)}
               </AlertTitle>
               <AlertDescription className="num">
                 Příjmy {formatCzk(monthTotalMinor)} · Náklady {formatCzk(monthExpensesMinor)} ·
-                Neuhrazené závazky {formatCzk(unpaidPayablesMinor)} · Informativní DPH na výstupu{" "}
-                {formatCzk(monthVatOutputMinor)}.
+                Neuhrazené závazky {formatCzk(unpaidPayablesMinor)} · Informativní DPH na výstupu dle
+                DUZP {formatCzk(monthVatOutputMinor)}.
               </AlertDescription>
             </Alert>
           ) : (
-            <Alert className="mt-6">
-              <AlertTitle>Režim neplátce DPH</AlertTitle>
-              <AlertDescription>
-                Firma je nastavena jako neplátce DPH. Vystavené faktury se generují bez vyčíslení
-                daně s označením „Faktura“.
+            <Alert
+              className="mt-6"
+              variant={yearTurnoverBaseMinor >= vatLimitLower ? "destructive" : "default"}
+            >
+              <AlertTitle className="num">
+                {vatStatus === "identified_person" ? "Identifikovaná osoba" : "Neplátce DPH"} · Obrat{" "}
+                {currentYear}: {formatCzk(yearTurnoverBaseMinor)} ({vatLimitPct} % limitu 2 mil. Kč)
+              </AlertTitle>
+              <AlertDescription className="num">
+                {yearTurnoverBaseMinor >= vatLimitUpper
+                  ? `Překročen horní limit ${formatCzk(vatLimitUpper)} (§ 6 ZDPH) — plátcem DPH se stáváte následující den.`
+                  : yearTurnoverBaseMinor >= vatLimitLower
+                    ? `Překročen limit ${formatCzk(vatLimitLower)} (§ 6 ZDPH) — plátcem DPH se stáváte od 1. 1. ${currentYear + 1} (překročení ${formatCzk(vatLimitUpper)} znamená registraci ihned).`
+                    : `Sledujte roční obrat dle § 6 ZDPH: limit ${formatCzk(vatLimitLower)} (plátce od 1. 1. příštího roku) a ${formatCzk(vatLimitUpper)} (plátce ihned).`}
               </AlertDescription>
             </Alert>
           )}
@@ -418,7 +575,7 @@ export default async function DashboardPage() {
                   </TableCell>
                   <TableCell>
                     <Link href={`/faktury/${inv.id}`} className="block font-semibold hover:underline">
-                      {inv.customer.name}
+                      {inv.customer.name || (inv.docType === "sales_receipt" ? "Koncový zákazník" : "—")}
                     </Link>
                     {inv.customer.ico && (
                       <span className="block text-xs text-muted-foreground num">
@@ -428,7 +585,9 @@ export default async function DashboardPage() {
                   </TableCell>
                   <TableCell className="num whitespace-nowrap">{formatDateCz(inv.issueDate)}</TableCell>
                   <TableCell className="num whitespace-nowrap">
-                    {inv.status === "draft" ? "—" : formatDateCz(inv.dueDate)}
+                    {inv.status === "draft" || inv.docType === "sales_receipt" || inv.docType === "tax_document"
+                      ? "—"
+                      : formatDateCz(inv.dueDate)}
                     <span
                       className={`block text-xs ${
                         inv.derived.isDangerSubtext ? "font-medium text-destructive" : "text-muted-foreground"

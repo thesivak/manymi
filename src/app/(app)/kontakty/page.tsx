@@ -2,6 +2,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { contacts, emailLogs, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { isReceivableDocType, isRevenueDocType, resolveStoredCzkMinor } from "@/lib/domain/money";
 import { ContactsClient, type ContactListItem } from "@/components/ContactsClient";
 
 export const dynamic = "force-dynamic";
@@ -19,8 +20,15 @@ export default async function ContactsPage() {
     db
       .select({
         contactId: invoices.contactId,
+        docType: invoices.docType,
         status: invoices.status,
+        currency: invoices.currency,
+        exchangeRateMilli: invoices.exchangeRateMilli,
+        exchangeRate: invoices.exchangeRate,
+        exchangeRateAmount: invoices.exchangeRateAmount,
+        exchangeRateSource: invoices.exchangeRateSource,
         totalMinor: invoices.totalMinor,
+        totalCzkMinor: invoices.totalCzkMinor,
         paidMinor: invoices.paidMinor,
       })
       .from(invoices)
@@ -43,9 +51,30 @@ export default async function ContactsPage() {
       turnoverMinor: 0,
       unpaidMinor: 0,
     };
-    prev.invoiceCount += 1;
-    prev.turnoverMinor += inv.totalMinor;
-    prev.unpaidMinor += Math.max(0, inv.totalMinor - inv.paidMinor);
+    if (isRevenueDocType(inv.docType)) {
+      prev.invoiceCount += 1;
+      prev.turnoverMinor += resolveStoredCzkMinor({
+        minor: inv.totalMinor,
+        storedCzkMinor: inv.totalCzkMinor,
+        currency: inv.currency,
+        exchangeRate: inv.exchangeRate,
+        exchangeRateAmount: inv.exchangeRateAmount,
+        exchangeRateMilli: inv.exchangeRateMilli,
+        exchangeRateSource: inv.exchangeRateSource,
+      });
+    }
+    if (isReceivableDocType(inv.docType)) {
+      const rem = Math.max(0, inv.totalMinor - inv.paidMinor);
+      prev.unpaidMinor += resolveStoredCzkMinor({
+        minor: rem,
+        storedCzkMinor: null,
+        currency: inv.currency,
+        exchangeRate: inv.exchangeRate,
+        exchangeRateAmount: inv.exchangeRateAmount,
+        exchangeRateMilli: inv.exchangeRateMilli,
+        exchangeRateSource: inv.exchangeRateSource,
+      });
+    }
     statsMap.set(inv.contactId, prev);
   }
 

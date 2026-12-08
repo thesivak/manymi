@@ -6,7 +6,7 @@ import { fetchBundleFromIdokladApi } from "@/lib/import/idoklad-api";
 import { executeImportBundle, ImportForbiddenError } from "@/lib/import/runner";
 import { requireOwner } from "@/lib/permissions";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const importOptionsSchema = z.object({
   targetMode: z.enum(["new_company", "existing_company"]).default("new_company"),

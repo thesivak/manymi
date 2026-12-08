@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { emailLogs } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { getEmailProviderInfo, sendTransactionalEmail } from "@/lib/mailer";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const testEmailSchema = z.object({
   to: z.string().trim().email("Zadejte platnou e-mailovou adresu.").optional(),
@@ -30,6 +31,8 @@ export async function GET() {
 export async function POST(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
 
   const body = await req.json().catch(() => null);
   const parsed = testEmailSchema.safeParse(body ?? {});

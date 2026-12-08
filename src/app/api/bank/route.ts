@@ -11,7 +11,14 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { parseBankCsvStatement } from "@/lib/domain/bank-and-inbox";
 import { auditBank } from "@/lib/bank-audit";
-import { autoMatchCompany, ingestBankRows, lockCompanyBank, pairBankInvoice, loadMatchDocuments } from "@/lib/bank-service";
+import {
+  autoMatchCompany,
+  ingestBankRows,
+  loadMatchDocuments,
+  lockCompanyBank,
+  pairBankInvoice,
+  unpairBankTransaction,
+} from "@/lib/bank-service";
 import { suggestBankMatch } from "@/lib/domain/bank-matching";
 import { todayIso } from "@/lib/domain/czech";
 import {
@@ -21,11 +28,12 @@ import {
   documentRemainingMinor,
   invoicePaymentEligibility,
   isValidIsoDate,
+  materializeLegacyPurchasePaymentIfNeeded,
   nextPaidState,
   normalizeCurrency,
   purchasePaymentEligibility,
-  reverseInvoicePayment,
 } from "@/lib/domain/settlement";
+import { requireWriteAccess } from "@/lib/permissions";
 
 /** Tolerance automatického párování (zaokrouhlení / bankovní poplatky) v haléřích. */
 const AUTO_PAIR_TOLERANCE_MINOR = 100;
@@ -135,6 +143,7 @@ async function pairWithPurchase(companyId: string, transactionId: string, purcha
     if (!check.ok) throw new SettlementError(check.error, 409);
 
     const now = new Date().toISOString();
+    await materializeLegacyPurchasePaymentIfNeeded(tx, companyId, p, now);
     const paymentId = crypto.randomUUID();
     // Nákupy nemají tabulku alokací, proto úhrada nese přesně započtenou částku —
     // jen tak lze spárování později přesně vrátit.
@@ -147,6 +156,7 @@ async function pairWithPurchase(companyId: string, transactionId: string, purcha
       paidAt: btx.bookedAt,
       method: "bank_transfer",
       variableSymbol: btx.variableSymbol || p.variableSymbol,
+      purchaseId: p.id,
       note: `Spárováno s nákupem ${p.number}`,
       createdAt: now,
     });
@@ -168,72 +178,11 @@ async function pairWithPurchase(companyId: string, transactionId: string, purcha
   });
 }
 
-/**
- * Zruší spárování: odstraní úhradu (a alokace), přepočte dotčené doklady a vrátí pohyb
- * do stavu „nespárováno“ — vše v jedné transakci.
- */
-async function unpairTransaction(companyId: string, transactionId: string, actor: string) {
-  return db.transaction(async (tx) => {
-    const [btx] = await tx
-      .select()
-      .from(bankTransactions)
-      .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId)))
-      .for("update");
-    if (!btx) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
-
-    await auditBank(tx, companyId, btx.id, "unpaired", actor, btx);
-
-    const reset = {
-      matchStatus: "unmatched",
-      manualOnly: true,
-      matchedInvoiceId: null,
-      matchedPurchaseId: null,
-      paymentId: null,
-    };
-
-    if (!btx.paymentId) {
-      if (btx.matchStatus === "unmatched") {
-        throw new SettlementError("Bankovní pohyb není spárovaný.", 409);
-      }
-      await tx.update(bankTransactions).set(reset).where(eq(bankTransactions.id, btx.id));
-      return;
-    }
-
-    if (btx.matchedPurchaseId) {
-      const [p] = await tx
-        .select()
-        .from(purchases)
-        .where(and(eq(purchases.id, btx.matchedPurchaseId), eq(purchases.companyId, companyId)))
-        .for("update");
-      const [payment] = await tx
-        .select()
-        .from(payments)
-        .where(and(eq(payments.id, btx.paymentId), eq(payments.companyId, companyId)))
-        .for("update");
-      if (p && payment) {
-        const next = nextPaidState(
-          { paidMinor: p.paidMinor, paidAt: p.paidAt },
-          -payment.amountMinor,
-          [],
-        );
-        await tx
-          .update(purchases)
-          .set({ paidMinor: next.paidMinor, paidAt: next.paidAt, updatedAt: new Date().toISOString() })
-          .where(eq(purchases.id, p.id));
-      }
-      await tx.update(bankTransactions).set(reset).where(eq(bankTransactions.id, btx.id));
-      if (payment) await tx.delete(payments).where(eq(payments.id, payment.id));
-      return;
-    }
-
-    // Úhrada vydaných dokladů: smaže úhradu, přepočte všechny doklady a resetuje pohyb.
-    await reverseInvoicePayment(tx, companyId, btx.paymentId);
-  });
-}
-
 export async function POST(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return NextResponse.json({ error: "Neplatný požadavek." }, { status: 400 });
 
@@ -346,7 +295,7 @@ export async function POST(req: Request) {
     }
 
     if (body.kind === "unpair" && typeof body.transactionId === "string") {
-      await unpairTransaction(companyId, body.transactionId, ctx.userId);
+      await unpairBankTransaction(companyId, body.transactionId, ctx.userId);
       return NextResponse.json({ ok: true });
     }
   } catch (err) {
@@ -364,6 +313,8 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   if (ctx.impersonating) return NextResponse.json({ error: "Impersonace je pouze pro čtení." }, { status: 403 });
   const id = new URL(req.url).searchParams.get("id");
   if (!id) return NextResponse.json({ error: "Chybí id." }, { status: 400 });

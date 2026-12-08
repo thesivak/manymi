@@ -120,7 +120,7 @@ describe("účetní exporty (ISDOC 6.0.2, Pohoda XML, CSV)", () => {
 
     const csv = buildInvoicesCsv([SAMPLE_INVOICE]);
     expect(csv.startsWith("\uFEFFČíslo;Typ;")).toBe(true);
-    expect(csv).toContain("2026-0042;invoice;issued;Alza.cz a.s.");
+    expect(csv).toContain("2026-0042;invoice;issued;standard;Alza.cz a.s.");
   });
 });
 
@@ -237,24 +237,66 @@ describe("council kolo 2", () => {
 });
 
 describe("council kolo 4", () => {
-  it("rozpis DPH nativní faktury sedí s hlavičkou i u haléřových řádků", () => {
-    const items = [0, 1].map(() => ({ ...SAMPLE_INVOICE.items[0], quantityMilli: 1000, unitPriceMinor: 3, vatRate: 21, subtotalMinor: 3, vatMinor: 1, totalMinor: 4 }));
-    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: 6, vatTotalMinor: 1, totalMinor: 7 });
+  it("rozpis DPH nativní faktury sedí s řádky i hlavičkou u haléřových položek", async () => {
+    const { calculateInvoiceTotals, buildVatBreakdownSnapshot } = await import("@/lib/domain/money");
+    const lineItems = [0, 1].map(() => ({ quantityMilli: 1000, unitPriceMinor: 3, vatRate: 21 }));
+    const t = calculateInvoiceTotals({ items: lineItems, vatMode: "standard", roundToWhole: false });
+    const items = t.items.map((row, i) => ({
+      ...SAMPLE_INVOICE.items[0],
+      ...lineItems[i],
+      subtotalMinor: row.subtotalMinor,
+      vatMinor: row.vatMinor,
+      totalMinor: row.totalMinor,
+    }));
+    const snap = buildVatBreakdownSnapshot(t, {
+      currency: "CZK",
+      exchangeRate: "1",
+      exchangeRateAmount: 1,
+      exchangeRateDate: null,
+    });
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      discountPercent: 0,
+      vatMode: "standard",
+      items,
+      subtotalMinor: t.subtotalMinor,
+      vatTotalMinor: t.vatTotalMinor,
+      totalMinor: t.totalMinor,
+      vatBreakdownJson: JSON.stringify(snap),
+    });
     const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
-    expect(sub).toEqual(["0.01"]);
-    expect(xml).toContain("<TaxAmount>0.01</TaxAmount>");
+    // Každý řádek 0,03 × 21 % = 0,01 → součet řádků = 0,02, hlavička i TaxSubTotal = 0,02 (100% shoda)
+    expect(t.vatTotalMinor).toBe(2);
+    expect(sub).toEqual(["0.02"]);
+    expect(xml).toContain("<TaxAmount>0.02</TaxAmount>");
   });
 });
 
 describe("council kolo 4 — Claude A", () => {
-  it("2 × 101,50 Kč při 21 %: rozpis DPH v ISDOC sedí s hlavičkou (42,63 Kč)", async () => {
-    const { calculateInvoiceTotals } = await import("@/lib/domain/money");
+  it("2 × 101,50 Kč při 21 %: součet řádků, rozpis DPH i hlavička v ISDOC sedí (42,64 Kč)", async () => {
+    const { calculateInvoiceTotals, buildVatBreakdownSnapshot } = await import("@/lib/domain/money");
     const lineItems = [0, 1].map(() => ({ quantityMilli: 1000, unitPriceMinor: 10150, vatRate: 21 }));
     const t = calculateInvoiceTotals({ items: lineItems, vatMode: "standard", roundToWhole: false });
-    expect(t.vatTotalMinor).toBe(4263);
+    expect(t.vatTotalMinor).toBe(4264);
     const items = t.items.map((row, i) => ({ ...SAMPLE_INVOICE.items[0], ...lineItems[i], subtotalMinor: row.subtotalMinor, vatMinor: row.vatMinor, totalMinor: row.totalMinor }));
-    const xml = buildIsdocXml({ ...SAMPLE_INVOICE, discountPercent: 0, vatMode: "standard", items, subtotalMinor: t.subtotalMinor, vatTotalMinor: t.vatTotalMinor, totalMinor: t.totalMinor });
+    const xml = buildIsdocXml({
+      ...SAMPLE_INVOICE,
+      discountPercent: 0,
+      vatMode: "standard",
+      items,
+      subtotalMinor: t.subtotalMinor,
+      vatTotalMinor: t.vatTotalMinor,
+      totalMinor: t.totalMinor,
+      vatBreakdownJson: JSON.stringify(
+        buildVatBreakdownSnapshot(t, {
+          currency: "CZK",
+          exchangeRate: "1",
+          exchangeRateAmount: 1,
+          exchangeRateDate: null,
+        }),
+      ),
+    });
     const sub = [...xml.matchAll(/<TaxSubTotal>[\s\S]*?<TaxAmount>([\d.]+)<\/TaxAmount>/g)].map((m) => m[1]);
-    expect(sub).toEqual(["42.63"]);
+    expect(sub).toEqual(["42.64"]);
   });
 });

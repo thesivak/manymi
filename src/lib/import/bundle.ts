@@ -93,6 +93,7 @@ export const importSequenceSchema = z.object({
       "quote",
       "sales_receipt",
       "received_invoice",
+      "receipt",
     ])
     .default("invoice"),
   name: z.string(),
@@ -161,6 +162,21 @@ export const importLineItemSchema = z.object({
 
 export type ImportLineItem = z.infer<typeof importLineItemSchema>;
 
+export const importAdvanceDeductionSchema = z.object({
+  sourceProformaExternalId: z.string().nullable().default(null),
+  sourceTaxDocumentExternalId: z.string().nullable().default(null),
+  sourceNumber: z.string().default(""),
+  sourceDate: z.string().default(""),
+  taxRate: z.number().int().default(0),
+  targetTaxRate: z.number().int().min(0).max(100).nullable().optional(),
+  baseMinor: z.number().int().default(0),
+  vatMinor: z.number().int().default(0),
+  totalMinor: z.number().int().default(0),
+  wasTaxed: z.boolean().default(false),
+});
+
+export type ImportAdvanceDeduction = z.infer<typeof importAdvanceDeductionSchema>;
+
 export const importInvoiceSchema = z.object({
   externalId: z.string(),
   docType: z
@@ -179,6 +195,8 @@ export const importInvoiceSchema = z.object({
   orderNumber: z.string().default(""),
   discountPercent: z.number().int().min(0).max(100).default(0),
   currency: z.string().default("CZK"),
+  exchangeRate: z.string().optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
   exchangeRateMilli: z.number().int().positive().default(1000),
   printLanguage: z.enum(["cs", "en"]).default("cs"),
   priceType: z.enum(["without_vat", "with_vat"]).default("without_vat"),
@@ -191,6 +209,9 @@ export const importInvoiceSchema = z.object({
   contactExternalId: z.string().nullable().default(null),
   sequenceExternalId: z.string().nullable().default(null),
   relatedExternalId: z.string().nullable().default(null),
+  sourcePaymentExternalId: z.string().nullable().optional(),
+  settledProformaExternalIds: z.array(z.string()).optional(),
+  advanceDeductions: z.array(importAdvanceDeductionSchema).optional(),
   recurringExternalId: z.string().nullable().default(null),
   proformaDeductionMinor: z.number().int().default(0),
   exportedAt: z.string().nullable().default(null),
@@ -232,6 +253,8 @@ export const importRecurringInvoiceSchema = z.object({
   bankAccountExternalId: z.string().nullable().default(null),
   constantSymbol: z.string().default("0308"),
   currency: z.string().default("CZK"),
+  exchangeRate: z.string().optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).default("standard"),
   priceType: z.enum(["without_vat", "with_vat"]).default("without_vat"),
   printLanguage: z.enum(["cs", "en"]).default("cs"),
@@ -283,6 +306,8 @@ export const importPurchaseSchema = z.object({
   variableSymbol: z.string().default(""),
   paymentMethod: z.string().default("bank_transfer"),
   currency: z.string().default("CZK"),
+  exchangeRate: z.string().optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).default("standard"),
   subtotalMinor: z.number().int().default(0),
   vatTotalMinor: z.number().int().default(0),
@@ -323,13 +348,29 @@ export const importCashRegisterSchema = z.object({
 
 export type ImportCashRegister = z.infer<typeof importCashRegisterSchema>;
 
+export const importCashVoucherItemSchema = z.object({
+  description: z.string().default(""),
+  vatRate: z.number().int().min(0).max(100).default(0),
+  subtotalMinor: z.number().int(),
+  vatMinor: z.number().int(),
+  totalMinor: z.number().int(),
+});
+
+export type ImportCashVoucherItem = z.infer<typeof importCashVoucherItemSchema>;
+
 export const importCashVoucherSchema = z.object({
   externalId: z.string(),
   cashRegisterExternalId: z.string().nullable().default(null),
   number: z.string(),
   direction: z.enum(["in", "out"]).default("in"),
   amountMinor: z.number().int(),
+  subtotalMinor: z.number().int().optional(),
+  vatMinor: z.number().int().optional(),
+  vatRate: z.number().int().min(0).max(100).optional(),
+  items: z.array(importCashVoucherItemSchema).optional(),
   currency: z.string().default("CZK"),
+  exchangeRate: z.string().optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
   issuedAt: z.string(),
   counterpartyName: z.string().default(""),
   description: z.string().default(""),

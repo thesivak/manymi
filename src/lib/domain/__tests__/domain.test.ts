@@ -28,7 +28,8 @@ describe("české fakturační pravidla", () => {
 
   it("převede české číslo účtu na správný IBAN (ISO 13616)", () => {
     expect(czechAccountToIban("19-2000145399/0800")).toBe("CZ6508000000192000145399");
-    expect(czechAccountToIban("2104891234/2010")).toMatch(/^CZ\d{2}20100000002104891234$/);
+    expect(czechAccountToIban("2000145399/2010")).toMatch(/^CZ\d{2}20100000002000145399$/);
+    expect(czechAccountToIban("2104891234/2010")).toBe(""); // selže mod-11
     expect(czechAccountToIban("neplatny")).toBe("");
   });
 

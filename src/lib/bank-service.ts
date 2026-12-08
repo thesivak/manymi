@@ -1,12 +1,28 @@
 import crypto from "node:crypto";
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { bankAccounts, bankTransactions, bankImportReceipts, contacts, invoices } from "@/db/schema";
+import {
+  bankAccounts,
+  bankTransactions,
+  bankImportReceipts,
+  contacts,
+  invoiceAdvanceDeductions,
+  invoices,
+  paymentAllocations,
+  payments,
+  purchases,
+} from "@/db/schema";
 import { auditBank } from "./bank-audit";
 import { normalizeBankAccount, normalizeVs, suggestBankMatch } from "./domain/bank-matching";
 import type { ParsedBankRow } from "./domain/bank-and-inbox";
 import {
-  type DbTx, SettlementError, checkBankPairing, lockInvoice, recordInvoicePayment,
+  type DbTx,
+  SettlementError,
+  checkBankPairing,
+  lockInvoice,
+  nextPaidState,
+  recordInvoicePayment,
+  reverseInvoicePayment,
 } from "./domain/settlement";
 
 /** Serializes ingestion and bank matching for one company, including empty candidate sets. */
@@ -19,10 +35,33 @@ export async function loadMatchDocuments(tx: DbTx | typeof db, companyId: string
     .where(and(eq(invoices.companyId, companyId), eq(invoices.status, "issued")))
     .orderBy(asc(invoices.id));
   const docs = await (lock ? query.for("update") : query);
+  // Vyúčtované zálohové faktury (ke kterým již byla VYSTAVENA konečná faktura — přes relatedDocumentId
+  // i přes invoice_advance_deductions.sourceProformaId) se nesmí nabízet k bankovnímu párování.
+  const settledProformaIds = new Set(
+    docs
+      .filter((d) => d.docType === "invoice" && d.relatedDocumentId)
+      .map((d) => d.relatedDocumentId as string),
+  );
+  const deductionLinks = await tx
+    .select({ sourceProformaId: invoiceAdvanceDeductions.sourceProformaId })
+    .from(invoiceAdvanceDeductions)
+    .innerJoin(invoices, eq(invoiceAdvanceDeductions.invoiceId, invoices.id))
+    .where(
+      and(
+        eq(invoiceAdvanceDeductions.companyId, companyId),
+        eq(invoices.companyId, companyId),
+        eq(invoices.status, "issued"),
+      ),
+    );
+  for (const row of deductionLinks) {
+    if (row.sourceProformaId) settledProformaIds.add(row.sourceProformaId);
+  }
   const people = await tx.select({ id: contacts.id, bankAccount: contacts.bankAccount })
     .from(contacts).where(eq(contacts.companyId, companyId));
   const accounts = new Map(people.map((p) => [p.id, p.bankAccount]));
-  return docs.map((doc) => ({ ...doc, counterpartyAccount: accounts.get(doc.contactId ?? "") ?? "" }));
+  return docs
+    .filter((doc) => !(doc.docType === "proforma" && (settledProformaIds.has(doc.id) || doc.quoteStatus === "converted")))
+    .map((doc) => ({ ...doc, counterpartyAccount: accounts.get(doc.contactId ?? "") ?? "" }));
 }
 
 /** Caller holds the company lock; selection, row locks and settlement share one transaction. */
@@ -46,13 +85,23 @@ export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId
   const invoice = await lockInvoice(tx, companyId, invoiceId);
   if (!invoice) throw new SettlementError("Faktura nenalezena.", 404);
   const check = checkBankPairing(movement, { kind: "invoice", ...invoice });
-  if (!check.ok) throw new SettlementError(check.error, 409);
-  const result = await recordInvoicePayment(tx, {
-    companyId, invoice, allocMinor: check.allocMinor, paymentAmountMinor: movement.amountMinor,
-    currency: movement.currency, paidAt: movement.bookedAt, method: "bank_transfer",
-    variableSymbol: movement.variableSymbol || invoice.variableSymbol,
-    note: `Bankovní pohyb ${movement.id}: ${reason}`, now: new Date().toISOString(),
-  });
+  if (!check.ok) {
+    if (!requestedInvoiceId) return null;
+    throw new SettlementError(check.error, 409);
+  }
+  let result: Awaited<ReturnType<typeof recordInvoicePayment>>;
+  try {
+    result = await recordInvoicePayment(tx, {
+      companyId, invoice, allocMinor: check.allocMinor, paymentAmountMinor: movement.amountMinor,
+      currency: movement.currency, paidAt: movement.bookedAt, method: "bank_transfer",
+      variableSymbol: movement.variableSymbol || invoice.variableSymbol,
+      note: `Bankovní pohyb ${movement.id}: ${reason}`, now: new Date().toISOString(),
+    });
+  } catch (err) {
+    // Na automatické cestě (hromadný import výpisu / ČS notifikace) neshazujeme celý import kvůli jednomu nezpůsobilému dokladu.
+    if (!requestedInvoiceId && err instanceof SettlementError) return null;
+    throw err;
+  }
   await tx.update(bankTransactions).set({ matchStatus: "matched", matchedInvoiceId: invoice.id, matchedPurchaseId: null, paymentId: result.paymentId })
     .where(and(eq(bankTransactions.id, movement.id), eq(bankTransactions.companyId, companyId)));
   await auditBank(tx, companyId, movement.id, requestedInvoiceId ? "matched_manual" : "matched_auto", actor, {
@@ -183,4 +232,151 @@ export async function ingestBankRows(input: {
     }
     return { imported, duplicates, matchedCount };
   });
+}
+
+class RetryUnpairLockError extends Error {}
+
+/**
+ * Zruší spárování bankovního pohybu: odstraní úhradu (a alokace), přepočte dotčené doklady
+ * a vrátí pohyb do stavu „nespárováno“ — vše v jedné transakci s jednotným pořadím zámků.
+ */
+export async function unpairBankTransaction(
+  companyId: string,
+  transactionId: string,
+  actor: string,
+) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await db.transaction(async (tx) => {
+        // Jednotné pořadí zámků s vystavením vyúčtovací faktury: u pohybu navázaného na fakturu
+        // zamkneme dotčené faktury dříve než řádek `bank_transactions` (prevence deadlocku).
+        const [preBtx] = await tx
+          .select({
+            paymentId: bankTransactions.paymentId,
+            matchedInvoiceId: bankTransactions.matchedInvoiceId,
+            matchedPurchaseId: bankTransactions.matchedPurchaseId,
+          })
+          .from(bankTransactions)
+          .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId)))
+          .limit(1);
+        if (!preBtx) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
+
+        const lockedInvIds = new Set<string>();
+        if (preBtx.paymentId && !preBtx.matchedPurchaseId) {
+          const preAllocs = await tx
+            .select({ invoiceId: paymentAllocations.invoiceId })
+            .from(paymentAllocations)
+            .where(eq(paymentAllocations.paymentId, preBtx.paymentId));
+          const invIds = [
+            ...new Set([
+              ...preAllocs.map((a) => a.invoiceId),
+              ...(preBtx.matchedInvoiceId ? [preBtx.matchedInvoiceId] : []),
+            ]),
+          ].sort();
+          if (invIds.length > 0) {
+            await tx
+              .select({ id: invoices.id })
+              .from(invoices)
+              .where(and(inArray(invoices.id, invIds), eq(invoices.companyId, companyId)))
+              .orderBy(asc(invoices.id))
+              .for("update");
+            for (const id of invIds) lockedInvIds.add(id);
+          }
+        }
+
+        const [btx] = await tx
+          .select()
+          .from(bankTransactions)
+          .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId)))
+          .for("update");
+        if (!btx) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
+
+        // Pokud se pohyb nebo jeho cílové faktury mezitím změnily (např. souběžné vyúčtování zálohy),
+        // transakci odvoláme a zkusíme znovu se správnou sadou faktur zamčených před bankovním pohybem.
+        if (
+          btx.paymentId !== preBtx.paymentId ||
+          btx.matchedPurchaseId !== preBtx.matchedPurchaseId ||
+          (btx.paymentId &&
+            btx.matchedInvoiceId &&
+            !btx.matchedPurchaseId &&
+            !lockedInvIds.has(btx.matchedInvoiceId))
+        ) {
+          throw new RetryUnpairLockError();
+        }
+        if (btx.paymentId && !btx.matchedPurchaseId) {
+          const currentAllocs = await tx
+            .select({ invoiceId: paymentAllocations.invoiceId })
+            .from(paymentAllocations)
+            .where(eq(paymentAllocations.paymentId, btx.paymentId));
+          if (currentAllocs.some((a) => !lockedInvIds.has(a.invoiceId))) {
+            throw new RetryUnpairLockError();
+          }
+        }
+
+        if (!btx.paymentId) {
+          if (btx.matchStatus === "unmatched") {
+            throw new SettlementError("Bankovní pohyb není spárovaný.", 409);
+          }
+          await auditBank(tx, companyId, btx.id, "unpaired", actor, btx);
+          await tx
+            .update(bankTransactions)
+            .set({
+              matchStatus: "unmatched",
+              manualOnly: true,
+              matchedInvoiceId: null,
+              matchedPurchaseId: null,
+              paymentId: null,
+            })
+            .where(eq(bankTransactions.id, btx.id));
+          return;
+        }
+
+        await auditBank(tx, companyId, btx.id, "unpaired", actor, btx);
+
+        const reset = {
+          matchStatus: "unmatched",
+          manualOnly: true,
+          matchedInvoiceId: null,
+          matchedPurchaseId: null,
+          paymentId: null,
+        };
+
+        if (btx.matchedPurchaseId) {
+          const [p] = await tx
+            .select()
+            .from(purchases)
+            .where(and(eq(purchases.id, btx.matchedPurchaseId), eq(purchases.companyId, companyId)))
+            .for("update");
+          const [payment] = await tx
+            .select()
+            .from(payments)
+            .where(and(eq(payments.id, btx.paymentId), eq(payments.companyId, companyId)))
+            .for("update");
+          if (p && payment) {
+            const next = nextPaidState(
+              { paidMinor: p.paidMinor, paidAt: p.paidAt },
+              -payment.amountMinor,
+              [],
+            );
+            await tx
+              .update(purchases)
+              .set({ paidMinor: next.paidMinor, paidAt: next.paidAt, updatedAt: new Date().toISOString() })
+              .where(eq(purchases.id, p.id));
+          }
+          await tx.update(bankTransactions).set(reset).where(eq(bankTransactions.id, btx.id));
+          if (payment) await tx.delete(payments).where(eq(payments.id, payment.id));
+          return;
+        }
+
+        // Úhrada vydaných dokladů: smaže úhradu, přepočte všechny doklady a resetuje pohyb.
+        await reverseInvoicePayment(tx, companyId, btx.paymentId);
+      });
+    } catch (err) {
+      if (err instanceof RetryUnpairLockError && attempt < 2) continue;
+      if (err instanceof RetryUnpairLockError) {
+        throw new SettlementError("Bankovní pohyb se mezitím změnil — opakujte prosím akci.", 409);
+      }
+      throw err;
+    }
+  }
 }

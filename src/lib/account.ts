@@ -9,13 +9,16 @@ import {
   cashRegisters,
   cashVouchers,
   catalogItems,
+  closedPeriods,
   companies,
   companyInvitations,
   companyMemberships,
   contacts,
   documentAttachments,
+  documentAuditEvents,
   emailLogs,
   inboxItems,
+  invoiceAdvanceDeductions,
   invoiceItems,
   invoiceTemplates,
   invoices,
@@ -94,13 +97,16 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
 
   const invoiceIds = invoiceRows.map((i) => i.id);
   const paymentIds = paymentRows.map((p) => p.id);
-  const [items, allocations] = await Promise.all([
+  const [items, allocations, auditEvents, advanceDeductions, closedPeriodRows] = await Promise.all([
     invoiceIds.length
       ? db.select().from(invoiceItems).where(inArray(invoiceItems.invoiceId, invoiceIds))
       : Promise.resolve([]),
     paymentIds.length
       ? db.select().from(paymentAllocations).where(inArray(paymentAllocations.paymentId, paymentIds))
       : Promise.resolve([]),
+    db.select().from(documentAuditEvents).where(eq(documentAuditEvents.companyId, companyId)),
+    db.select().from(invoiceAdvanceDeductions).where(eq(invoiceAdvanceDeductions.companyId, companyId)),
+    db.select().from(closedPeriods).where(eq(closedPeriods.companyId, companyId)),
   ]);
 
   const files: Record<string, unknown> = {
@@ -112,6 +118,7 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
     "kontakty.json": contactRows,
     "doklady.json": invoiceRows,
     "polozky-dokladu.json": items,
+    "odpocty-zaloh.json": advanceDeductions,
     "prilohy.json": attachments,
     "sablony.json": templates,
     "pravidelne-faktury.json": recurring,
@@ -125,6 +132,8 @@ export async function buildCompanyExportZip(companyId: string): Promise<Uint8Arr
     "bankovni-pohyby.json": bankRows,
     "pokladny.json": registers,
     "pokladni-doklady.json": vouchers,
+    "uzaverky-obdobi.json": closedPeriodRows,
+    "auditni-zaznamy.json": auditEvents,
     "api-klice.json": keys,
   };
 

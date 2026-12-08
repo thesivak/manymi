@@ -4,20 +4,24 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, ensureDatabaseReady } from "@/db";
 import {
+  bankAccounts,
+  cashVouchers,
   companies,
   companyMemberships,
-  bankAccounts,
+  invoices,
   numberSequences,
+  purchases,
   userPreferences,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { czechAccountToIban } from "@/lib/domain/czech";
+import { validateBankAccountInput } from "@/lib/domain/czech";
 
 const createCompanySchema = z.object({
   name: z.string().trim().min(1, "Zadejte název firmy."),
   ico: z.string().trim().optional().default(""),
   dic: z.string().trim().optional().default(""),
   vatPayer: z.boolean().optional().default(true),
+  vatStatus: z.enum(["vat_payer", "identified_person", "non_vat_payer"]).optional(),
   vatPeriod: z.enum(["monthly", "quarterly", "none"]).optional(),
   street: z.string().trim().optional().default(""),
   city: z.string().trim().optional().default(""),
@@ -73,13 +77,28 @@ export async function POST(req: Request) {
     }
   }
 
+  let validatedBank: { accountNumber: string; bankCode: string; iban: string } | null = null;
+  if (input.accountNumber) {
+    const check = validateBankAccountInput({ accountNumber: input.accountNumber, currency: "CZK" });
+    if (!check.ok) {
+      return NextResponse.json({ error: check.error }, { status: 400 });
+    }
+    validatedBank = check;
+  }
+
+  const resolvedVatStatus =
+    input.vatStatus ?? (input.vatPayer ? "vat_payer" : "non_vat_payer");
+  const isVatPayer = resolvedVatStatus === "vat_payer";
+
   await db.insert(companies).values({
     id: companyId,
     name: input.name,
     ico: normalizedIco || input.ico,
-    dic: input.vatPayer ? input.dic : "",
-    vatPayer: input.vatPayer,
-    vatPeriod: !input.vatPayer ? "none" : input.vatPeriod && input.vatPeriod !== "none" ? input.vatPeriod : "monthly",
+    // Identifikovaná osoba i plátce DPH si DIČ ponechávají (neplátce bez IO jej nemá).
+    dic: resolvedVatStatus === "non_vat_payer" ? "" : input.dic,
+    vatPayer: isVatPayer,
+    vatStatus: resolvedVatStatus,
+    vatPeriod: !isVatPayer ? "none" : input.vatPeriod && input.vatPeriod !== "none" ? input.vatPeriod : "monthly",
     street: input.street,
     city: input.city,
     zip: input.zip,
@@ -89,7 +108,7 @@ export async function POST(req: Request) {
     web: "",
     registryNote: input.registryNote,
     defaultDueDays: 14,
-    defaultVatRate: input.vatPayer ? 21 : 0,
+    defaultVatRate: isVatPayer ? 21 : 0,
     defaultCurrency: "CZK",
     defaultRounding: false,
     defaultNoteBefore: "",
@@ -107,19 +126,18 @@ export async function POST(req: Request) {
     createdAt: now,
   });
 
-  if (input.accountNumber) {
-    const bankCode = input.accountNumber.includes("/")
-      ? input.accountNumber.split("/")[1] ?? ""
-      : "";
+  if (validatedBank) {
+    const inferredCurrency =
+      validatedBank.iban.startsWith("CZ") || validatedBank.bankCode ? "CZK" : "EUR";
     await db.insert(bankAccounts).values({
       id: crypto.randomUUID(),
       companyId,
-      label: "Hlavní účet CZK",
-      accountNumber: input.accountNumber,
-      bankCode,
-      iban: czechAccountToIban(input.accountNumber),
+      label: `Hlavní účet ${inferredCurrency}`,
+      accountNumber: validatedBank.accountNumber,
+      bankCode: validatedBank.bankCode,
+      iban: validatedBank.iban,
       swift: input.swift,
-      currency: "CZK",
+      currency: inferredCurrency,
       isDefault: true,
       createdAt: now,
     });
@@ -186,6 +204,37 @@ export async function DELETE(req: Request) {
     return NextResponse.json(
       { error: "Smazat firmu může pouze její vlastník." },
       { status: 403 },
+    );
+  }
+
+  // Ochrana zákonné 10leté archivace (§ 35 ZDPH, § 31 ZoÚ): firmu s účetními doklady
+  // (vydané faktury, přijaté faktury, pokladní doklady) nesmažeme bez potvrzení stažení archivu.
+  const confirmArchive = url.searchParams.get("confirmArchive") === "1";
+  const [[issuedDoc], [anyPurchase], [anyVoucher]] = await Promise.all([
+    db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.companyId, companyId), eq(invoices.status, "issued")))
+      .limit(1),
+    db
+      .select({ id: purchases.id })
+      .from(purchases)
+      .where(eq(purchases.companyId, companyId))
+      .limit(1),
+    db
+      .select({ id: cashVouchers.id })
+      .from(cashVouchers)
+      .where(eq(cashVouchers.companyId, companyId))
+      .limit(1),
+  ]);
+  if ((issuedDoc || anyPurchase || anyVoucher) && !confirmArchive) {
+    return NextResponse.json(
+      {
+        error:
+          "Firma má vystavené doklady podléhající zákonné archivaci (až 10 let dle § 35 ZDPH). Nejdřív si stáhněte archivní ZIP a potvrďte smazání.",
+        requiresArchiveConfirmation: true,
+      },
+      { status: 409 },
     );
   }
 

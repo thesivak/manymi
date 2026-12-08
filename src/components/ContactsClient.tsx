@@ -44,6 +44,37 @@ export interface ContactListItem {
   };
 }
 
+const EU_DIC_TO_COUNTRY: Record<string, string> = {
+  AT: "Rakousko",
+  BE: "Belgie",
+  BG: "Bulharsko",
+  CY: "Kypr",
+  CZ: "Česká republika",
+  DE: "Německo",
+  DK: "Dánsko",
+  EE: "Estonsko",
+  EL: "Řecko",
+  ES: "Španělsko",
+  FI: "Finsko",
+  FR: "Francie",
+  GR: "Řecko",
+  HR: "Chorvatsko",
+  HU: "Maďarsko",
+  IE: "Irsko",
+  IT: "Itálie",
+  LT: "Litva",
+  LU: "Lucembursko",
+  LV: "Lotyšsko",
+  MT: "Malta",
+  NL: "Nizozemsko",
+  PL: "Polsko",
+  PT: "Portugalsko",
+  RO: "Rumunsko",
+  SE: "Švédsko",
+  SI: "Slovinsko",
+  SK: "Slovensko",
+};
+
 const EMPTY_FORM = {
   id: "",
   name: "",
@@ -94,7 +125,9 @@ export function ContactsClient({
     return (
       c.name.toLowerCase().includes(q) ||
       c.ico.includes(q) ||
+      c.dic.toLowerCase().includes(q) ||
       c.city.toLowerCase().includes(q) ||
+      c.country.toLowerCase().includes(q) ||
       c.email.toLowerCase().includes(q)
     );
   });
@@ -196,7 +229,7 @@ export function ContactsClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         setAresMsg({ ok: false, text: json.error ?? "Nepodařilo se uložit kontakt." });
         return;
@@ -204,15 +237,27 @@ export function ContactsClient({
       setShowForm(false);
       showToast(isEdit ? "Kontakt byl upraven." : `Kontakt ${form.name} byl přidán.`);
       router.refresh();
+    } catch {
+      setAresMsg({ ok: false, text: "Chyba spojení se serverem." });
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete(c: ContactListItem) {
-    await fetch(`/api/contacts/${c.id}`, { method: "DELETE" });
-    showToast(`Kontakt ${c.name} byl odstraněn.`);
-    router.refresh();
+    if (!window.confirm(`Opravdu chcete odstranit kontakt ${c.name}?`)) return;
+    try {
+      const res = await fetch(`/api/contacts/${c.id}`, { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Kontakt se nepodařilo odstranit.");
+        return;
+      }
+      showToast(`Kontakt ${c.name} byl odstraněn.`);
+      router.refresh();
+    } catch {
+      showToast("Chyba spojení se serverem.");
+    }
   }
 
   return (
@@ -301,18 +346,26 @@ export function ContactsClient({
                     id="c-dic"
                     className="num"
                     value={form.dic}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextDic = e.target.value;
+                      const prefix = nextDic.trim().slice(0, 2).toUpperCase();
+                      const suggestedCountry = EU_DIC_TO_COUNTRY[prefix];
                       setForm((p) => ({
                         ...p,
-                        dic: e.target.value,
-                        vatPayer: Boolean(e.target.value.trim()),
-                      }))
-                    }
+                        dic: nextDic,
+                        vatPayer: Boolean(nextDic.trim()),
+                        country:
+                          suggestedCountry &&
+                          (!p.country || p.country === "Česká republika" || Object.values(EU_DIC_TO_COUNTRY).includes(p.country))
+                            ? suggestedCountry
+                            : p.country,
+                      }));
+                    }}
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="c-street">Ulice</Label>
                   <Input
@@ -336,6 +389,15 @@ export function ContactsClient({
                     className="num"
                     value={form.zip}
                     onChange={(e) => setForm((p) => ({ ...p, zip: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-country">Země</Label>
+                  <Input
+                    id="c-country"
+                    placeholder="Česká republika"
+                    value={form.country}
+                    onChange={(e) => setForm((p) => ({ ...p, country: e.target.value }))}
                   />
                 </div>
               </div>

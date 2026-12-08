@@ -4,7 +4,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { invoiceTemplates } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { assertCompanyRefs, normalizeRefId } from "@/lib/permissions";
+import { assertCompanyRefs, normalizeRefId, requireWriteAccess } from "@/lib/permissions";
 
 export async function GET() {
   const ctx = await getAuthContext();
@@ -22,6 +22,8 @@ export async function GET() {
 export async function POST(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   if (!name) return NextResponse.json({ error: "Zadejte název šablony." }, { status: 400 });
@@ -55,6 +57,8 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
   const id = new URL(req.url).searchParams.get("id");
   if (!id) return NextResponse.json({ error: "Chybí id." }, { status: 400 });
 

@@ -15,6 +15,7 @@ const partySchema = z.object({
   ico: str(32),
   dic: str(32),
   vatPayer: z.boolean().optional().default(false),
+  vatStatus: z.enum(["vat_payer", "identified_person", "non_vat_payer"]).optional(),
   street: str(),
   city: str(),
   zip: str(32),
@@ -26,22 +27,74 @@ const partySchema = z.object({
 
 const previewSchema = z.object({
   number: str(64),
+  status: z.enum(["draft", "issued", "cancelled"]).optional(),
   docType: z
-    .enum(["invoice", "proforma", "tax_document", "credit_note", "quote", "sales_receipt"])
+    .enum([
+      "invoice",
+      "proforma",
+      "tax_document",
+      "credit_note",
+      "debit_note",
+      "quote",
+      "sales_receipt",
+    ])
     .optional(),
   printLanguage: z.enum(["cs", "en"]).optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   proformaDeductionMinor: z.number().int().optional(),
+  advanceDeductions: z
+    .array(
+      z.object({
+        sourceNumber: str(64),
+        sourceDate: z.string().max(32).optional(),
+        taxRate: z.number().int().min(0).max(100),
+        targetTaxRate: z.number().int().min(0).max(100).nullable().optional(),
+        baseMinor: z.number().int(),
+        vatMinor: z.number().int(),
+        totalMinor: z.number().int(),
+        baseCzkMinor: z.number().int().optional(),
+        vatCzkMinor: z.number().int().optional(),
+        hasHistoricalCzk: z.boolean().optional(),
+        historicalRate: z.number().positive().optional(),
+        historicalRateAmount: z.number().int().positive().optional(),
+        wasTaxed: z.boolean(),
+      }),
+    )
+    .max(50)
+    .optional(),
   issueDate: str(32),
   duzp: str(32),
   dueDate: str(32),
   paymentMethod: str(32),
   variableSymbol: str(32),
   constantSymbol: str(32),
+  specificSymbol: str(32),
   orderNumber: z.string().max(200).optional(),
   discountPercent: z.number().min(0).max(100).optional(),
   currency: z.string().max(8).optional().default("CZK"),
+  exchangeRate: z.union([z.string(), z.number()]).optional(),
+  exchangeRateAmount: z.number().int().positive().optional(),
+  exchangeRateDate: z.string().nullable().optional(),
+  exchangeRateSource: z.string().max(32).optional(),
+  exchangeRateMilli: z.number().int().positive().optional(),
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]),
+  vatRegime: z
+    .enum([
+      "domestic",
+      "domestic_rc_92a",
+      "eu_service_rc",
+      "eu_goods_exempt",
+      "export_goods_exempt",
+      "third_country_service",
+      "exempt_without_credit",
+      "non_vat",
+    ])
+    .optional(),
+  pdpCode: str(16),
+  vatClause: str(1000),
+  originalDocumentNumber: str(64),
+  originalDuzp: z.string().nullable().optional(),
+  correctionReason: str(500),
   roundToWhole: z.boolean().optional().default(false),
   showQr: z.boolean().optional().default(false),
   spaydString: str(2000),
@@ -62,7 +115,22 @@ const previewSchema = z.object({
         quantityMilli: z.number().int(),
         unit: str(32),
         unitPriceMinor: z.number().int(),
+        priceType: z.enum(["without_vat", "with_vat"]).optional(),
         vatRate: z.number().int().min(0).max(100),
+        taxCategory: z
+          .enum([
+            "standard",
+            "exempt_books_71i",
+            "exempt_without_credit",
+            "domestic_rc_92a",
+            "eu_service_rc",
+            "eu_goods_exempt",
+            "export_goods_exempt",
+            "third_country_service",
+            "out_of_scope",
+            "non_vat",
+          ])
+          .optional(),
       }),
     )
     .max(500),

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search } from "lucide-react";
 import { addDaysIso, todayIso, validateIco } from "@/lib/domain/czech";
@@ -25,6 +25,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 interface PurchaseRow {
   id: string;
   docType: string;
+  status: string;
   number: string;
   externalNumber: string;
   supplierName: string;
@@ -58,19 +59,28 @@ export function PurchasesClient({
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"received_invoice" | "receipt" | "inbox">("received_invoice");
+  const [inbox, setInbox] = useState<InboxRow[]>(initialInbox);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const today = todayIso();
 
+  useEffect(() => {
+    setInbox(initialInbox);
+  }, [initialInbox]);
+
   const [form, setForm] = useState({
     supplierIco: "",
     supplierName: "",
     supplierDic: "",
+    supplierStreet: "",
+    supplierCity: "",
+    supplierZip: "",
     externalNumber: "",
     variableSymbol: "",
     description: "",
     issueDate: today,
+    duzp: today,
     dueDate: addDaysIso(today, 14),
     baseCzk: "",
     vatRate: 21,
@@ -92,19 +102,26 @@ export function PurchasesClient({
       showToast(check.error ?? "Neplatné IČO.");
       return;
     }
-    const res = await fetch(`/api/ares/${check.normalized}`);
-    const json = await res.json();
-    if (!res.ok) {
-      showToast(json.error ?? "Dodavatel nebyl v ARES nalezen.");
-      return;
+    try {
+      const res = await fetch(`/api/ares/${check.normalized}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(json.error ?? "Dodavatel nebyl v ARES nalezen.");
+        return;
+      }
+      setForm((p) => ({
+        ...p,
+        supplierIco: json.data.ico,
+        supplierName: json.data.name,
+        supplierDic: json.data.dic || "",
+        supplierStreet: json.data.street || "",
+        supplierCity: json.data.city || "",
+        supplierZip: json.data.zip || "",
+      }));
+      showToast(`Dodavatel ${json.data.name} načten z ARES.`);
+    } catch {
+      showToast("Chyba spojení s ARES.");
     }
-    setForm((p) => ({
-      ...p,
-      supplierIco: json.data.ico,
-      supplierName: json.data.name,
-      supplierDic: json.data.dic || "",
-    }));
-    showToast(`Dodavatel ${json.data.name} načten z ARES.`);
   }
 
   async function savePurchase(e: React.FormEvent) {
@@ -125,33 +142,48 @@ export function PurchasesClient({
             name: form.supplierName,
             ico: form.supplierIco,
             dic: form.supplierDic,
+            street: form.supplierStreet,
+            city: form.supplierCity,
+            zip: form.supplierZip,
           },
           externalNumber: form.externalNumber,
           variableSymbol: form.variableSymbol,
           description: form.description || "Nákup služeb / zboží",
           issueDate: form.issueDate,
+          duzp: form.duzp || form.issueDate,
           dueDate: form.dueDate,
           unitPriceMinor: baseMinor,
           vatRate: form.vatRate,
           paid: tab === "receipt" ? true : form.paid,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) showToast(json.error ?? "Nepodařilo se uložit doklad.");
       else {
         setShowForm(false);
-        setForm((p) => ({
-          ...p,
+        const resetToday = todayIso();
+        setForm({
           supplierName: "",
           supplierIco: "",
+          supplierDic: "",
+          supplierStreet: "",
+          supplierCity: "",
+          supplierZip: "",
           description: "",
           baseCzk: "",
           externalNumber: "",
           variableSymbol: "",
-        }));
+          issueDate: resetToday,
+          duzp: resetToday,
+          dueDate: addDaysIso(resetToday, 14),
+          vatRate: 21,
+          paid: false,
+        });
         showToast(`Doklad ${json.number} byl uložen.`);
         router.refresh();
       }
+    } catch {
+      showToast("Chyba spojení se serverem.");
     } finally {
       setBusy(false);
     }
@@ -163,12 +195,27 @@ export function PurchasesClient({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/inbox", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) showToast(json.error ?? "Nahrání selhalo.");
       else {
+        if (json.id && json.extracted) {
+          setInbox((prev) => [
+            {
+              id: json.id,
+              filename: file.name,
+              sizeBytes: file.size,
+              status: "pending",
+              createdAt: new Date().toISOString(),
+              extracted: json.extracted,
+            },
+            ...prev.filter((item) => item.id !== json.id),
+          ]);
+        }
         showToast(`Soubor ${file.name} byl nahrán a vytěžen.`);
         router.refresh();
       }
+    } catch {
+      showToast("Chyba spojení při nahrávání souboru.");
     } finally {
       setBusy(false);
     }
@@ -203,7 +250,7 @@ export function PurchasesClient({
             </TabsTrigger>
             <TabsTrigger value="inbox">
               Inbox (vytěžování){" "}
-              <span className="text-xs text-muted-foreground num">{initialInbox.length}</span>
+              <span className="text-xs text-muted-foreground num">{inbox.length}</span>
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -218,7 +265,7 @@ export function PurchasesClient({
           </CardHeader>
           <CardContent>
             <form onSubmit={savePurchase} className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="p-ico">IČO dodavatele (ARES)</Label>
                   <div className="flex gap-2">
@@ -242,6 +289,16 @@ export function PurchasesClient({
                     required
                     value={form.supplierName}
                     onChange={(e) => setForm((p) => ({ ...p, supplierName: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="p-dic">DIČ dodavatele (pro KH)</Label>
+                  <Input
+                    id="p-dic"
+                    className="num"
+                    placeholder="CZ27082440"
+                    value={form.supplierDic}
+                    onChange={(e) => setForm((p) => ({ ...p, supplierDic: e.target.value }))}
                   />
                 </div>
               </div>
@@ -277,7 +334,7 @@ export function PurchasesClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="p-base">Částka bez DPH (Kč)</Label>
                   <Input
@@ -300,6 +357,32 @@ export function PurchasesClient({
                     <option value={12}>12 %</option>
                     <option value={0}>0 %</option>
                   </Select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="p-issue">Datum vystavení</Label>
+                  <Input
+                    id="p-issue"
+                    type="date"
+                    className="num"
+                    value={form.issueDate}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setForm((p) => ({ ...p, issueDate: next, duzp: p.duzp === p.issueDate ? next : p.duzp }));
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="p-duzp">DUZP (pro odpočet DPH)</Label>
+                  <Input
+                    id="p-duzp"
+                    type="date"
+                    className="num"
+                    value={form.duzp}
+                    onChange={(e) => setForm((p) => ({ ...p, duzp: e.target.value }))}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="p-due">Splatnost</Label>
@@ -362,7 +445,7 @@ export function PurchasesClient({
             </CardContent>
           </Card>
 
-          {initialInbox.length === 0 ? (
+          {inbox.length === 0 ? (
             <Card className="p-8">
               <p className="text-sm text-muted-foreground">
                 Inbox je prázdný. Nahrajte první přijatý doklad výše.
@@ -381,7 +464,7 @@ export function PurchasesClient({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {initialInbox.map((item) => (
+                {inbox.map((item) => (
                   <TableRow key={item.id}>
                     <TableCell>
                       <span className="block font-semibold">{item.filename}</span>
@@ -415,19 +498,26 @@ export function PurchasesClient({
                             disabled={busy}
                             onClick={async () => {
                               setBusy(true);
-                              const res = await fetch("/api/inbox", {
-                                method: "PATCH",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  id: item.id,
-                                  docType: "received_invoice",
-                                }),
-                              });
-                              const json = await res.json();
-                              setBusy(false);
-                              if (res.ok) {
+                              try {
+                                const res = await fetch("/api/inbox", {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({
+                                    id: item.id,
+                                    docType: "received_invoice",
+                                  }),
+                                });
+                                const json = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  showToast(json.error ?? "Převod na přijatou fakturu se nezdařil.");
+                                  return;
+                                }
                                 showToast(`Vytvořena přijatá faktura ${json.number}.`);
                                 router.refresh();
+                              } catch {
+                                showToast("Chyba spojení se serverem.");
+                              } finally {
+                                setBusy(false);
                               }
                             }}
                           >
@@ -439,13 +529,24 @@ export function PurchasesClient({
                             disabled={busy}
                             onClick={async () => {
                               setBusy(true);
-                              await fetch("/api/inbox", {
-                                method: "PATCH",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: item.id, docType: "receipt" }),
-                              });
-                              setBusy(false);
-                              router.refresh();
+                              try {
+                                const res = await fetch("/api/inbox", {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ id: item.id, docType: "receipt" }),
+                                });
+                                const json = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  showToast(json.error ?? "Převod na účtenku se nezdařil.");
+                                  return;
+                                }
+                                showToast(`Vytvořena účtenka ${json.number ?? ""}.`.trim());
+                                router.refresh();
+                              } catch {
+                                showToast("Chyba spojení se serverem.");
+                              } finally {
+                                setBusy(false);
+                              }
                             }}
                           >
                             Na účtenku
@@ -481,10 +582,11 @@ export function PurchasesClient({
           </TableHeader>
           <TableBody>
             {activeList.map((p) => {
-              const isPaid = p.paidMinor >= p.totalMinor && p.totalMinor > 0;
-              const isOverdue = !isPaid && p.dueDate < today;
+              const isCancelled = p.status === "cancelled";
+              const isPaid = !isCancelled && p.paidMinor >= p.totalMinor && p.totalMinor > 0;
+              const isOverdue = !isCancelled && !isPaid && p.dueDate < today;
               return (
-                <TableRow key={p.id}>
+                <TableRow key={p.id} className={isCancelled ? "opacity-60" : undefined}>
                   <TableCell className="num whitespace-nowrap">
                     <span className="block font-semibold">{p.number}</span>
                     {p.variableSymbol && (
@@ -507,47 +609,82 @@ export function PurchasesClient({
                   </TableCell>
                   <TableCell>
                     <Badge
-                      variant={isPaid ? "default" : isOverdue ? "destructive" : "outline"}
+                      variant={
+                        isCancelled
+                          ? "secondary"
+                          : isPaid
+                            ? "default"
+                            : isOverdue
+                              ? "destructive"
+                              : "outline"
+                      }
                     >
-                      {isPaid ? "Uhrazeno" : isOverdue ? "Po splatnosti" : "Neuhrazeno"}
+                      {isCancelled
+                        ? "Stornováno"
+                        : isPaid
+                          ? "Uhrazeno"
+                          : isOverdue
+                            ? "Po splatnosti"
+                            : "Neuhrazeno"}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
-                    <div className="inline-flex items-center gap-3 text-xs">
-                      {!isPaid && (
+                    {isCancelled ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : (
+                      <div className="inline-flex items-center gap-3 text-xs">
+                        {!isPaid && (
+                          <button
+                            type="button"
+                            className="font-semibold underline underline-offset-4 cursor-pointer"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch("/api/purchases", {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ id: p.id, action: "mark_paid" }),
+                                });
+                                if (!res.ok) {
+                                  const json = await res.json().catch(() => ({}));
+                                  showToast(json.error ?? "Doklad se nepodařilo označit jako uhrazený.");
+                                  router.refresh();
+                                  return;
+                                }
+                                showToast(`Doklad ${p.number} označen jako uhrazený.`);
+                                router.refresh();
+                              } catch {
+                                showToast("Chyba spojení se serverem.");
+                              }
+                            }}
+                          >
+                            Uhradit
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="font-semibold underline underline-offset-4 cursor-pointer"
+                          className="text-muted-foreground hover:text-destructive cursor-pointer"
                           onClick={async () => {
-                            const res = await fetch("/api/purchases", {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ id: p.id, action: "mark_paid" }),
-                            });
-                            if (!res.ok) {
+                            if (!window.confirm(`Opravdu chcete stornovat doklad ${p.number}?`)) return;
+                            try {
+                              const res = await fetch(`/api/purchases?id=${encodeURIComponent(p.id)}`, {
+                                method: "DELETE",
+                              });
                               const json = await res.json().catch(() => ({}));
-                              showToast(json.error ?? "Doklad se nepodařilo označit jako uhrazený.");
+                              if (!res.ok) {
+                                showToast(json.error ?? "Doklad se nepodařilo stornovat.");
+                                return;
+                              }
+                              showToast(`Doklad ${p.number} byl stornován.`);
                               router.refresh();
-                              return;
+                            } catch {
+                              showToast("Chyba spojení se serverem.");
                             }
-                            showToast(`Doklad ${p.number} označen jako uhrazený.`);
-                            router.refresh();
                           }}
                         >
-                          Uhradit
+                          Stornovat
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="text-muted-foreground hover:text-destructive cursor-pointer"
-                        onClick={async () => {
-                          await fetch(`/api/purchases?id=${p.id}`, { method: "DELETE" });
-                          router.refresh();
-                        }}
-                      >
-                        Smazat
-                      </button>
-                    </div>
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               );

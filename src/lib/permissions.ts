@@ -24,6 +24,8 @@ export function canGrantRole(granterRole: unknown, targetRole: unknown): boolean
 }
 
 export const OWNER_ONLY_MESSAGE = "Tuto akci může provést pouze vlastník firmy.";
+export const ACCOUNTANT_READONLY_MESSAGE =
+  "Účetní má přístup pouze pro čtení a export dokladů. Úpravy a vystavování může provádět pouze vlastník firmy.";
 
 /** Vrátí 403 odpověď, pokud volající není vlastníkem aktivní firmy; jinak null. */
 export function requireOwner(
@@ -32,6 +34,14 @@ export function requireOwner(
 ): NextResponse | null {
   if (isOwnerRole(ctx.role)) return null;
   return NextResponse.json({ error: message }, { status: 403 });
+}
+
+/** Zápisová ochrana pro operativní endpointy: role `accountant` je pouze pro čtení a export. */
+export function requireWriteAccess(
+  ctx: { role: string },
+  message: string = ACCOUNTANT_READONLY_MESSAGE,
+): NextResponse | null {
+  return requireOwner(ctx, message);
 }
 
 /**

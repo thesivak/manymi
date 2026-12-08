@@ -11,7 +11,7 @@ import {
   type UploadedImportFile,
 } from "@/lib/import/idoklad-files";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const MAX_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB
 

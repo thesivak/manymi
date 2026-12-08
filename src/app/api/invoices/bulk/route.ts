@@ -9,7 +9,9 @@ import {
   invoicePaymentEligibility,
   lockInvoice,
   recordInvoicePayment,
+  SettlementError,
 } from "@/lib/domain/settlement";
+import { requireWriteAccess } from "@/lib/permissions";
 
 const bulkSchema = z.object({
   action: z.enum(["mark_paid", "clear_export_flag"]),
@@ -19,6 +21,8 @@ const bulkSchema = z.object({
 export async function POST(req: Request) {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
+  const forbidden = requireWriteAccess(ctx);
+  if (forbidden) return forbidden;
 
   const body = await req.json().catch(() => null);
   const parsed = bulkSchema.safeParse(body);
@@ -40,40 +44,46 @@ export async function POST(req: Request) {
   const today = todayIso();
 
   if (parsed.data.action === "clear_export_flag") {
-    await db
-      .update(invoices)
-      .set({ exportedAt: null, updatedAt: now })
-      .where(
-        and(
-          eq(invoices.companyId, ctx.activeCompany.id),
-          inArray(invoices.id, parsed.data.ids),
-        ),
-      );
-    return NextResponse.json({ ok: true, count: rows.length });
+    return NextResponse.json(
+      {
+        error:
+          "Příznak exportu do účetnictví nelze hromadně smazat — slouží jako součást auditní stopy a ochrany proti zpětnému stornu.",
+      },
+      { status: 409 },
+    );
   }
 
   let updatedCount = 0;
   for (const candidate of rows) {
     if (candidate.status !== "issued" || candidate.totalMinor <= candidate.paidMinor) continue;
     // Každá faktura zvlášť: zámek, kontrola zbývající částky, úhrada + alokace + přepočet.
-    const paid = await db.transaction(async (tx) => {
-      const inv = await lockInvoice(tx, ctx.activeCompany.id, candidate.id);
-      if (!inv || inv.totalMinor <= 0) return false;
-      const eligibility = invoicePaymentEligibility(inv);
-      if (!eligibility.ok) return false;
-      await recordInvoicePayment(tx, {
-        companyId: ctx.activeCompany.id,
-        invoice: inv,
-        allocMinor: eligibility.remainingMinor,
-        currency: inv.currency,
-        paidAt: today,
-        method: "bank_transfer",
-        variableSymbol: inv.variableSymbol,
-        note: "Hromadné označení jako zaplacené",
-        now,
+    let paid = false;
+    try {
+      paid = await db.transaction(async (tx) => {
+        const inv = await lockInvoice(tx, ctx.activeCompany.id, candidate.id);
+        if (!inv || inv.totalMinor <= 0) return false;
+        const eligibility = invoicePaymentEligibility(inv);
+        if (!eligibility.ok) return false;
+        await recordInvoicePayment(tx, {
+          companyId: ctx.activeCompany.id,
+          invoice: inv,
+          allocMinor: eligibility.remainingMinor,
+          currency: inv.currency,
+          paidAt: today,
+          method: "bank_transfer",
+          variableSymbol: inv.variableSymbol,
+          note: "Hromadné označení jako zaplacené",
+          now,
+        });
+        return true;
       });
-      return true;
-    });
+    } catch (err) {
+      if (err instanceof SettlementError) {
+        paid = false;
+      } else {
+        throw err;
+      }
+    }
     if (paid) updatedCount += 1;
   }
 

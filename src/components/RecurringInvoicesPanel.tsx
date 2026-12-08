@@ -718,12 +718,16 @@ export function RecurringInvoicesPanel({
                     <Select
                       id="rec-doctype"
                       value={form.docType}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextDocType = e.target.value as "invoice" | "proforma";
                         setForm((p) => ({
                           ...p,
-                          docType: e.target.value as "invoice" | "proforma",
-                        }))
-                      }
+                          docType: nextDocType,
+                          sequenceId:
+                            sequences.find((s) => s.id === p.sequenceId && s.docType === nextDocType)?.id ??
+                            "",
+                        }));
+                      }}
                     >
                       <option value="invoice">Faktura vydaná</option>
                       <option value="proforma">Zálohová faktura</option>
@@ -737,12 +741,14 @@ export function RecurringInvoicesPanel({
                       onChange={(e) => setForm((p) => ({ ...p, sequenceId: e.target.value }))}
                     >
                       <option value="">Výchozí řada</option>
-                      {sequences.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.prefix}
-                          {s.year})
-                        </option>
-                      ))}
+                      {sequences
+                        .filter((s) => s.docType === form.docType)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.prefix}
+                            {s.year})
+                          </option>
+                        ))}
                     </Select>
                   </div>
                   <div className="space-y-1.5">
