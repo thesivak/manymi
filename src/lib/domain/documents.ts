@@ -46,6 +46,7 @@ import {
   czechAccountToIban,
   extractVariableSymbol,
   isRealIsoDate,
+  stripDepositPrefixFromItemDescription,
   todayIso,
   validateBankAccountInput,
 } from "./czech";
@@ -286,7 +287,7 @@ function sameSettlementCustomer(
 }
 
 async function buildProformaAdvanceDeductionsTx(
-  tx: DbTransaction,
+  tx: DbTransaction | typeof db,
   companyId: string,
   proforma: Invoice,
   settlementDuzp?: string,
@@ -3803,6 +3804,173 @@ export async function issueAdvanceTaxDocument(params: {
  * - U zálohové faktury: automaticky načte všechny vystavené daňové doklady k platbě (§ 37a ZDPH)
  *   i nezdaněné přijaté platby a vloží je do `invoice_advance_deductions`, aby DPH nebyla zdaněna dvakrát!
  */
+export type ProformaSettlementPrefill =
+  | {
+      kind: "existing";
+      settlementId: string;
+      settlementNumber: string;
+    }
+  | {
+      kind: "prefill";
+      proformaId: string;
+      proformaNumber: string;
+      contactId: string;
+      customer: CustomerSnapshotInput;
+      paymentMethod: "bank_transfer" | "cash" | "card";
+      bankAccountNumber: string;
+      bankIban: string;
+      bankSwift: string;
+      constantSymbol: string;
+      specificSymbol: string;
+      orderNumber: string;
+      discountPercent: number;
+      currency: string;
+      printLanguage: "cs" | "en";
+      priceType: PriceType;
+      vatMode: VatMode;
+      vatRegime: VatRegime;
+      pdpCode: string;
+      roundToWhole: boolean;
+      proformaDeductionMinor: number;
+      advanceDeductions: AdvanceDeductionInput[];
+      noteBefore: string;
+      noteAfter: string;
+      prefillWarning?: string;
+      items: Array<{
+        description: string;
+        quantityMilli: number;
+        unit: string;
+        unitPriceMinor: number;
+        vatRate: number;
+        taxCategory: LineTaxCategory;
+        pdpCode: string;
+        catalogItemId: string | null;
+      }>;
+    };
+
+/**
+ * Připraví read-only předvyplnění konečné vyúčtovací faktury ze zálohy — nic nezapisuje do DB.
+ * Konečná faktura vznikne až ve chvíli, kdy uživatel klikne na „Vystavit fakturu“ (nebo „Uložit koncept“).
+ */
+export async function prepareProformaSettlementPrefill(
+  company: Company,
+  proformaId: string,
+): Promise<ProformaSettlementPrefill | null> {
+  const [src] = await db
+    .select()
+    .from(invoices)
+    .where(and(eq(invoices.id, proformaId), eq(invoices.companyId, company.id)))
+    .limit(1);
+  if (!src || src.docType !== "proforma" || src.status !== "issued") {
+    return null;
+  }
+
+  const [existingSettlement] = await db
+    .select({ id: invoices.id, number: invoices.number })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.companyId, company.id),
+        eq(invoices.relatedDocumentId, src.id),
+        eq(invoices.docType, "invoice"),
+        ne(invoices.status, "cancelled"),
+      ),
+    )
+    .limit(1);
+  if (existingSettlement) {
+    return {
+      kind: "existing",
+      settlementId: existingSettlement.id,
+      settlementNumber: existingSettlement.number,
+    };
+  }
+
+  const srcItems = await db
+    .select()
+    .from(invoiceItems)
+    .where(eq(invoiceItems.invoiceId, src.id))
+    .orderBy(asc(invoiceItems.position));
+
+  let advanceDeductions: AdvanceDeductionInput[] = [];
+  let prefillWarning: string | undefined;
+  try {
+    const split = await buildProformaAdvanceDeductionsTx(db, company.id, src);
+    advanceDeductions = split.deductions;
+  } catch (err) {
+    if (err instanceof DocumentDomainError) {
+      prefillWarning = err.message;
+    } else {
+      throw err;
+    }
+  }
+
+  const totalDeducted = advanceDeductions.reduce((a, d) => a + Math.max(0, d.totalMinor), 0);
+  const taxedNumbers = [
+    ...new Set(advanceDeductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber)),
+  ];
+  const noteBefore =
+    totalDeducted > 0
+      ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zálohy ${formatCzk(totalDeducted, { currency: src.currency })}${taxedNumbers.length ? `, daňový doklad č. ${taxedNumbers.join(", ")}` : ""}).`
+      : src.noteBefore;
+
+  const rawBank = JSON.parse(src.bankSnapshotJson) as BankSnapshotInput;
+  const checkedBank =
+    rawBank.accountNumber || rawBank.iban
+      ? validateBankAccountInput({
+          accountNumber: rawBank.accountNumber,
+          iban: rawBank.iban,
+          currency: src.currency,
+        })
+      : null;
+  const bankAccountNumber =
+    checkedBank && checkedBank.ok ? checkedBank.accountNumber : (rawBank.accountNumber ?? "");
+  const bankIban = checkedBank && checkedBank.ok ? checkedBank.iban : (rawBank.iban ?? "");
+
+  const customer = JSON.parse(src.customerSnapshotJson) as CustomerSnapshotInput;
+  const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
+  const vatRegime: VatRegime =
+    (src.vatRegime as VatRegime) ||
+    deriveRegimeFromLegacyVatMode(src.vatMode as VatMode, vatStatus, customer.country, customer.dic);
+
+  return {
+    kind: "prefill",
+    proformaId: src.id,
+    proformaNumber: src.number,
+    contactId: src.contactId ?? "",
+    customer,
+    paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+    bankAccountNumber,
+    bankIban,
+    bankSwift: rawBank.swift ?? "",
+    constantSymbol: src.constantSymbol || "0308",
+    specificSymbol: src.specificSymbol ?? "",
+    orderNumber: src.orderNumber ?? "",
+    discountPercent: src.discountPercent,
+    currency: src.currency || company.defaultCurrency || "CZK",
+    printLanguage: src.printLanguage === "en" ? "en" : "cs",
+    priceType: (src.priceType as PriceType) || "without_vat",
+    vatMode: (src.vatMode as VatMode) || (vatStatus === "vat_payer" ? "standard" : "non_vat"),
+    vatRegime,
+    pdpCode: src.pdpCode ?? "",
+    roundToWhole: src.roundToWhole,
+    proformaDeductionMinor: totalDeducted,
+    advanceDeductions,
+    noteBefore,
+    noteAfter: src.noteAfter || company.defaultNoteAfter || "",
+    prefillWarning,
+    items: srcItems.map((it) => ({
+      description: stripDepositPrefixFromItemDescription(it.description),
+      quantityMilli: it.quantityMilli,
+      unit: it.unit,
+      unitPriceMinor: it.unitPriceMinor,
+      vatRate: it.vatRate,
+      taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
+      pdpCode: it.pdpCode ?? "",
+      catalogItemId: it.catalogItemId ?? null,
+    })),
+  };
+}
+
 export async function convertToInvoiceDraft(params: {
   company: Company;
   sourceId: string;

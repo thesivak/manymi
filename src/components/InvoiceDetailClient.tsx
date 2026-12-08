@@ -681,7 +681,13 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => runDocAction("convert_to_invoice")}
+            onClick={() => {
+              if (invoice.docType === "proforma") {
+                router.push(`/faktury/nova?settleProformaId=${encodeURIComponent(invoice.id)}`);
+              } else {
+                void runDocAction("convert_to_invoice");
+              }
+            }}
           >
             <ArrowRightLeft className="size-3.5" />
             {invoice.docType === "proforma"

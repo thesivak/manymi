@@ -154,6 +154,7 @@ export function InvoicesClient({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteTemplateTarget, setDeleteTemplateTarget] = useState<InvoiceTemplate | null>(null);
+  const [deleteDraftTarget, setDeleteDraftTarget] = useState<InvoiceListRow | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -709,8 +710,14 @@ export function InvoicesClient({
                       />
                     </TableCell>
                     <TableCell className="num whitespace-nowrap">
-                      <Link href={`/faktury/${row.id}`} className="font-semibold hover:underline">
-                        {row.number}
+                      <Link
+                        href={`/faktury/${row.id}`}
+                        className="font-semibold hover:underline"
+                        title={row.number}
+                      >
+                        {row.status === "draft" && /^KONCEPT-/i.test(row.number)
+                          ? "Koncept"
+                          : row.number}
                       </Link>
                       {row.exportedAt && (
                         <span className="block text-xs text-muted-foreground">exportováno</span>
@@ -766,12 +773,22 @@ export function InvoicesClient({
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-3 text-xs">
                         {row.status === "draft" ? (
-                          <Link
-                            href={`/faktury/${row.id}`}
-                            className="font-semibold underline underline-offset-4"
-                          >
-                            Dokončit
-                          </Link>
+                          <>
+                            <Link
+                              href={`/faktury/${row.id}`}
+                              className="font-semibold underline underline-offset-4"
+                            >
+                              Dokončit
+                            </Link>
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-destructive cursor-pointer"
+                              disabled={busyId === row.id}
+                              onClick={() => setDeleteDraftTarget(row)}
+                            >
+                              Smazat
+                            </button>
+                          </>
                         ) : (
                           <>
                             {row.status === "issued" &&
@@ -866,6 +883,43 @@ export function InvoicesClient({
             }
             setDeleteTemplateTarget(null);
             showToast("Šablona odstraněna.");
+            router.refresh();
+          } finally {
+            setBusyId(null);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteDraftTarget)}
+        title="Smazat koncept?"
+        description={
+          deleteDraftTarget ? (
+            <>
+              Opravdu chcete trvale smazat rozpracovaný koncept pro{" "}
+              <strong className="text-foreground">{deleteDraftTarget.customerName}</strong>?
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Smazat koncept"
+        busy={Boolean(deleteDraftTarget && busyId === deleteDraftTarget.id)}
+        onCancel={() => setDeleteDraftTarget(null)}
+        onConfirm={async () => {
+          if (!deleteDraftTarget) return;
+          setBusyId(deleteDraftTarget.id);
+          try {
+            const res = await fetch(`/api/invoices/${encodeURIComponent(deleteDraftTarget.id)}`, {
+              method: "DELETE",
+            });
+            if (!res.ok) {
+              const d = await res.json().catch(() => ({}));
+              showToast(d.error ?? "Koncept se nepodařilo smazat.");
+              return;
+            }
+            setDeleteDraftTarget(null);
+            showToast("Koncept byl smazán.");
             router.refresh();
           } finally {
             setBusyId(null);

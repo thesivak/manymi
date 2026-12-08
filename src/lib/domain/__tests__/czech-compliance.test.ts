@@ -9,6 +9,7 @@ import {
   czechAccountToIban,
   extractVariableSymbol,
   isNonCzechEuVatId,
+  stripDepositPrefixFromItemDescription,
   validateBankAccountInput,
   validateCzechBankAccount,
   validateDic,
@@ -1976,6 +1977,17 @@ describe("Stormware POHODA XML, SPAYD/SEPA, EU DIČ, ADIS, Inbox ISDOC a RBAC", 
       iban: "CZ6608000000006755832339",
     });
     expect(mismatchedBareNumber.ok).toBe(false);
+
+    // 1c. Čištění úvodního „Záloha na …“ z položky při předvyplnění vyúčtovací faktury
+    expect(
+      stripDepositPrefixFromItemDescription(
+        "Záloha na IT služby spojené s údržbou a zabezpečením firemní IT infrastruktury.",
+      ),
+    ).toBe("IT služby spojené s údržbou a zabezpečením firemní IT infrastruktury.");
+    expect(stripDepositPrefixFromItemDescription("Záloha na vývoj e-shopu")).toBe("Vývoj e-shopu");
+    expect(stripDepositPrefixFromItemDescription("Záloha - konzultace")).toBe("Konzultace");
+    expect(stripDepositPrefixFromItemDescription("Záloha")).toBe("Záloha");
+    expect(stripDepositPrefixFromItemDescription("IT konzultace")).toBe("IT konzultace");
 
     // 2. Aktivní kódy bank dle ČNB 256 (včetně 6600, 7101, 8610, 8620, 8660)
     for (const code of ["6600", "7101", "8610", "8620", "8660"]) {
