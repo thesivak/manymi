@@ -415,7 +415,7 @@ export function FinanceClient({
             <CardContent>
               <form
                 onSubmit={addManualTx}
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[130px_140px_130px_minmax(0,1fr)_145px_auto] items-center"
+                className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
               >
                 <Select
                   value={txForm.direction}
@@ -438,9 +438,9 @@ export function FinanceClient({
                   value={txForm.amountCzk}
                   onChange={(e) => setTxForm((p) => ({ ...p, amountCzk: e.target.value }))}
                 />
-                <Input aria-label="Měna pohybu" value={txForm.currency} maxLength={3}
+                <Input aria-label="Měna pohybu" className="h-9" value={txForm.currency} maxLength={3}
                   onChange={(e) => setTxForm((p) => ({ ...p, currency: e.target.value.toUpperCase() }))} />
-                <Input aria-label="Účet protistrany" placeholder="Účet protistrany / IBAN" value={txForm.counterpartyAccount}
+                <Input aria-label="Účet protistrany" className="h-9" placeholder="Účet protistrany / IBAN" value={txForm.counterpartyAccount}
                   onChange={(e) => setTxForm((p) => ({ ...p, counterpartyAccount: e.target.value }))} />
                 <Input
                   className="h-9 num"
@@ -493,7 +493,7 @@ export function FinanceClient({
                 visibleTransactions.map((tx) => (
                   <TableRow key={tx.id}>
                     <TableCell className="num whitespace-nowrap">{formatDateCz(tx.bookedAt)}</TableCell>
-                    <TableCell>
+                    <TableCell className="party-cell">
                       <span className="party-name block font-semibold" title={tx.counterpartyName}>
                         {tx.counterpartyName || "Bankovní pohyb"}
                       </span>

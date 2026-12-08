@@ -86,8 +86,11 @@ export function AppShell({
 
   const isOnboardingDashboard = pathname === "/" && !activeCompany.ico.trim();
   const isNewInvoicePage = pathname === "/faktury/nova";
+  // The header "Nová faktura" is always a secondary shortcut; each page owns its one primary action.
+  // On phones the floating thumb action stays primary only where the page has none of its own.
   const hasOwnPrimaryCta =
     pathname === "/" ||
+    pathname === "/faktury" ||
     pathname === "/nakup" ||
     pathname === "/cenik" ||
     pathname === "/finance" ||
@@ -136,7 +139,7 @@ export function AppShell({
             {!isNewInvoicePage && !isOnboardingDashboard && (
               <Button
                 asChild
-                variant={hasOwnPrimaryCta ? "outline" : "default"}
+                variant="outline"
                 size="sm"
                 className="app-invoice-action h-11 px-3.5"
               >

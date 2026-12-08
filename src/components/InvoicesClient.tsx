@@ -422,14 +422,12 @@ export function InvoicesClient({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              {section !== "invoice" && (
-                <Button asChild variant="outline" size="sm">
-                  <Link href={`/faktury/nova?docType=${section}`}>
-                    <Plus className="size-3.5" />
-                    Nový doklad ({DOC_TYPE_LABELS[section].short})
-                  </Link>
-                </Button>
-              )}
+              <Button asChild>
+                <Link href={`/faktury/nova?docType=${section}`}>
+                  <Plus className="size-4" />
+                  {section === "invoice" ? "Nová faktura" : `Nový doklad (${DOC_TYPE_LABELS[section].short})`}
+                </Link>
+              </Button>
             </>
           )}
         </div>

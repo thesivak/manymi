@@ -597,7 +597,7 @@ export function PurchasesClient({
                       </span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="party-cell">
                     <span className="party-name block font-semibold" title={p.supplierName}>{p.supplierName}</span>
                     <span className="party-description block text-xs text-muted-foreground" title={p.description}>{p.description}</span>
                   </TableCell>
