@@ -3,6 +3,7 @@ import {
   buildNewSequenceValues,
   checkRequestedSequence,
   compareSequencesForDefault,
+  formatSequenceNumber,
   isUniqueViolation,
   issueYearFromDate,
   NumberingError,
@@ -22,6 +23,7 @@ function seq(partial: Partial<Seq> & Pick<Seq, "id">): Seq {
     name: "Faktury",
     prefix: "",
     separator: "-",
+    pattern: "yyyy-n",
     year: 2026,
     nextNumber: 1,
     padding: 4,
@@ -117,7 +119,7 @@ describe("číslování dokladů — explicitně zvolená řada", () => {
 });
 
 describe("číslování dokladů — rozpoznání čísla z řady", () => {
-  const s = { prefix: "FV", year: 2026, padding: 4, separator: "-" };
+  const s = { prefix: "FV", year: 2026, padding: 4, separator: "-", pattern: "yyyy-n" };
 
   it("vrací pořadové číslo pro číslo ve formátu řady", () => {
     expect(parseSeriesNumber(s, "FV2026-0007")).toBe(7);
@@ -131,6 +133,28 @@ describe("číslování dokladů — rozpoznání čísla z řady", () => {
     expect(parseSeriesNumber(s, "FV2026-0000")).toBeNull();
     expect(parseSeriesNumber(s, "FV2026-00a7")).toBeNull();
     expect(parseSeriesNumber(s, "FV2026-")).toBeNull();
+  });
+
+  it.each([
+    ["yy-n", "", "260029"],
+    ["n-yyyy", "/", "0029/2026"],
+    ["n-yy", "/", "0029/26"],
+    ["n", "", "0029"],
+  ])("skladba %s: zobrazení a rozklad čísla si odpovídají", (pattern, separator, body) => {
+    const f = { prefix: "FV-", year: 2026, padding: 4, separator, pattern };
+    expect(formatSequenceNumber(f, 29)).toBe(`FV-${body}`);
+    expect(parseSeriesNumber(f, `FV-${body}`)).toBe(29);
+    expect(parseSeriesNumber(f, "FV-")).toBeNull();
+  });
+
+  it("řada bez roku v čísle pokračuje i v novém roce a pro starší rok", () => {
+    const rows = [
+      seq({ id: "a", prefix: "FV-", pattern: "n", nextNumber: 30, isDefault: true }),
+      seq({ id: "old", prefix: "FV-", pattern: "n", year: 2025, nextNumber: 13, isDefault: true }),
+    ];
+    for (const year of [2025, 2026, 2027]) {
+      expect(previewNextNumber(rows, { ...scope, year }).number).toBe("FV-0030");
+    }
   });
 
   it("náhled čísla odpovídá výchozí řadě, případně nové řadě pro rok", () => {

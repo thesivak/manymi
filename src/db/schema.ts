@@ -469,6 +469,7 @@ export const numberSequences = pgTable(
     year: integer("year").notNull(),
     nextNumber: integer("next_number").notNull().default(1),
     padding: integer("padding").notNull().default(4),
+    pattern: text("pattern").notNull().default("yyyy-n"), // yyyy-n | yy-n | n-yyyy | n-yy | n
     isDefault: boolean("is_default").notNull().default(false),
     createdAt: text("created_at").notNull(),
   },

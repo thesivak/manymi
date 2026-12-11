@@ -644,15 +644,34 @@ export function buildEpcSepaQr(input: EpcSepaQrInput): string {
   ].join("\n");
 }
 
+/** Skladba čísla dokladu za prefixem: rok (čtyř-/dvoumístný/žádný) a pořadí (n). */
+export const NUMBER_PATTERNS = ["yyyy-n", "yy-n", "n-yyyy", "n-yy", "n"] as const;
+export type NumberPattern = (typeof NUMBER_PATTERNS)[number];
+export const DEFAULT_NUMBER_PATTERN: NumberPattern = "yyyy-n";
+
 export function formatInvoiceNumber(
   prefix: string,
   year: number,
   sequenceNumber: number,
   padding = 4,
   separator = "-",
+  pattern: string = DEFAULT_NUMBER_PATTERN,
 ): string {
-  const padded = String(sequenceNumber).padStart(padding, "0");
-  return `${prefix}${year}${separator}${padded}`;
+  const counter = String(sequenceNumber).padStart(padding, "0");
+  const fullYear = String(year);
+  const shortYear = fullYear.slice(-2);
+  switch (pattern) {
+    case "yy-n":
+      return `${prefix}${shortYear}${separator}${counter}`;
+    case "n-yyyy":
+      return `${prefix}${counter}${separator}${fullYear}`;
+    case "n-yy":
+      return `${prefix}${counter}${separator}${shortYear}`;
+    case "n":
+      return `${prefix}${counter}`;
+    default:
+      return `${prefix}${fullYear}${separator}${counter}`;
+  }
 }
 
 const DOC_TYPE_VS_PREFIX: Partial<Record<string, string>> = {

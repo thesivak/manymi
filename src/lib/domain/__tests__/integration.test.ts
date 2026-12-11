@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
-import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
 import { lookupAresByIco } from "../ares";
 import { calculateInvoiceTotals } from "../money";
 import { db, ensureDatabaseReady } from "@/db";
@@ -51,10 +50,26 @@ import { executeImportBundle } from "@/lib/import/runner";
 import { deterministicImportUuid, manymiImportBundleSchema } from "@/lib/import/bundle";
 import { unpairBankTransaction } from "@/lib/bank-service";
 
-// Nedostupná ČNB by test zdržela o 6 s na každý dotaz, přes jeho časový limit.
-beforeAll(stubCnbFetch);
-afterAll(() => {
-  vi.unstubAllGlobals();
+// Bez živé ČNB: při jejím výpadku čeká každý dotaz 6 s a průchod by překročil timeout testu.
+// Mockuje se celý překlad kurzu (ne fetch), aby se smyšlený kurz nezapsal do cache `cnb_rates`.
+vi.mock("../cnb", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../cnb")>();
+  const resolveCnbQuoteForDate: typeof actual.resolveCnbQuoteForDate = async (currency, isoDate) => {
+    if (currency === "CZK") return actual.resolveCnbQuoteForDate(currency, isoDate);
+    if (currency !== "EUR") {
+      throw new actual.CnbRateError(`Měna ${currency} není v denním kurzovním lístku ČNB.`, 400);
+    }
+    return {
+      currency,
+      amount: 1,
+      rate: "25.000",
+      rateNumeric: 25,
+      perUnit: 25,
+      publishedDate: isoDate,
+      listNumber: "1",
+    };
+  };
+  return { ...actual, resolveCnbQuoteForDate };
 });
 
 describe("sleva na fakturu a složené DPH výpočty", () => {
@@ -1308,7 +1323,13 @@ describe("Supabase PostgreSQL end-to-end doménový průchod", () => {
         const [impPayRow] = await db
           .select()
           .from(payments)
-          .where(and(eq(payments.companyId, companyId), eq(payments.originInvoiceId, pfImp1.id)))
+          .where(
+            and(
+              eq(payments.companyId, companyId),
+              eq(payments.originInvoiceId, pfImp1.id),
+              eq(payments.direction, "in"), // na téže záloze visí i odchozí vratka
+            ),
+          )
           .orderBy(asc(payments.paidAt));
         expect(impPayRow).toBeTruthy();
         expect(impPayRow.paidAt).toBe("2026-04-05");

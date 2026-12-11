@@ -1,4 +1,10 @@
-import { czechAccountToIban, extractVariableSymbol, todayIso } from "@/lib/domain/czech";
+import {
+  czechAccountToIban,
+  DEFAULT_NUMBER_PATTERN,
+  extractVariableSymbol,
+  todayIso,
+  type NumberPattern,
+} from "@/lib/domain/czech";
 import { advanceRecurringDate } from "@/lib/domain/recurring";
 import {
   mapPaymentMethod,
@@ -149,6 +155,17 @@ function tokenizeLegacyIdokladMask(fmt: string): IdokladMaskToken[] {
   const runs = [...head.matchAll(/R{2,}/gi)];
   const run = runs[runs.length - 1];
   if (!run || run.index == null) {
+    // "CCCC/RRRR": rok až za pořadovým číslem.
+    const trailing = counter ? /^([^\p{L}]*)(R{4}|R{2})(?!R)(.*)$/iu.exec(suffix) : null;
+    if (counter && trailing) {
+      return [
+        { kind: "literal", text: head },
+        { kind: "counter", length: counter.length },
+        { kind: "literal", text: trailing[1] },
+        { kind: "year", digits: trailing[2].length === 4 ? 4 : 2 },
+        { kind: "literal", text: trailing[3] },
+      ];
+    }
     return [{ kind: "literal", text: head }, ...counterTokens];
   }
   const digits: 2 | 4 = run[0].length >= 4 ? 4 : 2;
@@ -182,18 +199,18 @@ export interface ParsedIdokladNumberFormat {
   prefix: string;
   separator: string;
   padding: number;
-  /** Set when Manymi's `${prefix}${year}${separator}${counter}` cannot reproduce the mask exactly. */
+  pattern: NumberPattern;
+  /** Set when Manymi's number format cannot reproduce the mask exactly. */
   warning?: string;
 }
 
 /**
- * Parses an iDoklad NumberFormat mask into Manymi's { prefix, separator, padding }, where numbers
- * are rendered as `${prefix}${yyyy}${separator}${counter}`.
+ * Parses an iDoklad NumberFormat mask into Manymi's { prefix, separator, padding, pattern }, see
+ * `formatInvoiceNumber` (4- or 2-digit year before or after the counter, or no year at all).
  *
  * Supported exactly: braced masks ("{RRRR}{CCCC}", "PR{RRRR}{CCC}", "FV-{RRRR}-{CCCC}",
- * "{RRRR}/{CCCC}") and the legacy brace-free form ("RRRRCCCC", "Z9RRRRCCCC", "RRRR-FV-CCCC").
- * Masks Manymi cannot render faithfully (2-digit year, month, no year, text after the counter,
- * counter before the year, unknown tokens) are still mapped as closely as possible, but come
+ * "{RRRR}/{CCCC}", "{RR}{CCCC}", "{CCCC}/{RRRR}", "FV-{CCCC}") and the legacy brace-free form ("RRRRCCCC", "Z9RRRRCCCC", "RRRR-FV-CCCC").
+ * Masks Manymi cannot render faithfully (month, text after the number, unknown tokens) are still mapped as closely as possible, but come
  * back with a `warning` so the importer can ask the user to review that series.
  */
 export function parseIdokladNumberFormat(
@@ -212,7 +229,7 @@ export function parseIdokladNumberFormat(
       received_invoice: "DF",
       receipt: "UC",
     };
-    return { prefix: defaultPrefixes[docType] ?? "", separator: "", padding: 4 };
+    return { prefix: defaultPrefixes[docType] ?? "", separator: "", padding: 4, pattern: DEFAULT_NUMBER_PATTERN };
   }
 
   const tokens = /[{}]/.test(fmt) ? tokenizeBracedIdokladMask(fmt) : tokenizeLegacyIdokladMask(fmt);
@@ -238,28 +255,39 @@ export function parseIdokladNumberFormat(
 
   const issues: string[] = [];
   const count = (kind: IdokladMaskToken["kind"]) => tokens.filter((t) => t.kind === kind).length;
-  if (!year) issues.push("chybí rok (Manymi rok vždy doplní)");
-  if (year?.kind === "year" && year.digits === 2) issues.push("dvoumístný rok (Manymi používá čtyřmístný)");
   if (count("year") > 1) issues.push("rok je v masce víckrát");
   if (count("month") > 0) issues.push("měsíc (Manymi ho v čísle nepodporuje)");
   if (!counter) issues.push("chybí pořadové číslo");
   if (count("counter") > 1) issues.push("pořadové číslo je v masce víckrát");
-  if (year && counter && counterIdx < yearIdx) issues.push("pořadové číslo je před rokem");
-  if (counter && literalText(counterIdx + 1, tokens.length)) issues.push("text za pořadovým číslem");
+  const numberEnd = Math.max(yearIdx, counterIdx);
+  if (counter && literalText(numberEnd + 1, tokens.length)) issues.push("text za pořadovým číslem");
   if (tokens.some((t) => t.kind === "literal" && t.unknownToken)) issues.push("neznámý token v {}");
   const warning = issues.length
     ? `Číselná řada s maskou „${fmt}“ nejde v Manymi zobrazit přesně (${issues.join(", ")}); zkontrolujte ji v Nastavení → Číselné řady.`
     : undefined;
 
-  const end = counterIdx >= 0 ? counterIdx : tokens.length;
-  const result =
-    yearIdx >= 0 && (counterIdx < 0 || yearIdx < counterIdx)
-      ? {
-          prefix: literalText(0, yearIdx),
-          separator: counterIdx >= 0 ? literalText(yearIdx + 1, counterIdx) : "",
-          padding,
-        }
-      : { prefix: literalText(0, end), separator: "", padding };
+  const yearDigits = year?.kind === "year" && year.digits === 2 ? "yy" : "yyyy";
+  let result: ParsedIdokladNumberFormat;
+  if (!year) {
+    // Maska bez roku i bez pořadí nic neurčuje — zůstane výchozí skladba s rokem.
+    const end = counter ? counterIdx : tokens.length;
+    const pattern = counter ? "n" : DEFAULT_NUMBER_PATTERN;
+    result = { prefix: literalText(0, end), separator: "", padding, pattern };
+  } else if (!counter || yearIdx < counterIdx) {
+    result = {
+      prefix: literalText(0, yearIdx),
+      separator: counter ? literalText(yearIdx + 1, counterIdx) : "",
+      padding,
+      pattern: `${yearDigits}-n`,
+    };
+  } else {
+    result = {
+      prefix: literalText(0, counterIdx),
+      separator: literalText(counterIdx + 1, yearIdx),
+      padding,
+      pattern: `n-${yearDigits}`,
+    };
+  }
   return warning ? { ...result, warning } : result;
 }
 
@@ -627,6 +655,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
       year: num(s.Year, new Date().getFullYear()),
       nextNumber: Math.max(1, num(s.LastNumber, 0) + 1),
       padding: parsedFmt.padding,
+      pattern: parsedFmt.pattern,
       isDefault: bool(s.IsDefault, false),
     });
   }

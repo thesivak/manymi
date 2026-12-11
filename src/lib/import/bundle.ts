@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { z } from "zod";
+import { DEFAULT_NUMBER_PATTERN, NUMBER_PATTERNS } from "@/lib/domain/czech";
 
 /**
  * Canonical intermediate format for importing an entire company (account)
@@ -102,6 +103,7 @@ export const importSequenceSchema = z.object({
   year: z.number().int(),
   nextNumber: z.number().int().min(1).default(1),
   padding: z.number().int().min(1).max(8).default(4),
+  pattern: z.enum(NUMBER_PATTERNS).default(DEFAULT_NUMBER_PATTERN),
   isDefault: z.boolean().default(false),
 });
 

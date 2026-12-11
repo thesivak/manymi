@@ -16,7 +16,8 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { daysBetweenIso, formatInvoiceNumber } from "@/lib/domain/czech";
+import { daysBetweenIso } from "@/lib/domain/czech";
+import { formatNextNumber } from "@/lib/domain/numbering";
 import { checkIssuedDocumentDeletable } from "@/lib/domain/documents";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
@@ -244,13 +245,7 @@ export default async function InvoiceDetailPage({
           year: s.year,
           name: s.name,
           isDefault: s.isDefault,
-          nextFormatted: formatInvoiceNumber(
-            s.prefix,
-            s.year,
-            s.nextNumber,
-            s.padding,
-            s.separator,
-          ),
+          nextFormatted: formatNextNumber(s, seqRows),
         }))}
         initialData={{
           docType: (inv.docType as SalesDocType) || "invoice",

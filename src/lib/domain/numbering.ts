@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import { cashVouchers, invoices, numberSequences, purchases, type NumberSequence } from "@/db/schema";
-import { formatInvoiceNumber, isRealIsoDate } from "./czech";
+import { DEFAULT_NUMBER_PATTERN, formatInvoiceNumber, isRealIsoDate } from "./czech";
 import { DOC_TYPE_LABELS, type SalesDocType } from "./money";
 
 export type SequenceDocType =
@@ -74,6 +74,7 @@ type SequenceLike = Pick<
   | "year"
   | "nextNumber"
   | "padding"
+  | "pattern"
   | "isDefault"
   | "createdAt"
 >;
@@ -138,35 +139,81 @@ export function checkRequestedSequence(
   return null;
 }
 
+export type SequenceFormat = Pick<
+  SequenceLike,
+  "prefix" | "year" | "padding" | "separator" | "pattern"
+>;
+
+/** Číslo dokladu s pořadím `n` ve formátu řady. */
+export function formatSequenceNumber(seq: SequenceFormat, n: number): string {
+  return formatInvoiceNumber(seq.prefix, seq.year, n, seq.padding, seq.separator, seq.pattern);
+}
+
 const MAX_SERIES_NUMBER = 999_999_999;
 
 /**
  * Pokud `number` přesně odpovídá formátu dané řady, vrátí jeho pořadové číslo, jinak null
  * (pak jde o ručně zadané číslo mimo řadu).
  */
-export function parseSeriesNumber(
-  seq: Pick<SequenceLike, "prefix" | "year" | "padding" | "separator">,
-  number: string,
-): number | null {
-  const head = `${seq.prefix}${seq.year}${seq.separator}`;
-  if (!number.startsWith(head)) return null;
-  const tail = number.slice(head.length);
-  if (!/^\d+$/.test(tail)) return null;
-  const n = Number(tail);
-  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_SERIES_NUMBER) return null;
-  if (formatInvoiceNumber(seq.prefix, seq.year, n, seq.padding, seq.separator) !== number) {
-    return null;
+export function parseSeriesNumber(seq: SequenceFormat, number: string): number | null {
+  if (!number.startsWith(seq.prefix)) return null;
+  let rest = number.slice(seq.prefix.length);
+  if (seq.pattern !== "n") {
+    const year = seq.pattern.includes("yyyy") ? String(seq.year) : String(seq.year).slice(-2);
+    if (seq.pattern.startsWith("n-")) {
+      const tail = `${seq.separator}${year}`;
+      if (!rest.endsWith(tail)) return null;
+      rest = rest.slice(0, rest.length - tail.length);
+    } else {
+      const head = `${year}${seq.separator}`;
+      if (!rest.startsWith(head)) return null;
+      rest = rest.slice(head.length);
+    }
   }
-  return n;
+  if (!/^\d+$/.test(rest)) return null;
+  const n = Number(rest);
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_SERIES_NUMBER) return null;
+  return formatSequenceNumber(seq, n) === number ? n : null;
+}
+
+/**
+ * Další pořadové číslo řady. Řady bez roku v čísle ("FV-0029") sdílejí čítač napříč roky,
+ * protože jejich čísla by se jinak v novém roce opakovala.
+ */
+export function effectiveNextNumber(
+  seq: Pick<SequenceLike, "companyId" | "docType" | "prefix" | "pattern" | "nextNumber">,
+  rows: readonly Pick<
+    SequenceLike,
+    "companyId" | "docType" | "prefix" | "pattern" | "nextNumber"
+  >[],
+): number {
+  if (seq.pattern !== "n") return seq.nextNumber;
+  return rows
+    .filter(
+      (r) =>
+        r.companyId === seq.companyId &&
+        r.docType === seq.docType &&
+        r.pattern === "n" &&
+        r.prefix === seq.prefix,
+    )
+    .reduce((max, r) => Math.max(max, r.nextNumber), seq.nextNumber);
+}
+
+/** Náhled dalšího čísla konkrétní řady. */
+export function formatNextNumber(seq: SequenceLike, rows: readonly SequenceLike[]): string {
+  return formatSequenceNumber(seq, effectiveNextNumber(seq, rows));
 }
 
 /** Hodnoty nové řady pro rok, s převzetím formátu ze vzorové řady stejného typu. */
 export function buildNewSequenceValues(
-  template: Pick<SequenceLike, "name" | "prefix" | "separator" | "padding"> | null,
+  template: Pick<
+    SequenceLike,
+    "name" | "prefix" | "separator" | "padding" | "pattern" | "nextNumber"
+  > | null,
   scope: SequenceScope,
   id: string,
   now: string,
-): typeof numberSequences.$inferInsert {
+): typeof numberSequences.$inferInsert & SequenceFormat & { nextNumber: number } {
   const meta = sequenceDocLabel(scope.docType);
   return {
     id,
@@ -176,8 +223,10 @@ export function buildNewSequenceValues(
     prefix: template?.prefix ?? meta.prefix,
     separator: template?.separator ?? "-",
     year: scope.year,
-    nextNumber: 1,
+    // Bez roku v čísle by restart od 1 opakoval čísla z minulých let.
+    nextNumber: template?.pattern === "n" ? template.nextNumber : 1,
     padding: template?.padding ?? 4,
+    pattern: template?.pattern ?? DEFAULT_NUMBER_PATTERN,
     isDefault: true,
     createdAt: now,
   };
@@ -200,13 +249,14 @@ export function previewNextNumber<T extends SequenceLike>(
   if (seq) {
     return {
       sequence: seq,
-      number: formatInvoiceNumber(seq.prefix, seq.year, seq.nextNumber, seq.padding, seq.separator),
+      number: formatNextNumber(seq, rows),
     };
   }
   const tpl = buildNewSequenceValues(pickTemplateSequence(rows, scope), scope, "", "");
+  const nextNumber = effectiveNextNumber({ ...tpl, docType: scope.docType }, rows);
   return {
     sequence: null,
-    number: formatInvoiceNumber(tpl.prefix ?? "", scope.year, 1, tpl.padding ?? 4, tpl.separator ?? "-"),
+    number: formatSequenceNumber(tpl, nextNumber),
   };
 }
 
@@ -348,8 +398,13 @@ export async function allocateDocumentNumber(
 
   // Automatické číslo přeskočí čísla obsazená ručně (např. změnou čísla existujícího dokladu),
   // jinak by řada narážela na kolizi a rollback by čítač vrátil na stejnou hodnotu.
+  const sharedNext =
+    seq.pattern === "n"
+      ? effectiveNextNumber(seq, await loadSequencesForType(tx, input.companyId, input.docType))
+      : 0;
+  const floor = Math.max(requestedN ?? 0, sharedNext);
   for (let attempt = 0; attempt < MAX_OCCUPIED_SKIPS; attempt += 1) {
-    const allocated = await bumpSequence(tx, input.companyId, seq.id, requestedN ?? 0);
+    const allocated = await bumpSequence(tx, input.companyId, seq.id, floor);
     if (requestedN !== null) return allocated;
     const occupied = await isNumberOccupied(tx, input.companyId, input.docType, allocated.number);
     if (!occupied) return allocated;
@@ -377,19 +432,14 @@ async function bumpSequence(
       year: numberSequences.year,
       padding: numberSequences.padding,
       separator: numberSequences.separator,
+      pattern: numberSequences.pattern,
     });
   if (!row) {
     throw new NumberingError("Číselná řada nebyla nalezena.", 409);
   }
   return {
     sequenceId,
-    number: formatInvoiceNumber(
-      row.prefix,
-      row.year,
-      Number(row.allocated),
-      row.padding,
-      row.separator,
-    ),
+    number: formatSequenceNumber(row, Number(row.allocated)),
     fromSequence: true,
   };
 }
@@ -486,7 +536,21 @@ export async function inspectAndRollbackDocumentNumber(
     };
   }
 
-  const isLatestInSequence = matchedSeq.nextNumber === parsedN + 1;
+  let currentNextNumber = matchedSeq.nextNumber;
+  if (matchedSeq.pattern === "n") {
+    const rows = await executor
+      .select()
+      .from(numberSequences)
+      .where(
+        and(
+          eq(numberSequences.companyId, params.companyId),
+          eq(numberSequences.docType, params.docType),
+        ),
+      );
+    currentNextNumber = effectiveNextNumber(matchedSeq, rows);
+  }
+  const isLatestInSequence =
+    matchedSeq.nextNumber === parsedN + 1 && currentNextNumber === parsedN + 1;
   if (params.commitRollback && isLatestInSequence) {
     await executor
       .update(numberSequences)
@@ -506,6 +570,6 @@ export async function inspectAndRollbackDocumentNumber(
     sequenceId: matchedSeq.id,
     sequenceName: matchedSeq.name,
     seriesNumber: parsedN,
-    currentNextNumber: matchedSeq.nextNumber,
+    currentNextNumber,
   };
 }

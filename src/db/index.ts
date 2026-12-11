@@ -1110,6 +1110,7 @@ const BOOTSTRAP_STATEMENTS = [
      AND paid_minor = 0`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pending_import_paid_minor BIGINT NOT NULL DEFAULT 0`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_updated_at TEXT`,
+  `ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS pattern TEXT NOT NULL DEFAULT 'yyyy-n'`,
   `CREATE TABLE IF NOT EXISTS company_logos (
     company_id TEXT PRIMARY KEY NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
     mime_type TEXT NOT NULL,

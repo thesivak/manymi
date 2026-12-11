@@ -871,6 +871,25 @@ export function IdokladImportWizard({
               <div><strong>{report.imported.bankAccounts}</strong> účtů · <strong>{report.imported.sequences}</strong> řad</div>
             </div>
 
+            {report.nextInvoiceNumber && (
+              <p className="text-sm">
+                Příští vydaná faktura dostane číslo <strong>{report.nextInvoiceNumber}</strong>.
+              </p>
+            )}
+
+            {report.warnings.length > 0 && (
+              <Alert>
+                <AlertTitle>Ke kontrole ({report.warnings.length})</AlertTitle>
+                <AlertDescription>
+                  <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-4">
+                    {report.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            )}
+
             {report.skipped.invoices > 0 && (
               <p className="text-xs text-muted-foreground">
                 Přeskočeno {report.skipped.invoices} již dříve importovaných dokladů.
