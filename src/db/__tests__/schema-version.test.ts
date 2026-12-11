@@ -9,6 +9,9 @@ import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 /**
  * Otisky vydaných verzí. Existující řádky NIKDY neměňte: databáze, které verzi už mají, by změnu
  * nedostaly. Nová změna schématu = nová verze v DELTA_MIGRATIONS a nový řádek tady.
+ *
+ * Známé omezení: současnou změnu SQL i otisku test nepozná. U každé změny RELEASED proto musí
+ * reviewer ověřit, zda už verze nebyla vydaná.
  */
 const RELEASED: Record<number, string> = {
   29: "8d38366541bc80b4394dc6258e1ea8d718bf09f5ff2284643d804b31e8b39afa",

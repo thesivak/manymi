@@ -2,6 +2,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/mcp/route";
 import { DocumentDomainError } from "@/lib/domain/documents";
+import { MAX_MCP_BODY_BYTES } from "../body";
 import { reportDatabaseError } from "../db-error";
 
 const ensureDatabaseReady = vi.hoisted(() => vi.fn<() => Promise<void>>());
@@ -94,9 +95,28 @@ describe("chyby databáze v MCP", () => {
       expect(res.status).toBe(503);
       expect(res.headers.get("www-authenticate")).toBeNull();
       expect(JSON.parse(text)).toMatchObject({
-        jsonrpc: "2.0", id: null, error: { code: -32603, message: expect.stringMatching(/\(ID chyby: [0-9a-f]{8}\)$/) },
+        jsonrpc: "2.0", id: 1, error: { code: -32603, message: expect.stringMatching(/\(ID chyby: [0-9a-f]{8}\)$/) },
       });
       expect(text + JSON.stringify(logged.mock.calls)).not.toMatch(SECRETS);
     },
   );
+
+  it.each([
+    ["řetězec", JSON.stringify({ id: "req-1" }), "req-1"],
+    ["nula", JSON.stringify({ id: 0 }), 0],
+    ["příliš dlouhý řetězec", JSON.stringify({ id: "x".repeat(129) }), null],
+    ["objekt", JSON.stringify({ id: { a: 1 } }), null],
+    ["chybí", JSON.stringify({ method: "tools/list" }), null],
+    ["tělo není JSON", "{", null],
+    ["tělo je null", "null", null],
+    ["prázdné tělo", "", null],
+    ["tělo nad limit", JSON.stringify({ id: 1, x: "x".repeat(MAX_MCP_BODY_BYTES) }), null],
+  ])("id v odpovědi 503: %s", async (_name, body, id) => {
+    ensureDatabaseReady.mockRejectedValueOnce(dbError("x", { code: "ECONNREFUSED" }));
+    const res = await POST(
+      new Request("https://app.manymi.cz/api/mcp", { method: "POST", headers: { authorization: "Bearer mnm_live_test" }, body }),
+    );
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { id: unknown }).id).toBe(id);
+  });
 });

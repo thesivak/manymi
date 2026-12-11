@@ -110,28 +110,40 @@ describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z v
       expect(hosts).toHaveLength(1);
     });
 
-    it("souběžné zápisy s různou množinou měn se nesmíchají", async () => {
-      // Každé odpovědi chybí jiná měna, takže sloučené řádky neodpovídají žádné z nich. ČNB odpoví,
-      // až když čekají oba požadavky, aby oba minuly cache a zapisovaly zároveň.
-      const missing = [/Polsko.*\n/, /Maďarsko.*\n/];
+    const listOf = (...codes: string[]) =>
+      CNB_LIST_2026_11_30.split("\n")
+        .filter((line, i) => i < 2 || codes.some((code) => line.includes(`|${code}|`)))
+        .join("\n");
+    it.each([
+      ["disjunktní měny", listOf("EUR"), listOf("USD")],
+      ["překrývající se měny", listOf("EUR", "USD", "HUF"), listOf("EUR", "USD", "PLN")],
+    ])("souběžné zápisy se nesmíchají: %s", async (_name, ...lists) => {
+      // INSERT v této dočasné databázi trvá 300 ms, takže bez zámku by druhý zápis stihl svůj DELETE
+      // ještě před potvrzením prvního. Čas je pevný, smíchané řádky by tedy prošly i kontrolou při čtení.
+      await v29.sql.unsafe(`
+        CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.3); RETURN NULL; END $$;
+        CREATE TRIGGER slow_insert BEFORE INSERT ON cnb_rates FOR EACH STATEMENT EXECUTE FUNCTION slow_insert()`);
+      // ČNB odpoví, až když čekají oba požadavky, aby oba minuly cache.
       let waiting = 0;
       let release = () => {};
       const bothWaiting = new Promise<void>((resolve) => (release = resolve));
       const hosts = stubCnbFetch({
         www: async () => {
-          const list = CNB_LIST_2026_11_30.replace(missing[waiting++], "");
-          if (waiting === missing.length) release();
+          const list = lists[waiting++];
+          if (waiting === lists.length) release();
           await bothWaiting;
           return new Response(list);
         },
       });
       vi.resetModules();
       const { getCnbExchangeRates } = await import("@/lib/domain/cnb");
-      const results = await Promise.all(missing.map(() => getCnbExchangeRates("2026-11-30")));
+      const results = await Promise.all(lists.map(() => getCnbExchangeRates("2026-11-30")));
       expect(hosts).toEqual(["www.cnb.cz", "www.cnb.cz"]);
-      const rows = await db.select().from(cnbRates);
-      const stored = rows.map((r) => r.currency).sort();
-      expect(results.map((r) => Object.keys(r.quotes).filter((c) => c !== "CZK").sort())).toContainEqual(stored);
+      expect(console.warn).not.toHaveBeenCalled();
+
+      // Další instance přečte z cache přesně jeden z obou lístků.
+      expect(results).toContainEqual(await load());
+      expect(hosts).toHaveLength(2);
     });
 
     it.each([

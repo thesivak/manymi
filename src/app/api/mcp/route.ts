@@ -9,8 +9,15 @@ import { authenticateMcpBearer, handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_TOOL
 // OAuth záměrně neinzerujeme: 401 nese jen prostou Bearer výzvu bez `resource_metadata`,
 // aby klienti (Codex, mcp-remote) nespouštěli OAuth s callbackem na localhost.
 
-function jsonRpcError(status: number, code: number, message: string, headers?: HeadersInit) {
-  return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code, message } }, { status, headers });
+type JsonRpcId = string | number | null;
+
+function jsonRpcError(
+  status: number,
+  code: number,
+  message: string,
+  { headers, id = null }: { headers?: HeadersInit; id?: JsonRpcId } = {},
+) {
+  return NextResponse.json({ jsonrpc: "2.0", id, error: { code, message } }, { status, headers });
 }
 
 function parseJson(raw: string): unknown {
@@ -19,6 +26,14 @@ function parseJson(raw: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** `id` požadavku, pokud ho jde z těla (s limitem velikosti) bezpečně vrátit; jinak null. */
+async function readRequestId(req: Request): Promise<JsonRpcId> {
+  const raw = await readBodyWithLimit(req, MAX_MCP_BODY_BYTES).catch(() => null);
+  const id = raw ? (parseJson(raw) as { id?: unknown } | null)?.id : null;
+  if (typeof id === "number") return id;
+  return typeof id === "string" && id.length <= 128 ? id : null;
 }
 
 export async function GET(req: Request) {
@@ -45,7 +60,7 @@ export async function POST(req: Request) {
       401,
       -32001,
       "Chybí API klíč. Pošlete hlavičku Authorization: Bearer <API klíč> (Manymi → Nastavení → MCP & API).",
-      { "WWW-Authenticate": MCP_BEARER_CHALLENGE },
+      { headers: { "WWW-Authenticate": MCP_BEARER_CHALLENGE } },
     );
   }
 
@@ -54,14 +69,15 @@ export async function POST(req: Request) {
     apiKey = await authenticateMcpBearer(header);
   } catch (err) {
     // Ověření klíče sahá do DB (a spouští migraci schématu). Výpadek není neplatný klíč.
-    return jsonRpcError(503, -32603, reportInternalError("authenticate", err));
+    const message = reportInternalError("authenticate", err);
+    return jsonRpcError(503, -32603, message, { id: await readRequestId(req) });
   }
   if (!apiKey) {
     return jsonRpcError(
       401,
       -32001,
       "Neplatný nebo zrušený API klíč. Vygenerujte nový v Manymi → Nastavení → MCP & API.",
-      { "WWW-Authenticate": `${MCP_BEARER_CHALLENGE}, error="invalid_token"` },
+      { headers: { "WWW-Authenticate": `${MCP_BEARER_CHALLENGE}, error="invalid_token"` } },
     );
   }
 

@@ -10,7 +10,7 @@
  */
 
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { safeDbErrorFields } from "@/db/errors";
 import { cnbRates } from "@/db/schema";
@@ -224,14 +224,14 @@ async function writeDbCache(snapshot: CnbRatesSnapshot): Promise<void> {
       }))
       .sort((a, b) => (a.currency < b.currency ? -1 : 1));
     await db.transaction(async (tx) => {
+      // Zámek na datum: bez něj by dva zápisy prošly DELETE zároveň a řádky různých měn se smíchaly.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`cnb_rates:${requestedDate}`}, 0))`);
       await tx.delete(cnbRates).where(eq(cnbRates.requestedDate, requestedDate));
       await tx.insert(cnbRates).values(values);
     });
   } catch (err) {
     // Výpadek cache doklad neblokuje, kurz už máme.
-    const { code } = safeDbErrorFields(err);
-    // 23505: souběžný požadavek mezitím uložil celý lístek sám.
-    if (code !== "23505") console.warn("CNB rate cache write failed", { requestedDate, code });
+    console.warn("CNB rate cache write failed", { requestedDate, code: safeDbErrorFields(err).code });
   }
 }
 
