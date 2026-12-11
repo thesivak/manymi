@@ -129,7 +129,7 @@ describe.each(["/mcp", "/api/mcp"])("HTTP — MCP na %s (jen API klíč)", (mcpP
     }
   });
 
-  it("POST s platným API klíčem vrátí 7 nástrojů", async () => {
+  it("POST s platným API klíčem vrátí 11 nástrojů", async () => {
     const res = await appFetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${VALID_KEY}` },
@@ -137,6 +137,6 @@ describe.each(["/mcp", "/api/mcp"])("HTTP — MCP na %s (jen API klíč)", (mcpP
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: { tools: unknown[] } };
-    expect(json.result.tools).toHaveLength(7);
+    expect(json.result.tools).toHaveLength(11);
   });
 });

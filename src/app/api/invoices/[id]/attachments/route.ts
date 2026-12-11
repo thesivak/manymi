@@ -1,13 +1,15 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { documentAttachments, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import {
+  insertDocumentAttachment,
+  listDocumentAttachments,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_DOCUMENT,
+} from "@/lib/domain/attachments";
 import { requireWriteAccess } from "@/lib/permissions";
-
-const MAX_FILES = 5;
-const MAX_BYTES = 2 * 1024 * 1024; // 2 MB (parita s iDoklad limitem 5 × 2 MB)
 
 export async function GET(
   _req: Request,
@@ -17,23 +19,7 @@ export async function GET(
   if (!ctx) return NextResponse.json({ error: "Nepřihlášený uživatel." }, { status: 401 });
   const { id } = await context.params;
 
-  const list = await db
-    .select({
-      id: documentAttachments.id,
-      filename: documentAttachments.filename,
-      mimeType: documentAttachments.mimeType,
-      sizeBytes: documentAttachments.sizeBytes,
-      createdAt: documentAttachments.createdAt,
-    })
-    .from(documentAttachments)
-    .where(
-      and(
-        eq(documentAttachments.companyId, ctx.activeCompany.id),
-        eq(documentAttachments.ownerType, "invoice"),
-        eq(documentAttachments.ownerId, id),
-      ),
-    )
-    .orderBy(desc(documentAttachments.createdAt));
+  const list = await listDocumentAttachments(ctx.activeCompany.id, "invoice", id);
 
   return NextResponse.json({ data: list });
 }
@@ -54,19 +40,10 @@ export async function POST(
     .where(and(eq(invoices.id, id), eq(invoices.companyId, ctx.activeCompany.id)));
   if (!inv) return NextResponse.json({ error: "Doklad nenalezen." }, { status: 404 });
 
-  const existing = await db
-    .select({ id: documentAttachments.id })
-    .from(documentAttachments)
-    .where(
-      and(
-        eq(documentAttachments.companyId, ctx.activeCompany.id),
-        eq(documentAttachments.ownerType, "invoice"),
-        eq(documentAttachments.ownerId, id),
-      ),
-    );
-  if (existing.length >= MAX_FILES) {
+  const existing = await listDocumentAttachments(ctx.activeCompany.id, "invoice", id);
+  if (existing.length >= MAX_ATTACHMENTS_PER_DOCUMENT) {
     return NextResponse.json(
-      { error: `K dokladu lze přiložit nejvýše ${MAX_FILES} příloh.` },
+      { error: `K dokladu lze přiložit nejvýše ${MAX_ATTACHMENTS_PER_DOCUMENT} příloh.` },
       { status: 400 },
     );
   }
@@ -76,33 +53,26 @@ export async function POST(
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Nebyl přiložen žádný soubor." }, { status: 400 });
   }
-  if (file.size > MAX_BYTES) {
+  if (file.size > MAX_ATTACHMENT_BYTES) {
     return NextResponse.json(
       { error: "Maximální velikost jedné přílohy je 2 MB." },
       { status: 400 },
     );
   }
 
-  const buf = Buffer.from(await file.arrayBuffer());
-  const attId = crypto.randomUUID();
-  const now = new Date().toISOString();
-
-  await db.insert(documentAttachments).values({
-    id: attId,
+  const saved = await insertDocumentAttachment(db, {
     companyId: ctx.activeCompany.id,
     ownerType: "invoice",
     ownerId: id,
-    filename: file.name,
-    mimeType: file.type || "application/octet-stream",
-    sizeBytes: file.size,
-    contentBase64: buf.toString("base64"),
-    createdAt: now,
+    file: {
+      filename: file.name,
+      mimeType: file.type || "application/octet-stream",
+      content: Buffer.from(await file.arrayBuffer()),
+    },
+    now: new Date().toISOString(),
   });
 
-  return NextResponse.json(
-    { id: attId, filename: file.name, sizeBytes: file.size, createdAt: now },
-    { status: 201 },
-  );
+  return NextResponse.json(saved, { status: 201 });
 }
 
 export async function DELETE(

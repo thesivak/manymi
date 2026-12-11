@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Metadata } from "next";
 import { describe, expect, it } from "vitest";
-import { MCP_CLAUDE_CODE_COMMAND, MCP_CODEX_CONFIG, MCP_URL } from "@/lib/mcp/connect";
+import { MCP_CLAUDE_CODE_COMMAND, MCP_CODEX_CONFIG, MCP_CONNECT_PROMPT, MCP_URL } from "@/lib/mcp/connect";
+import { MCP_TOOLS } from "@/lib/mcp/server";
 
 const ROOT = path.resolve(__dirname, "../..");
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
@@ -23,6 +24,15 @@ describe("README — MCP", () => {
     expect(readme).toContain(`"args": ["-y", "mcp-remote", "${MCP_URL}", "--header", "Authorization:\${AUTH_HEADER}"]`);
     expect(readme).toContain('"AUTH_HEADER": "Bearer mnm_live_..."');
     expect(readme).not.toMatch(/mnm_live_[A-Za-z0-9]{4,}/);
+  });
+
+  it("počet nástrojů a jejich výčet v dokumentaci odpovídá serveru", () => {
+    expect(readme).toContain(`(Streamable HTTP, ${MCP_TOOLS.length} nástrojů)`);
+    const architecture = read("docs/ARCHITECTURE.md");
+    for (const tool of MCP_TOOLS) {
+      expect(architecture).toContain(`| \`${tool.name}\` |`);
+      expect(MCP_CONNECT_PROMPT).toContain(tool.name);
+    }
   });
 
   it("nepopisuje OAuth připojení k MCP", () => {
