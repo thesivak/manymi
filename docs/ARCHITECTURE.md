@@ -97,6 +97,17 @@ src/
 └── middleware.ts
 ```
 
+### Změna databázového schématu
+
+Schéma je v `src/db/index.ts` a provádí ho `ensureDatabaseReady()` podle řádků v `manymi_schema_meta`:
+
+- **Prázdná databáze nebo verze starší než 29:** plný `BOOTSTRAP_STATEMENTS` a pak všechny delty.
+- **Verze 29 a novější:** jen chybějící verze z `DELTA_MIGRATIONS`. Historické přepočty dat z bootstrapu se už nikdy neopakují.
+
+**Každá změna schématu = nová verze v `DELTA_MIGRATIONS`**, `SCHEMA_VERSION` se zvýší sama. `BOOTSTRAP_STATEMENTS` i vydané delty jsou zmrazené. Nový sloupec přidejte i do `schema.ts` a otisk nové verze do `src/db/__tests__/schema-version.test.ts`. Změna `SUPERADMIN_EMAILS` potřebuje deltu, která na existující databázi upraví role.
+
+Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky nejvýše 5 s a příkaz běží nejvýše 30 s; při chybě se vše vrátí, do logu jde `Database schema migration failed` a zkusí to další požadavek.
+
 ## 5. MCP
 
 `src/lib/mcp/server.ts` implementuje Streamable HTTP JSON-RPC 2.0 (verze protokolu `2025-03-26`), obsluhované přes `/api/mcp` (veřejně `https://app.manymi.cz/mcp`, middleware rewrite). GET vrací veřejný popis endpointu a seznam nástrojů; POST vyžaduje klíč. OAuth se na MCP neinzeruje: žádná `/.well-known/oauth-*` metadata a 401 má jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Klíč `mnm_live_…` se předává jako `Authorization: Bearer …`; ověřuje se hash a revokace v `api_keys`, kontextem je firma klíče.
