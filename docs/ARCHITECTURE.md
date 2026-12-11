@@ -45,7 +45,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 | `company_memberships` | Členství uživatele ve firmě a role (sloupec `clerk_user_id` = ID z `auth_users`). |
 | `company_invitations` | Pozvánky podle e-mailu, role a přijetí. |
 | `bank_accounts` | Firemní účty, IBAN, SWIFT a měna. |
-| `number_sequences` | Číselné řady podle firmy, typu dokladu, prefixu a roku. |
+| `number_sequences` | Číselné řady podle firmy, typu dokladu, prefixu a roku; `pattern` určuje polohu a délku roku v čísle (řady bez roku sdílejí čítač napříč roky). |
 | `contacts` | Adresář s údaji ARES a fakturačními preferencemi. |
 | `invoices` | Prodejní doklady, stavy, měny, součty a snapshoty dodavatele/odběratele/účtu. |
 | `invoice_items` | Řádky dokladu, množství, ceny a DPH. |

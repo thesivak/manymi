@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { bankAccounts, closedPeriods, companies, numberSequences } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { isRealIsoDate, validateBankAccountInput } from "@/lib/domain/czech";
+import { isRealIsoDate, NUMBER_PATTERNS, validateBankAccountInput } from "@/lib/domain/czech";
 import { recordDocumentAudit } from "@/lib/domain/documents";
 import { requireOwner } from "@/lib/permissions";
 
@@ -83,10 +83,16 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
       .trim()
       .default("")
       .refine((v) => !/[{}]/.test(v), "Prefix číselné řady nesmí obsahovat znaky { nebo }."),
-    separator: z.string().max(3).optional().default("-"),
+    separator: z
+      .string()
+      .max(8)
+      .refine((v) => !/[{}]/.test(v), "Oddělovač číselné řady nesmí obsahovat znaky { nebo }.")
+      .optional()
+      .default("-"),
     year: z.number().int().min(2000).max(2100),
     nextNumber: z.number().int().min(1),
     padding: z.number().int().min(1).max(8).default(4),
+    pattern: z.enum(NUMBER_PATTERNS).optional(),
     isDefault: z.boolean().optional(),
   }),
   z.object({
@@ -303,6 +309,7 @@ export async function POST(req: Request) {
           year: data.year,
           nextNumber: data.nextNumber,
           padding: data.padding,
+          ...(data.pattern ? { pattern: data.pattern } : {}),
           ...(data.isDefault !== undefined ? { isDefault: data.isDefault } : {}),
         })
         .where(and(eq(numberSequences.id, data.id), eq(numberSequences.companyId, companyId)));
@@ -319,6 +326,7 @@ export async function POST(req: Request) {
       year: data.year,
       nextNumber: data.nextNumber,
       padding: data.padding,
+      pattern: data.pattern,
       isDefault: data.isDefault ?? false,
       createdAt: now,
     });

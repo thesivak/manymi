@@ -30,6 +30,7 @@ import {
   czechAccountToIban,
   extractVariableSymbol,
   isNonCzechEuVatId,
+  todayIso,
 } from "@/lib/domain/czech";
 import {
   applyAdvanceDeductionsToVatBuckets,
@@ -41,7 +42,7 @@ import {
   resolveTaxDocHistoricalRate,
   type AdvanceDeductionInput,
 } from "@/lib/domain/money";
-import { isUniqueViolation } from "@/lib/domain/numbering";
+import { isUniqueViolation, previewNextNumber } from "@/lib/domain/numbering";
 import {
   computeInvoiceAllocationSummary,
   computeReconciledPaidState,
@@ -52,8 +53,10 @@ import {
 import {
   deterministicImportUuid,
   type ImportCompany,
+  type ImportSequence,
   type ManymiImportBundle,
 } from "./bundle";
+import { isUnusedSequence, mergeImportedSequence, prepareImportSequences } from "./sequences";
 import { isOwnerRole } from "@/lib/permissions";
 
 /** Volající nemá oprávnění zapisovat do cílové firmy (mapuje se na HTTP 403). */
@@ -107,6 +110,92 @@ export interface ImportExecutionReport {
     invoices: number;
   };
   warnings: string[];
+  /** Číslo, které dostane příští vydaná faktura (kontrola návaznosti řady po importu). */
+  nextInvoiceNumber: string;
+}
+
+/**
+ * Zapíše řadu z importu tak, aby na ni Manymi navázalo. Firma už může mít řadu se stejným
+ * prefixem a rokem (zakládá se při registraci) nebo jinou výchozí řadu pro daný typ a rok.
+ */
+async function importNumberSequence(
+  companyId: string,
+  seq: ImportSequence,
+  now: string,
+): Promise<{ id: string; changed: boolean; warnings: string[] }> {
+  const id = deterministicImportUuid(companyId, "sequence", `${seq.docType}:${seq.prefix}:${seq.year}`);
+  return db.transaction(async (tx) => {
+    const warnings: string[] = [];
+    const inserted = await tx
+      .insert(numberSequences)
+      .values({
+        id,
+        companyId,
+        docType: seq.docType,
+        name: seq.name,
+        prefix: seq.prefix,
+        separator: seq.separator,
+        year: seq.year,
+        nextNumber: seq.nextNumber,
+        padding: seq.padding,
+        pattern: seq.pattern,
+        isDefault: false,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: numberSequences.id });
+
+    const siblings = await tx
+      .select()
+      .from(numberSequences)
+      .where(
+        and(
+          eq(numberSequences.companyId, companyId),
+          eq(numberSequences.docType, seq.docType),
+          eq(numberSequences.year, seq.year),
+        ),
+      )
+      .orderBy(asc(numberSequences.id))
+      .for("update");
+    const row = siblings.find((s) => s.prefix === seq.prefix);
+    // Řada z dřívějšího importu, které uživatel v Manymi změnil prefix nebo rok: jeho úprava platí.
+    if (!row) return { id, changed: false, warnings };
+
+    const isNew = inserted.length > 0;
+    const takesOver = isNew || isUnusedSequence(row);
+    let changed = isNew;
+    if (!isNew) {
+      const merged = mergeImportedSequence(row, seq);
+      if (merged.warning) warnings.push(merged.warning);
+      changed = takesOver || merged.values.nextNumber !== row.nextNumber;
+      if (changed) {
+        await tx.update(numberSequences).set(merged.values).where(eq(numberSequences.id, row.id));
+      }
+    }
+
+    // Výchozí řada z iDokladu nahradí výchozí řadu v Manymi, jen pokud z ní ještě nic nevzniklo.
+    if (seq.isDefault && takesOver && !row.isDefault) {
+      const otherDefaults = siblings.filter((s) => s.id !== row.id && s.isDefault);
+      const usedDefault = otherDefaults.find((s) => !isUnusedSequence(s));
+      if (usedDefault) {
+        warnings.push(
+          `Výchozí číselnou řadou pro rok ${seq.year} zůstává „${usedDefault.name}“, protože se už v Manymi používá. Řadu „${seq.name}“ z iDokladu můžete nastavit jako výchozí v Nastavení → Číselné řady.`,
+        );
+      } else {
+        for (const other of otherDefaults) {
+          await tx
+            .update(numberSequences)
+            .set({ isDefault: false })
+            .where(eq(numberSequences.id, other.id));
+        }
+        await tx
+          .update(numberSequences)
+          .set({ isDefault: true })
+          .where(eq(numberSequences.id, row.id));
+      }
+    }
+    return { id: row.id, changed, warnings };
+  });
 }
 
 export async function executeImportBundle(params: {
@@ -262,6 +351,7 @@ export async function executeImportBundle(params: {
       invoices: 0,
     },
     warnings,
+    nextInvoiceNumber: "",
   };
 
   // ID lookup tables (externalId -> Manymi UUID)
@@ -303,49 +393,13 @@ export async function executeImportBundle(params: {
 
   // 2. Number sequences
   if (options.importSequences !== false && bundle.sequences.length > 0) {
-    for (const seq of bundle.sequences) {
-      const id = deterministicImportUuid(
-        companyId,
-        "sequence",
-        `${seq.docType}:${seq.prefix}:${seq.year}`,
-      );
-      const inserted = await db
-        .insert(numberSequences)
-        .values({
-          id,
-          companyId,
-          docType: seq.docType,
-          name: seq.name,
-          prefix: seq.prefix,
-          separator: seq.separator,
-          year: seq.year,
-          nextNumber: seq.nextNumber,
-          padding: seq.padding,
-          isDefault: seq.isDefault,
-          createdAt: now,
-        })
-        .onConflictDoNothing()
-        .returning({ id: numberSequences.id });
-      if (inserted.length > 0) {
-        seqIdMap.set(seq.externalId, inserted[0].id);
-        report.imported.sequences += 1;
-      } else {
-        const [existingSeq] = await db
-          .select({ id: numberSequences.id })
-          .from(numberSequences)
-          .where(
-            and(
-              eq(numberSequences.companyId, companyId),
-              eq(numberSequences.docType, seq.docType),
-              eq(numberSequences.prefix, seq.prefix),
-              eq(numberSequences.year, seq.year),
-            ),
-          )
-          .limit(1);
-        if (existingSeq) {
-          seqIdMap.set(seq.externalId, existingSeq.id);
-        }
-      }
+    const prepared = prepareImportSequences(bundle);
+    warnings.push(...prepared.warnings);
+    for (const seq of prepared.sequences) {
+      const result = await importNumberSequence(companyId, seq, now);
+      seqIdMap.set(seq.externalId, result.id);
+      if (result.changed) report.imported.sequences += 1;
+      warnings.push(...result.warnings);
     }
   } else if (createdNewCompany) {
     // Always ensure at least one default invoice sequence exists on a newly created company
@@ -2899,6 +2953,16 @@ export async function executeImportBundle(params: {
       target: userPreferences.userId,
       set: { activeCompanyId: companyId, updatedAt: now },
     });
+
+  const sequenceRows = await db
+    .select()
+    .from(numberSequences)
+    .where(eq(numberSequences.companyId, companyId));
+  report.nextInvoiceNumber = previewNextNumber(sequenceRows, {
+    companyId,
+    docType: "invoice",
+    year: Number(todayIso().slice(0, 4)),
+  }).number;
 
   return report;
 }

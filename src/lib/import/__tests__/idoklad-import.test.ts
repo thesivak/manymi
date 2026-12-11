@@ -62,16 +62,19 @@ describe("iDoklad import — API v3 mapper", () => {
       prefix: "",
       separator: "",
       padding: 4,
+      pattern: "yyyy-n",
     });
     expect(parseIdokladNumberFormat("Z9RRRRCCCC", "proforma")).toEqual({
       prefix: "Z9",
       separator: "",
       padding: 4,
+      pattern: "yyyy-n",
     });
     expect(parseIdokladNumberFormat("FV-RRRR-CCCC", "invoice")).toEqual({
       prefix: "FV-",
       separator: "-",
       padding: 4,
+      pattern: "yyyy-n",
     });
 
     expect(formatInvoiceNumber("", 2026, 29, 4, "")).toBe("20260029");
@@ -83,7 +86,7 @@ describe("iDoklad import — API v3 mapper", () => {
     type DocType = Parameters<typeof parseIdokladNumberFormat>[1];
     const render = (mask: string, docType: DocType, n: number) => {
       const p = parseIdokladNumberFormat(mask, docType);
-      return formatInvoiceNumber(p.prefix, 2026, n, p.padding, p.separator);
+      return formatInvoiceNumber(p.prefix, 2026, n, p.padding, p.separator, p.pattern);
     };
 
     // [mask, docType, counter, expected number, expected prefix, separator, padding]
@@ -122,29 +125,39 @@ describe("iDoklad import — API v3 mapper", () => {
     ];
     it.each(exact)("%s → %s", (mask, docType, n, number, prefix, separator, padding) => {
       const parsed = parseIdokladNumberFormat(mask, docType);
-      expect(parsed).toEqual({ prefix, separator, padding });
+      expect(parsed).toEqual({ prefix, separator, padding, pattern: "yyyy-n" });
       expect(parsed.warning).toBeUndefined();
       expect(render(mask, docType, n)).toBe(number);
     });
 
+    it.each([
+      ["{RR}{CCCC}", 29, "260029", "yy-n"],
+      ["PR{RR}{CCC}", 1, "PR26001", "yy-n"],
+      ["Z9RRCCCC", 1, "Z9260001", "yy-n"],
+      ["{CCCC}/{RRRR}", 1, "0001/2026", "n-yyyy"],
+      ["FV{C}/{RR}", 29, "FV29/26", "n-yy"],
+      ["CCCC/RRRR", 29, "0029/2026", "n-yyyy"],
+      ["CN-{NNNN}", 29, "CN-0029", "n"],
+    ])("%s → %s dává %s bez varování", (mask, n, number, pattern) => {
+      const parsed = parseIdokladNumberFormat(mask, "invoice");
+      expect(parsed).toMatchObject({ pattern });
+      expect(parsed.warning).toBeUndefined();
+      expect(render(mask, "invoice", n)).toBe(number);
+    });
+
     it("prázdná maska použije výchozí prefix podle typu dokladu", () => {
-      expect(parseIdokladNumberFormat("", "invoice")).toEqual({ prefix: "", separator: "", padding: 4 });
-      expect(parseIdokladNumberFormat("  ", "proforma")).toEqual({ prefix: "Z", separator: "", padding: 4 });
+      expect(parseIdokladNumberFormat("", "invoice")).toEqual({ prefix: "", separator: "", padding: 4, pattern: "yyyy-n" });
+      expect(parseIdokladNumberFormat("  ", "proforma")).toEqual({ prefix: "Z", separator: "", padding: 4, pattern: "yyyy-n" });
     });
 
     // Masks Manymi cannot reproduce exactly: mapped as closely as possible, with a warning.
     const inexact: Array<[string, DocType, number, string, RegExp]> = [
-      ["CN-{NNNN}", "quote", 29, "CN-20260029", /chybí rok/],
-      ["PR{RR}{CCC}", "invoice", 1, "PR2026001", /dvoumístný rok/],
-      ["Z9{RR}{CCCC}", "proforma", 1, "Z920260001", /dvoumístný rok/],
-      ["Z9RRCCCC", "proforma", 1, "Z920260001", /dvoumístný rok/],
       ["{RRRR}{MM}{NNN}", "invoice", 29, "2026029", /měsíc/],
       // The literal "9" after the month is preserved (and so is in the variable symbol).
       ["{RRRR}-{MM}-9{CCCC}", "invoice", 29, "2026-90029", /měsíc/],
       ["{RRRR}-{MM}-{CCCC}", "invoice", 7, "2026-0007", /měsíc/],
       ["FV-RRRR-MM-CCCC", "invoice", 7, "FV-2026-0007", /měsíc/],
       ["RRRRMMCCCC", "invoice", 7, "20260007", /měsíc/],
-      ["{CCCC}/{RRRR}", "invoice", 1, "20260001", /před rokem/],
       ["{RRRR}{CCCC}/FV", "invoice", 1, "20260001", /za pořadovým číslem/],
       ["{FV}{RRRR}{CCCC}", "invoice", 1, "FV20260001", /neznámý token/],
       // Legacy mask with a suffix after the counter keeps the counter width and separator.

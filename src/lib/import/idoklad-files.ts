@@ -1,6 +1,11 @@
 import { unzipSync } from "fflate";
 import { XMLParser } from "fast-xml-parser";
-import { czechAccountToIban, extractVariableSymbol, todayIso } from "@/lib/domain/czech";
+import {
+  czechAccountToIban,
+  extractVariableSymbol,
+  todayIso,
+  type NumberPattern,
+} from "@/lib/domain/czech";
 import { advanceRecurringDate } from "@/lib/domain/recurring";
 import {
   manymiImportBundleSchema,
@@ -1290,44 +1295,98 @@ interface MutableImportAcc {
   warnings: string[];
 }
 
-function inferSequencesFromInvoices(invoices: ImportInvoice[]): ImportSequence[] {
-  const byGroup = new Map<
+interface NumberParts {
+  prefix: string;
+  separator: string;
+  digits: string;
+  pattern: NumberPattern;
+  year: number;
+}
+
+/** Rozloží číslo dokladu na prefix, rok a pořadí; rok vystavení rozhoduje nejednoznačné případy. */
+function splitInvoiceNumber(inv: ImportInvoice): NumberParts | null {
+  const number = inv.number.trim();
+  const issueYear = /^20\d{2}/.exec(inv.issueDate)?.[0] ?? "20\\d{2}";
+  const shortYear = /^\d{4}$/.test(issueYear) ? issueYear.slice(2) : null;
+
+  const yearFirst = (year: string, minDigits: number, prefix = ".*?") =>
+    new RegExp(`^(?<prefix>${prefix})(?<year>${year})(?<sep>\\D{0,8})(?<n>\\d{${minDigits},6})$`);
+  const yearLast = (year: string, minSep: number) =>
+    new RegExp(`^(?<prefix>|.*\\D)(?<n>\\d{1,6})(?<sep>\\D{${minSep},8})(?<year>${year})$`);
+  const rules: Array<[RegExp, NumberPattern]> = [
+    [yearFirst(issueYear, 2), "yyyy-n"], // 20260028, Z9-2026/012, 2026-FV-0001
+    [yearLast(issueYear, 0), "n-yyyy"], // 29/2026
+    ...(shortYear
+      ? ([
+          [yearFirst(shortYear, 3, "|.*\\D"), "yy-n"], // 260029, FV26-0029
+          [yearLast(shortYear, 1), "n-yy"], // 29/26
+        ] as Array<[RegExp, NumberPattern]>)
+      : []),
+    [yearFirst("20\\d{2}", 2), "yyyy-n"], // rok v čísle se liší od data vystavení
+    [/^(?<prefix>|.*\D)(?<n>\d{1,8})$/, "n"], // FV-0029
+  ];
+  for (const [re, pattern] of rules) {
+    const g = re.exec(number)?.groups;
+    if (!g || Number(g.n) < 1) continue;
+    const numberYear = pattern === "yyyy-n" || pattern === "n-yyyy" ? g.year : null;
+    const year = Number(numberYear ?? inv.issueDate.slice(0, 4));
+    if (!Number.isInteger(year) || year < 2000) continue;
+    return { prefix: g.prefix, separator: g.sep ?? "", digits: g.n, pattern, year };
+  }
+  return null;
+}
+
+function inferSequencesFromInvoices(
+  invoices: ImportInvoice[],
+  warnings: string[],
+): ImportSequence[] {
+  // Typ + prefix + rok → skladba čísla → doklady. Firma má na tuto trojici jen jednu řadu,
+  // proto vyhraje nejčastější skladba a ojedinělá ruční čísla ji neovlivní.
+  const groups = new Map<
     string,
-    { docType: ImportSequence["docType"]; prefix: string; separator: string; year: number; maxNum: number; padding: number }
+    { docType: ImportInvoice["docType"]; formats: Map<string, NumberParts[]> }
   >();
+  const latestByType = new Map<ImportInvoice["docType"], ImportInvoice>();
 
   for (const inv of invoices) {
-    // Match patterns like "20260028", "2026-0028", "Z920230003", "CN20250001"
-    const m = inv.number.match(/^([A-Za-z0-9]*?)(20\d{2})([-/.]?)(\d{2,6})$/);
-    if (!m) continue;
-    const [, prefix, yearStr, separator, numStr] = m;
-    const year = Number(yearStr);
-    const seqNum = Number(numStr);
-    const key = `${inv.docType}::${prefix}::${year}`;
-    const existing = byGroup.get(key);
-    if (!existing || seqNum > existing.maxNum) {
-      byGroup.set(key, {
-        docType: inv.docType,
-        prefix,
-        separator,
-        year,
-        maxNum: seqNum,
-        padding: Math.max(4, numStr.length),
-      });
-    }
+    const latest = latestByType.get(inv.docType);
+    if (!latest || inv.issueDate > latest.issueDate) latestByType.set(inv.docType, inv);
+
+    const parts = splitInvoiceNumber(inv);
+    if (!parts) continue;
+    const key = `${inv.docType}:${parts.prefix}:${parts.year}`;
+    const group = groups.get(key) ?? { docType: inv.docType, formats: new Map() };
+    const format = `${parts.pattern}:${parts.separator}`;
+    group.formats.set(format, [...(group.formats.get(format) ?? []), parts]);
+    groups.set(key, group);
   }
 
-  return Array.from(byGroup.values()).map((g, idx) => ({
-    externalId: `inferred-seq:${g.docType}:${g.prefix}:${g.year}`,
-    docType: g.docType,
-    name: g.prefix ? `Řada ${g.prefix} (${g.year})` : `Výchozí ${g.year}`,
-    prefix: g.prefix,
-    separator: g.separator,
-    year: g.year,
-    nextNumber: g.maxNum + 1,
-    padding: g.padding,
-    isDefault: idx === 0 || g.year === new Date().getFullYear(),
-  }));
+  const sequences = Array.from(groups, ([key, { docType, formats }]): ImportSequence => {
+    const docs = [...formats.values()].reduce((best, f) => (f.length > best.length ? f : best));
+    const { prefix, separator, pattern, year } = docs[0];
+    return {
+      externalId: `inferred-seq:${key}`,
+      docType,
+      name: prefix ? `Řada ${prefix} (${year})` : `Výchozí ${year}`,
+      prefix,
+      separator,
+      year,
+      nextNumber: Math.max(...docs.map((d) => Number(d.digits))) + 1,
+      // Nejkratší pořadové číslo určuje šířku (001 … 1000).
+      padding: Math.min(...docs.map((d) => d.digits.length)),
+      pattern,
+      // Výchozí řadu pro typ a rok vybere prepareImportSequences.
+      isDefault: false,
+    };
+  });
+
+  for (const inv of latestByType.values()) {
+    if (splitInvoiceNumber(inv)) continue;
+    warnings.push(
+      `Na číselnou řadu dokladu „${inv.number}“ nejde v Manymi automaticky navázat. Před vystavením dalšího dokladu zkontrolujte Nastavení → Číselné řady.`,
+    );
+  }
+  return sequences;
 }
 
 function deduplicateContacts(list: ImportContact[]): ImportContact[] {
@@ -1577,7 +1636,7 @@ export function buildBundleFromFiles(
 
   const allRecurring = [...enrichedRecurring, ...detectedRecurring];
   const sequences =
-    acc.sequences.length > 0 ? acc.sequences : inferSequencesFromInvoices(dedupedInvoices);
+    acc.sequences.length > 0 ? acc.sequences : inferSequencesFromInvoices(dedupedInvoices, acc.warnings);
 
   return {
     version: 1,

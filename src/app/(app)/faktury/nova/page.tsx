@@ -13,12 +13,11 @@ import {
   addDaysIso,
   czechAccountToIban,
   extractVariableSymbol,
-  formatInvoiceNumber,
   todayIso,
 } from "@/lib/domain/czech";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
-import { compareSequencesForDefault, previewNextNumber } from "@/lib/domain/numbering";
+import { compareSequencesForDefault, formatNextNumber, previewNextNumber } from "@/lib/domain/numbering";
 import {
   deriveRegimeFromLegacyVatMode,
   normalizeCompanyVatStatus,
@@ -185,13 +184,7 @@ export default async function NewInvoicePage({
         year: s.year,
         name: s.name,
         isDefault: s.isDefault,
-        nextFormatted: formatInvoiceNumber(
-          s.prefix,
-          s.year,
-          s.nextNumber,
-          s.padding,
-          s.separator,
-        ),
+        nextFormatted: formatNextNumber(s, seqRows),
       }))}
       initialData={{
         docType,

@@ -6,9 +6,11 @@ import { toast } from "sonner";
 import { CheckCircle2, Copy, Download, KeyRound, Loader2, Search } from "lucide-react";
 import {
   czechAccountToIban,
+  DEFAULT_NUMBER_PATTERN,
   formatIban,
   formatInvoiceNumber,
   validateIco,
+  type NumberPattern,
 } from "@/lib/domain/czech";
 import { formatDateCz } from "@/lib/domain/money";
 import {
@@ -100,6 +102,45 @@ const SEQUENCE_DOC_TYPE_LABELS: Record<string, string> = {
   cash_in: "Příjmový pokladní doklad",
   cash_out: "Výdajový pokladní doklad",
 };
+
+const NUMBER_PATTERN_LABELS: Record<NumberPattern, string> = {
+  "yyyy-n": "Rok 2026 + pořadí",
+  "yy-n": "Rok 26 + pořadí",
+  "n-yyyy": "Pořadí + rok 2026",
+  "n-yy": "Pořadí + rok 26",
+  n: "Jen pořadí",
+};
+
+function NumberPatternSelect({
+  id,
+  value,
+  onChange,
+  disabled = false,
+  className,
+  ariaLabel,
+}: {
+  id?: string;
+  value: string;
+  onChange: (pattern: NumberPattern) => void;
+  disabled?: boolean;
+  className?: string;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as NumberPattern)} disabled={disabled}>
+      <SelectTrigger id={id} className={className} aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {Object.entries(NUMBER_PATTERN_LABELS).map(([k, lbl]) => (
+          <SelectItem key={k} value={k}>
+            {lbl}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 const OWNER_ONLY_NOTE = "Tuto část může měnit jen vlastník firmy.";
 
@@ -223,6 +264,8 @@ export function SettingsClient({
     year: new Date().getFullYear(),
     nextNumber: 1,
     padding: 4,
+    pattern: DEFAULT_NUMBER_PATTERN,
+    separator: "-",
     isDefault: false,
   });
 
@@ -439,7 +482,7 @@ export function SettingsClient({
     router.refresh();
   }
 
-  async function saveSequence(seq: NumberSequence, nextNumber: number, prefix: string) {
+  async function saveSequence(seq: NumberSequence, changes: SequenceChanges) {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -448,11 +491,8 @@ export function SettingsClient({
         id: seq.id,
         docType: seq.docType,
         name: seq.name,
-        prefix,
-        separator: seq.separator,
         year: seq.year,
-        nextNumber,
-        padding: seq.padding,
+        ...changes,
       }),
     });
     if (!res.ok) {
@@ -479,7 +519,9 @@ export function SettingsClient({
           prefix: newSeq.prefix.trim(),
           year: Number(newSeq.year) || new Date().getFullYear(),
           nextNumber: Math.max(1, Number(newSeq.nextNumber) || 1),
-          padding: Math.min(6, Math.max(2, Number(newSeq.padding) || 4)),
+          padding: newSeq.padding,
+          pattern: newSeq.pattern,
+          separator: newSeq.separator,
           isDefault: newSeq.isDefault,
         }),
       });
@@ -1119,6 +1161,9 @@ export function SettingsClient({
                 <TableHead>Typ dokladu</TableHead>
                 <TableHead>Rok</TableHead>
                 <TableHead>Prefix</TableHead>
+                <TableHead>Formát</TableHead>
+                <TableHead>Oddělovač</TableHead>
+                <TableHead>Číslic</TableHead>
                 <TableHead>Další pořadí</TableHead>
                 <TableHead>Náhled dalšího čísla</TableHead>
                 <TableHead className="text-right">Akce</TableHead>
@@ -1126,7 +1171,13 @@ export function SettingsClient({
             </TableHeader>
             <TableBody>
               {sequences.map((seq) => (
-                <SequenceRow key={seq.id} seq={seq} onSave={saveSequence} readOnly={!isOwner} />
+                <SequenceRow
+                  // Po uložení nebo importu řádek převezme aktuální hodnoty ze serveru.
+                  key={[seq.id, seq.prefix, seq.pattern, seq.separator, seq.padding, seq.nextNumber].join("|")}
+                  seq={seq}
+                  onSave={saveSequence}
+                  readOnly={!isOwner}
+                />
               ))}
             </TableBody>
           </Table>
@@ -1206,6 +1257,53 @@ export function SettingsClient({
                       />
                     </div>
                   </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-pattern">Formát čísla</Label>
+                      <NumberPatternSelect
+                        id="ns-pattern"
+                        value={newSeq.pattern}
+                        onChange={(pattern) => setNewSeq((p) => ({ ...p, pattern }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-separator">Oddělovač</Label>
+                      <Input
+                        id="ns-separator"
+                        maxLength={8}
+                        disabled={newSeq.pattern === "n"}
+                        value={newSeq.pattern === "n" ? "" : newSeq.separator}
+                        onChange={(e) => setNewSeq((p) => ({ ...p, separator: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="ns-padding">Počet číslic</Label>
+                      <Input
+                        id="ns-padding"
+                        type="number"
+                        min={1}
+                        max={8}
+                        className="num"
+                        value={newSeq.padding}
+                        onChange={(e) =>
+                          setNewSeq((p) => ({ ...p, padding: clampPadding(e.target.value) }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Náhled prvního čísla:{" "}
+                    <strong className="num text-foreground">
+                      {formatInvoiceNumber(
+                        newSeq.prefix.trim(),
+                        newSeq.year,
+                        newSeq.nextNumber,
+                        newSeq.padding,
+                        newSeq.separator,
+                        newSeq.pattern,
+                      )}
+                    </strong>
+                  </p>
                   <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                     <Checkbox
                       checked={newSeq.isDefault}
@@ -2043,16 +2141,28 @@ export function SettingsClient({
   );
 }
 
+type SequenceChanges = Pick<
+  NumberSequence,
+  "prefix" | "separator" | "padding" | "pattern" | "nextNumber"
+>;
+
+function clampPadding(value: string): number {
+  return Math.min(8, Math.max(1, Math.trunc(Number(value)) || 1));
+}
+
 function SequenceRow({
   seq,
   onSave,
   readOnly = false,
 }: {
   seq: NumberSequence;
-  onSave: (seq: NumberSequence, nextNumber: number, prefix: string) => Promise<void>;
+  onSave: (seq: NumberSequence, changes: SequenceChanges) => Promise<void>;
   readOnly?: boolean;
 }) {
   const [prefix, setPrefix] = useState(seq.prefix);
+  const [separator, setSeparator] = useState(seq.separator);
+  const [padding, setPadding] = useState(seq.padding);
+  const [pattern, setPattern] = useState(seq.pattern);
   const [nextNumber, setNextNumber] = useState(seq.nextNumber);
 
   return (
@@ -2071,6 +2181,37 @@ function SequenceRow({
         />
       </TableCell>
       <TableCell>
+        <NumberPatternSelect
+          ariaLabel={`Formát čísla řady ${seq.name}`}
+          className="h-8 w-44"
+          disabled={readOnly}
+          value={pattern}
+          onChange={setPattern}
+        />
+      </TableCell>
+      <TableCell>
+        <Input
+          aria-label={`Oddělovač řady ${seq.name}`}
+          className="h-8 w-16"
+          maxLength={8}
+          disabled={readOnly || pattern === "n"}
+          value={pattern === "n" ? "" : separator}
+          onChange={(e) => setSeparator(e.target.value)}
+        />
+      </TableCell>
+      <TableCell>
+        <Input
+          aria-label={`Počet číslic řady ${seq.name}`}
+          type="number"
+          min={1}
+          max={8}
+          className="h-8 w-16 num text-right"
+          disabled={readOnly}
+          value={padding}
+          onChange={(e) => setPadding(clampPadding(e.target.value))}
+        />
+      </TableCell>
+      <TableCell>
         <Input
           type="number"
           min={1}
@@ -2081,7 +2222,7 @@ function SequenceRow({
         />
       </TableCell>
       <TableCell className="num font-bold">
-        {formatInvoiceNumber(prefix, seq.year, nextNumber, seq.padding, seq.separator)}
+        {formatInvoiceNumber(prefix, seq.year, nextNumber, padding, separator, pattern)}
       </TableCell>
       <TableCell className="text-right">
         {readOnly ? (
@@ -2091,7 +2232,7 @@ function SequenceRow({
             type="button"
             variant="link"
             className="text-xs"
-            onClick={() => onSave(seq, nextNumber, prefix)}
+            onClick={() => onSave(seq, { prefix, separator, padding, pattern, nextNumber })}
           >
             Uložit
           </Button>
