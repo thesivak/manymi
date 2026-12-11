@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { lookupAresByIco } from "../ares";
 import { calculateInvoiceTotals } from "../money";
 import { db, ensureDatabaseReady } from "@/db";
@@ -1329,7 +1329,8 @@ describe("Supabase PostgreSQL end-to-end doménový průchod", () => {
               eq(payments.originInvoiceId, pfImp1.id),
               eq(payments.direction, "in"), // na téže záloze visí i odchozí vratka
             ),
-          );
+          )
+          .orderBy(asc(payments.paidAt));
         expect(impPayRow).toBeTruthy();
         expect(impPayRow.paidAt).toBe("2026-04-05");
         expect(impPayRow.counterpartySnapshotJson).toContain("Import Zákazník");

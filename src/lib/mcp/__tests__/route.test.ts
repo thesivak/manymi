@@ -51,12 +51,12 @@ describe("MCP route — jen API klíč, bez OAuth discovery", () => {
     }
   });
 
-  it("platný API klíč projde a vrátí všech 7 nástrojů", async () => {
+  it("platný API klíč projde a vrátí všech 11 nástrojů", async () => {
     const res = await post({ authorization: `Bearer ${VALID_KEY}` });
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: { tools: Array<{ name: string }> } };
     expect(json.result.tools).toHaveLength(MCP_TOOLS.length);
-    expect(MCP_TOOLS).toHaveLength(7);
+    expect(MCP_TOOLS).toHaveLength(11);
   });
 
   it("GET popis endpointu neinzeruje OAuth ani well-known", async () => {

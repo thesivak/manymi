@@ -31,7 +31,12 @@ export const OAUTH_SCOPES = [
 ] as const;
 
 /** Nástroje, které mění data; vyžadují scope manymi:write. */
-export const MCP_WRITE_TOOLS = new Set(["create_invoice", "record_payment"]);
+export const MCP_WRITE_TOOLS = new Set([
+  "create_invoice",
+  "record_payment",
+  "create_received_invoice",
+  "record_received_payment",
+]);
 
 /**
  * Nástroje, které stačí se scope manymi:read. Allowlist (fail-closed): nový nástroj je
@@ -43,6 +48,8 @@ export const MCP_READ_TOOLS = new Set([
   "get_invoice",
   "list_contacts",
   "lookup_ares",
+  "list_received_invoices",
+  "get_received_invoice",
 ]);
 
 /** `true` pro nástroje, které stačí se scope manymi:read. */
@@ -54,8 +61,8 @@ export const SCOPE_LABELS: Record<string, string> = {
   profile: "Vidět vaše jméno",
   email: "Vidět váš e-mail",
   offline_access: "Zůstat připojený i po zavření okna (obnovovací token)",
-  [MCP_SCOPE_READ]: "Číst faktury, kontakty a přehled financí vybrané firmy",
-  [MCP_SCOPE_WRITE]: "Vystavovat faktury a zapisovat úhrady za vybranou firmu",
+  [MCP_SCOPE_READ]: "Číst vydané i přijaté faktury, kontakty a přehled financí vybrané firmy",
+  [MCP_SCOPE_WRITE]: "Vystavovat faktury, evidovat přijaté faktury a zapisovat úhrady za vybranou firmu",
 };
 
 /** Stránky OAuth toku v aplikaci. */
