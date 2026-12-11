@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, DrizzleQueryError, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   apiKeys,
@@ -34,6 +34,7 @@ import {
 } from "@/lib/domain/money";
 import { createOrIssueDocument } from "@/lib/domain/documents";
 import type { VatRegime } from "@/lib/domain/tax";
+import { reportDatabaseError } from "./db-error";
 import { RECEIVED_INVOICE_TOOLS, receivedInvoiceTool } from "./received-invoices";
 
 const VAT_REGIMES = [
@@ -364,14 +365,13 @@ export async function callMcpTool(
     };
   } catch (err) {
     // Hláška DrizzleQueryError obsahuje SQL i parametry (včetně obsahu příloh), ven ji nepouštíme.
-    const isDbError = err instanceof DrizzleQueryError;
-    if (isDbError) console.error("MCP tool database error", { tool: name, code: (err.cause as { code?: string } | undefined)?.code });
+    const dbErrorText = reportDatabaseError(name, err);
     return {
       isError: true,
       content: [
         {
           type: "text",
-          text: err instanceof Error && !isDbError ? err.message : "Chyba při vykonání MCP nástroje.",
+          text: dbErrorText ?? (err instanceof Error ? err.message : "Chyba při vykonání MCP nástroje."),
         },
       ],
     };

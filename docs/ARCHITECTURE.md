@@ -97,6 +97,10 @@ src/
 └── middleware.ts
 ```
 
+### Změna databázového schématu
+
+Schéma zakládá a mění `BOOTSTRAP_STATEMENTS` v `src/db/index.ts`. `ensureDatabaseReady()` je spustí, jen když v `manymi_schema_meta` chybí řádek aktuální `SCHEMA_VERSION`. Proto platí: **každá změna `BOOTSTRAP_STATEMENTS` = zvýšit `SCHEMA_VERSION`**, jinak se na existující databázi neprovede a dotazy padají na chybějícím sloupci. Nový sloupec přidejte do `schema.ts` i jako `ADD COLUMN IF NOT EXISTS`. Příkazy musí být idempotentní, s novou verzí běží znovu všechny. Hlídá to `src/db/__tests__/schema-version.test.ts`.
+
 ## 5. MCP
 
 `src/lib/mcp/server.ts` implementuje Streamable HTTP JSON-RPC 2.0 (verze protokolu `2025-03-26`), obsluhované přes `/api/mcp` (veřejně `https://app.manymi.cz/mcp`, middleware rewrite). GET vrací veřejný popis endpointu a seznam nástrojů; POST vyžaduje klíč. OAuth se na MCP neinzeruje: žádná `/.well-known/oauth-*` metadata a 401 má jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Klíč `mnm_live_…` se předává jako `Authorization: Bearer …`; ověřuje se hash a revokace v `api_keys`, kontextem je firma klíče.

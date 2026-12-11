@@ -62,7 +62,12 @@ export const db = new Proxy({} as ReturnType<typeof getDb>, {
   },
 });
 
-const BOOTSTRAP_STATEMENTS = [
+/**
+ * Idempotentní bootstrap schématu. Spustí se jen tehdy, když databáze ještě nemá řádek
+ * `SCHEMA_VERSION` v `manymi_schema_meta`, proto KAŽDÁ změna tohoto pole znamená zvýšit
+ * `SCHEMA_VERSION` (hlídá `src/db/__tests__/schema-version.test.ts`).
+ */
+export const BOOTSTRAP_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS user_preferences (
     clerk_user_id TEXT PRIMARY KEY NOT NULL,
     active_company_id TEXT,
@@ -1120,7 +1125,8 @@ const BOOTSTRAP_STATEMENTS = [
   )`,
 ];
 
-export const SCHEMA_VERSION = 29;
+/** Zvyšte při každé změně `BOOTSTRAP_STATEMENTS`, jinak se na existující databázi neprovede. */
+export const SCHEMA_VERSION = 30;
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {
