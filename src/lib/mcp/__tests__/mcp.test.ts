@@ -145,7 +145,7 @@ describe("Manymi MCP server (JSON-RPC 2.0 + Supabase)", () => {
           method: "tools/list",
         });
         const listedTools = (listRes?.result as { tools: typeof MCP_TOOLS }).tools;
-        expect(listedTools.length).toBe(7);
+        expect(listedTools.length).toBe(11);
 
         // 4. create_invoice via MCP
         const createRes = await handleMcpJsonRpc(company, {

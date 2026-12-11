@@ -22,7 +22,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 | Finance | `/finance`: banka (CSV import, automatické i ruční párování), pokladna a úhrady. |
 | Kontakty | `/kontakty`: adresář, obrat, historie e-mailů; `/api/ares/[ico]` ověřuje IČO a načítá ARES. |
 | Nastavení | `/nastaveni`: firma, účty, číselné řady, export/import, firmy a pozvánky, MCP & API. `?tab=` přijímá `company`, `bank`, `sequences`, `export`, `companies`, `mcp`. |
-| MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní se sedmi nástroji (viz níže). |
+| MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní s jedenácti nástroji (viz níže). |
 
 ### API inventář
 
@@ -110,6 +110,23 @@ src/
 | `record_payment` | Plná nebo částečná úhrada vystavené faktury. |
 | `list_contacts` | Firemní kontakty s hledáním a obratem. |
 | `lookup_ares` | Validace IČO a načtení veřejných údajů ARES. |
+| `list_received_invoices` | Přijaté faktury: filtr stavu úhrady, dodavatele, vystavení a splatnosti, stránkování (`limit`, `offset`). |
+| `get_received_invoice` | Detail přijaté faktury: položky, DPH, kurz, úhrady a metadata příloh (bez obsahu). |
+| `create_received_invoice` | Zápis přijaté faktury včetně zahraničního dodavatele, cizí měny, přenesení daňové povinnosti a PDF. |
+| `record_received_payment` | Plná nebo částečná úhrada přijaté faktury. |
+
+### Přijaté faktury přes MCP
+
+Nástroje jsou v `src/lib/mcp/received-invoices.ts`. Zod schémata tvoří `inputSchema` i validaci, neznámý argument je chyba. Zápis jde přes `domain/purchases.ts`, stejně jako `/api/purchases`: uzávěrka období, číselná řada, kurz ČNB, limit hotovosti a audit platí v obou cestách.
+
+- **Bez konceptu:** přijatý doklad vzniká rovnou aktivní s číslem z řady (`PF-…`); oprava je storno v aplikaci.
+- **Dodavatel:** `contactId`, nebo `supplierName` a další pole `supplier*`. České `supplierIco` bez názvu se načte z ARES. Zahraniční dodavatel IČO nepotřebuje. Do adresáře se ukládá jen se `saveContact: true`.
+- **DPH:** `vatMode` `standard` / `reverse_charge` / `non_vat`; u zahraničního dodavatele je povinný. `reverse_charge` se podle země uloží jako `domestic_rc_92a`, `eu_service_rc`, nebo `third_country_service`. DPH na dokladu je 0, samovyměření aplikace nepočítá.
+- **Kontrola částky:** volitelné `total` musí sedět se součtem položek a DPH, jinak se nic nezapíše.
+- **Duplicita:** stejné `externalNumber` od stejného dodavatele (kontakt, IČO, DIČ, nebo název) je chyba s ID existujícího dokladu. Stornované doklady se nepočítají. Kontrola platí jen pro MCP, webový formulář ji nemá.
+- **PDF:** `attachment: { filename, contentBase64, mimeType? }`, jen `application/pdf` s obsahem `%PDF`, nejvýše 2 MB. Ukládá se do `document_attachments` (`owner_type = purchase`) ve stejné transakci jako doklad.
+
+API klíče nemají scopes a vidí všechny nástroje. Rozdělení na čtení a zápis je v `src/lib/oauth-mcp.ts` (`MCP_READ_TOOLS`, `MCP_WRITE_TOOLS`).
 
 ## 6. Doménová pravidla a ověřování
 
@@ -117,4 +134,4 @@ IČO se validuje modulo 11; český IBAN modulo 97. Doména podporuje DPH 21/12/
 
 Aplikace záměrně **negeneruje daňová přiznání, kontrolní ani souhrnná hlášení**. DPH na dokladech a účetní podklady jsou součástí fakturace.
 
-`pnpm lint`, `pnpm typecheck` a `pnpm test` běží v GitHub Actions bez secrets. Dva PostgreSQL integrační testy a jeden MCP integrační test se bez `DATABASE_URL` přeskočí; ostatní testy běží. Build není součástí CI. Nasazování produkce a preview popisuje [`README.md`](../README.md#nasazování-a-ci).
+`pnpm lint`, `pnpm typecheck` a `pnpm test` běží v GitHub Actions bez secrets. Dva PostgreSQL integrační testy a jeden MCP integrační test se bez `DATABASE_URL` přeskočí; testy banky a přijatých faktur vyžadují i shodnou `BANK_TEST_DATABASE_URL` na localhost `/manymi_bank_test`; ostatní testy běží. Build není součástí CI. Nasazování produkce a preview popisuje [`README.md`](../README.md#nasazování-a-ci).

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { describe, it, expect } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { lookupAresByIco } from "../ares";
 import { calculateInvoiceTotals } from "../money";
 import { db, ensureDatabaseReady } from "@/db";
@@ -1301,7 +1301,8 @@ describe("Supabase PostgreSQL end-to-end doménový průchod", () => {
         const [impPayRow] = await db
           .select()
           .from(payments)
-          .where(and(eq(payments.companyId, companyId), eq(payments.originInvoiceId, pfImp1.id)));
+          .where(and(eq(payments.companyId, companyId), eq(payments.originInvoiceId, pfImp1.id)))
+          .orderBy(asc(payments.paidAt));
         expect(impPayRow).toBeTruthy();
         expect(impPayRow.paidAt).toBe("2026-04-05");
         expect(impPayRow.counterpartySnapshotJson).toContain("Import Zákazník");

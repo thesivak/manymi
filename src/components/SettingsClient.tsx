@@ -1873,8 +1873,8 @@ export function SettingsClient({
             <div className="space-y-4">
               <h2 className="h3">MCP server pro AI agenty</h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
-                AI asistenti mohou přes MCP číst přehled, vyhledávat v ARES, vystavovat faktury a
-                zapisovat úhrady. Připojují se API klíčem firmy: vygenerujte ho zde a vložte do
+                AI asistenti mohou přes MCP číst přehled, vyhledávat v ARES, vystavovat faktury,
+                evidovat přijaté faktury a zapisovat úhrady. Připojují se API klíčem firmy: vygenerujte ho zde a vložte do
                 konfigurace klienta (Codex, Claude Code, Claude Desktop, Cursor, T3 Code…), viz
                 vpravo.
               </p>

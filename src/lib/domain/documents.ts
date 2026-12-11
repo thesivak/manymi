@@ -39,6 +39,7 @@ import { reconcileProformaTaxDocsToSlots, resolveTaxDocumentGrossMinor } from ".
 import { normalizeVs } from "./bank-matching";
 import { checkDailyCashLimit } from "./cash-limit";
 import { CnbRateError, resolveCnbQuoteForDate } from "./cnb";
+import { findOrCreateContact } from "./contacts";
 import {
   addDaysIso,
   buildEpcSepaQr,
@@ -1962,39 +1963,11 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
       // Kontakt: při uložení/vystavení volitelně založit do adresáře
       let contactId = input.contactId || null;
       if (!contactId && input.saveContact && customerSnapshot.name) {
-        const existingByIco = customerSnapshot.ico
-          ? await tx
-              .select({ id: contacts.id })
-              .from(contacts)
-              .where(and(eq(contacts.companyId, company.id), eq(contacts.ico, customerSnapshot.ico)))
-              .orderBy(asc(contacts.createdAt), asc(contacts.id))
-              .limit(1)
-          : [];
-        if (existingByIco[0]) {
-          contactId = existingByIco[0].id;
-        } else {
-          contactId = crypto.randomUUID();
-          await tx.insert(contacts).values({
-            id: contactId,
-            companyId: company.id,
-            name: customerSnapshot.name,
-            ico: customerSnapshot.ico,
-            dic: customerSnapshot.dic,
-            vatPayer: customerSnapshot.vatPayer,
-            street: customerSnapshot.street,
-            city: customerSnapshot.city,
-            zip: customerSnapshot.zip,
-            country: customerSnapshot.country,
-            email: customerSnapshot.email,
-            phone: "",
-            web: "",
-            defaultDueDays: null,
-            note: "",
-            aresVerifiedAt: null,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
+        contactId = await findOrCreateContact(tx, {
+          companyId: company.id,
+          party: customerSnapshot,
+          now,
+        });
       }
 
       // Číslo dokladu: koncept nespotřebovává řadu; vystavení přiděluje atomicky.

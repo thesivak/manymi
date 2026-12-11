@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, DrizzleQueryError, eq, isNull } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   apiKeys,
@@ -34,6 +34,7 @@ import {
 } from "@/lib/domain/money";
 import { createOrIssueDocument } from "@/lib/domain/documents";
 import type { VatRegime } from "@/lib/domain/tax";
+import { RECEIVED_INVOICE_TOOLS, receivedInvoiceTool } from "./received-invoices";
 
 const VAT_REGIMES = [
   "domestic",
@@ -348,6 +349,7 @@ export const MCP_TOOLS: McpToolDef[] = [
       additionalProperties: false,
     },
   },
+  ...RECEIVED_INVOICE_TOOLS,
 ];
 
 export async function callMcpTool(
@@ -361,12 +363,15 @@ export async function callMcpTool(
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
     };
   } catch (err) {
+    // Hláška DrizzleQueryError obsahuje SQL i parametry (včetně obsahu příloh), ven ji nepouštíme.
+    const isDbError = err instanceof DrizzleQueryError;
+    if (isDbError) console.error("MCP tool database error", { tool: name, code: (err.cause as { code?: string } | undefined)?.code });
     return {
       isError: true,
       content: [
         {
           type: "text",
-          text: err instanceof Error ? err.message : "Chyba při vykonání MCP nástroje.",
+          text: err instanceof Error && !isDbError ? err.message : "Chyba při vykonání MCP nástroje.",
         },
       ],
     };
@@ -427,6 +432,9 @@ async function executeMcpTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  const receivedInvoice = receivedInvoiceTool(name);
+  if (receivedInvoice) return receivedInvoice(company, args);
+
   const today = todayIso();
 
   switch (name) {
@@ -1174,7 +1182,7 @@ export async function handleMcpJsonRpc(
           content: [
             {
               type: "text",
-              text: `Nástroj ${toolName} vyžaduje oprávnění k zápisu (manymi:write). Připojte asistenta znovu a povolte vystavování faktur.`,
+              text: `Nástroj ${toolName} vyžaduje oprávnění k zápisu (manymi:write). Připojte asistenta znovu a povolte zápis.`,
             },
           ],
         },
