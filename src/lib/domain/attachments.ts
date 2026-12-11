@@ -71,6 +71,18 @@ export async function insertDocumentAttachment(
   return { id, filename, sizeBytes: content.length, createdAt: params.now };
 }
 
+/**
+ * Levná kontrola struktury bez parseru: hlavička s verzí, odkaz na kořen dokumentu (`/Root` je
+ * nekomprimovaný v traileru i v xref streamu) a závěr `startxref … %%EOF`, který useknutému souboru chybí.
+ */
+export function looksLikeCompletePdf(content: Buffer): boolean {
+  if (!/^%PDF-\d\.\d/.test(content.subarray(0, 8).toString("latin1"))) return false;
+  // Za %%EOF bývá v praxi pár bajtů navíc, proto hledáme v posledních 2 kB.
+  const tail = content.subarray(-2048).toString("latin1");
+  const xrefOffset = Number(/startxref\s+(\d+)\s+%%EOF(?![\s\S]*startxref)/.exec(tail)?.[1] ?? 0);
+  return xrefOffset > 0 && xrefOffset < content.length && content.includes("/Root");
+}
+
 /** Převede PDF zaslané v JSON (base64) na soubor; ověří typ, obsah a limit velikosti. */
 export function decodePdfAttachment(input: {
   filename: string;
@@ -98,8 +110,8 @@ export function decodePdfAttachment(input: {
   if (content.length > MAX_ATTACHMENT_BYTES) {
     throw new DocumentDomainError("Maximální velikost jedné přílohy je 2 MB.");
   }
-  if (content.subarray(0, 4).toString("latin1") !== "%PDF") {
-    throw new DocumentDomainError("Příloha není platné PDF (obsah nezačíná %PDF).");
+  if (!looksLikeCompletePdf(content)) {
+    throw new DocumentDomainError("Příloha není platné PDF (soubor je poškozený, neúplný, nebo jiného typu).");
   }
   return { filename, mimeType, content };
 }

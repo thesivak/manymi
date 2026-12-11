@@ -857,10 +857,12 @@ export async function recordDocumentAudit(
     reason?: string;
     detail?: Record<string, unknown>;
     now?: string;
+    /** Vlastní ID události; primární klíč tak může hlídat jednorázovost operace. */
+    id?: string;
   },
 ) {
   await tx.insert(documentAuditEvents).values({
-    id: crypto.randomUUID(),
+    id: params.id ?? crypto.randomUUID(),
     companyId: params.companyId,
     docKind: params.docKind ?? "invoice",
     documentId: params.documentId,

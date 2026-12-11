@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import PDFDocument from "pdfkit";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
@@ -14,21 +15,29 @@ import {
   type Company,
 } from "@/db/schema";
 import { POST } from "@/app/api/mcp/route";
-import { MAX_ATTACHMENT_BYTES } from "@/lib/domain/attachments";
+import { looksLikeCompletePdf, MAX_ATTACHMENT_BYTES } from "@/lib/domain/attachments";
 import { addDaysIso, todayIso } from "@/lib/domain/czech";
 import { isSameSupplier } from "@/lib/domain/purchases";
+import { stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
 import { localTestDbEnabled } from "@/__tests__/helpers/local-test-db";
 import { callMcpTool, generateApiKey, MCP_TOOLS } from "../server";
 
-vi.mock("@/lib/domain/cnb", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/domain/cnb")>();
-  return {
-    ...actual,
-    resolveCnbQuoteForDate: async (currency: string, date: string) => {
-      if (currency !== "EUR") throw new actual.CnbRateError(`Měna ${currency} není v denním kurzovním lístku ČNB.`, 400);
-      return { currency, amount: 1, rate: "24.305", rateNumeric: 24.305, perUnit: 24.305, publishedDate: date, listNumber: "1" };
-    },
-  };
+// Poruchy se vyvolají až v daném kroku transakce skutečnou chybou PostgreSQL (znak NUL v textu).
+const fault = vi.hoisted(() => ({ step: "" as "" | "attachment" | "audit" }));
+vi.mock("@/lib/domain/attachments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/domain/attachments")>();
+  const insertDocumentAttachment: typeof actual.insertDocumentAttachment = (tx, params) =>
+    actual.insertDocumentAttachment(
+      tx,
+      fault.step === "attachment" ? { ...params, file: { ...params.file, filename: "nul\u0000" } } : params,
+    );
+  return { ...actual, insertDocumentAttachment };
+});
+vi.mock("@/lib/domain/documents", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/domain/documents")>();
+  const recordDocumentAudit: typeof actual.recordDocumentAudit = (tx, params) =>
+    actual.recordDocumentAudit(tx, fault.step === "audit" ? { ...params, reason: "nul\u0000" } : params);
+  return { ...actual, recordDocumentAudit };
 });
 vi.mock("@/lib/domain/ares", () => ({
   lookupAresByIco: async (ico: string) => ({
@@ -39,7 +48,19 @@ vi.mock("@/lib/domain/ares", () => ({
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+/** Skutečné malé PDF z pdfkitu (stejná knihovna, jakou aplikace tiskne faktury). */
+const pdfBytes = await new Promise<Buffer>((resolve, reject) => {
+  const doc = new PDFDocument();
+  const chunks: Buffer[] = [];
+  doc.on("data", (c: Buffer) => chunks.push(c));
+  doc.on("end", () => resolve(Buffer.concat(chunks)));
+  doc.on("error", reject);
+  doc.text("Faktura 5753318920");
+  doc.end();
+});
+/** Stejné PDF nafouknuté na přesnou velikost (výplň za hlavičkou, závěr souboru zůstane). */
+const pdfOfSize = (size: number) =>
+  Buffer.concat([pdfBytes.subarray(0, 9), Buffer.alloc(size - pdfBytes.length, " "), pdfBytes.subarray(9)]);
 const pdf = (filename: string, content = pdfBytes) => ({
   filename,
   contentBase64: content.toString("base64"),
@@ -116,6 +137,13 @@ describe("MCP přijaté faktury — schémata a validace (bez DB)", () => {
     [{ paid: true, paidAt: "2999-01-01" }, /paidAt nesmí být v budoucnosti/],
     [{ currency: "EURO" }, /currency: musí být třípísmenný/],
     [{ currency: "CZK", exchangeRate: 25 }, /exchangeRate/],
+    [{ currency: "ZZZ", exchangeRate: 25 }, /currency: ZZZ není platný kód měny/],
+    [{ exchangeRate: 100_001 }, /exchangeRate:/],
+    [{ exchangeRate: 0.00001 }, /exchangeRate:/],
+    [{ exchangeRate: 25, exchangeRateAmount: 3_000_000_000 }, /exchangeRateAmount:/],
+    [{ items: [{ description: "X", unitPrice: 10_000_000_000.01 }] }, /items\[0\]\.unitPrice:/],
+    [{ items: [{ description: "X", unitPrice: 1_000_000_000, quantity: 1_000_000 }], total: undefined }, /příliš velké na přesný výpočet/],
+    [{ items: [{ description: "X", unitPrice: 10_000_000_000 }, { description: "Y", unitPrice: 0.01 }], total: undefined }, /nejvýše 10.000.000.000/],
     [{ items: [] }, /items:/],
     [{ items: [{ description: "X", unitPrice: -5 }] }, /items\[0\]\.unitPrice:/],
     [{ items: [{ description: "X", unitPrice: 1.005 }] }, /items\[0\]\.unitPrice: může mít nejvýše 2/],
@@ -130,6 +158,10 @@ describe("MCP přijaté faktury — schémata a validace (bez DB)", () => {
     [{ supplierCountry: "CZ", supplierDic: "", supplierIco: "12345678" }, /supplierIco:.*kontrolní součet/],
     [{ vatMode: undefined }, /U zahraničního dodavatele zadejte vatMode/],
     [{ vatMode: "standard", vatRegime: "eu_service_rc" }, /neodpovídá režimu/],
+    [{ vatRegime: "domestic_rc_92a" }, /domestic_rc_92a je určený pro dodavatele z České republiky, ale země dodavatele je IE/],
+    [{ vatMode: undefined, vatRegime: "third_country_service" }, /mimo EU, ale země dodavatele je IE/],
+    [{ supplierCountry: "CZ", supplierDic: "CZ27082440", vatRegime: "eu_service_rc" }, /z jiného státu EU, ale země dodavatele je CZ/],
+    [{ supplierCountry: "US", supplierDic: "", vatRegime: "eu_service_rc" }, /z jiného státu EU, ale země dodavatele je US/],
     [{ vatMode: "standard" }, /items\[0\]\.vatRate: zadejte sazbu/],
   ])("odmítne neplatný vstup %j", async (override, message) => {
     expect(await errorOf("create_received_invoice", { ...GOOGLE, ...override })).toMatch(message);
@@ -137,14 +169,23 @@ describe("MCP přijaté faktury — schémata a validace (bez DB)", () => {
 
   it("odmítne přílohu, která není PDF, je poškozená nebo větší než 2 MB", async () => {
     const withFile = (attachment: Json) => errorOf("create_received_invoice", { ...GOOGLE, attachment });
-    expect(await withFile(pdf("a.pdf", Buffer.from("<html></html>")))).toMatch(/nezačíná %PDF/);
+    for (const broken of [
+      Buffer.from("<html></html>"),
+      Buffer.from("%PDF"),
+      Buffer.from("%PDF-1.7\n"),
+      Buffer.from("%PDF-1.7\n%%EOF\n"),
+      pdfBytes.subarray(0, Math.floor(pdfBytes.length / 2)),
+      pdfBytes.subarray(0, pdfBytes.length - 10),
+      pdfBytes.subarray(1),
+    ]) {
+      expect(await withFile(pdf("a.pdf", broken))).toMatch(/není platné PDF/);
+    }
     expect(await withFile({ ...pdf("a.png"), mimeType: "image/png" })).toMatch(/musí být PDF/);
     expect(await withFile({ filename: "a.pdf", contentBase64: "data:application/pdf;base64,JVBERi0=" })).toMatch(/platný base64/);
     expect(await withFile({ ...pdf("a.pdf"), contentBase64: "   " })).toMatch(/platný base64/);
     expect(await withFile(pdf("../"))).toMatch(/Název přílohy/);
     for (const extra of [1, 3, 1024 * 1024]) {
-      const big = Buffer.concat([pdfBytes, Buffer.alloc(MAX_ATTACHMENT_BYTES - pdfBytes.length + extra)]);
-      expect(await withFile(pdf("a.pdf", big))).toMatch(/2 MB/);
+      expect(await withFile(pdf("a.pdf", pdfOfSize(MAX_ATTACHMENT_BYTES + extra)))).toMatch(/2 MB/);
     }
   });
 
@@ -163,6 +204,13 @@ describe("MCP přijaté faktury — schémata a validace (bez DB)", () => {
     expect(await errorOf("record_received_payment", { ...base, amount: 1, paidAt: "2999-01-01" })).toMatch(/budoucnosti/);
   });
 
+  it("kontrola PDF pozná i soubor s xref streamem a bajty za koncem", () => {
+    const xrefStream = "%PDF-1.5\n1 0 obj\n<</Type/XRef/Root 2 0 R>>\nstream\nx\nendstream\nendobj\nstartxref\n9\n%%EOF\r\n\u0000\u0000";
+    expect(looksLikeCompletePdf(Buffer.from(xrefStream))).toBe(true);
+    expect(looksLikeCompletePdf(Buffer.from(xrefStream.replace("\n9\n", "\n99999\n")))).toBe(false);
+    expect(looksLikeCompletePdf(pdfBytes)).toBe(true);
+  });
+
   it("stejný dodavatel: rozhoduje IČO, pak DIČ, pak název", () => {
     expect(isSameSupplier({ name: "A", ico: "27082440" }, { name: "B", ico: "27082440" })).toBe(true);
     expect(isSameSupplier({ name: "A", ico: "27082440" }, { name: "A", ico: "08765430" })).toBe(false);
@@ -174,9 +222,11 @@ describe("MCP přijaté faktury — schémata a validace (bez DB)", () => {
 describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému PostgreSQL", () => {
   const ids: string[] = [];
   beforeAll(async () => {
+    stubCnbFetch();
     await ensureDatabaseReady();
   });
   afterAll(async () => {
+    vi.unstubAllGlobals();
     for (const id of ids) await db.delete(companies).where(eq(companies.id, id));
   });
 
@@ -223,8 +273,8 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
     expect(created).toMatchObject({
       number: "PF-2026-0001", externalNumber: "5753318920", variableSymbol: "5753318920", contactId: null,
       issueDate: "2026-11-30", duzp: "2026-11-30", dueDate: "2026-11-30", currency: "EUR",
-      subtotal: 16.2, vatTotal: 0, total: 16.2, paid: 0, remaining: 16.2, totalCzk: 393.74, vatTotalCzk: 0,
-      exchangeRate: 24.305, exchangeRateSource: "cnb", vatMode: "reverse_charge", vatRegime: "eu_service_rc",
+      subtotal: 16.2, vatTotal: 0, total: 16.2, paid: 0, remaining: 16.2, totalCzk: 395.44, vatTotalCzk: 0,
+      exchangeRate: 24.41, exchangeRateSource: "cnb", vatMode: "reverse_charge", vatRegime: "eu_service_rc",
       reverseCharge: true, warnings: [],
       supplier: { name: "Google Cloud EMEA Limited", ico: "", dic: "IE3668997OH", city: "Dublin 2", country: "IE" },
       items: [{ description: "Google Workspace Business Starter", quantity: 1, unitPrice: 16.2, vatRate: 0, vat: 0, total: 16.2 }],
@@ -294,9 +344,35 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
     expect(czech).toMatchObject({ vatRegime: "domestic_rc_92a", vatTotal: 0, total: 500 });
     const unknown = await call(company, "create_received_invoice", {
       supplierName: "Example Inc.", supplierCountry: "US", externalNumber: "US-2", issueDate: "2026-12-01",
-      currency: "XXX", vatMode: "non_vat", items: [{ description: "API", unitPrice: 10 }],
+      currency: "UAH", vatMode: "non_vat", items: [{ description: "API", unitPrice: 10 }],
     });
     expect(unknown.error).toMatch(/kurzovním lístku/);
+    // Samotný vatRegime u zahraničního dodavatele stačí; § 92a smí i zahraniční firma s českým DIČ.
+    const regimeOnly = await create(company, { ...GOOGLE, vatMode: undefined, vatRegime: "eu_service_rc" });
+    expect(regimeOnly).toMatchObject({ vatMode: "reverse_charge", vatRegime: "eu_service_rc" });
+    const czechVat = await create(company, {
+      ...GOOGLE, externalNumber: "CZ-DIC", supplierDic: "CZ27082440", vatRegime: "domestic_rc_92a",
+    });
+    expect(czechVat).toMatchObject({ vatRegime: "domestic_rc_92a", supplier: { country: "IE" } });
+  });
+
+  it("rozsah: největší povolená částka se uloží přesně, přetečení v korunách nezapíše nic", async () => {
+    const company = await newCompany();
+    const item = (unitPrice: number) => ({ items: [{ description: "X", unitPrice }], total: unitPrice });
+    const max = await create(company, { ...SIVAK, ...item(9_999_999_999.99) });
+    expect(max).toMatchObject({ total: 9_999_999_999.99, totalCzk: 9_999_999_999.99 });
+    expect((await call(company, "record_received_payment", { receivedInvoiceId: max.id, amount: 9_999_999_999.99 })).data)
+      .toMatchObject({ status: "paid", remainingAmount: 0 });
+
+    // 10^12 haléřů × 9 007 je ještě pod 2^53, × 9 008 už ne.
+    const foreign = { ...GOOGLE, ...item(10_000_000_000) };
+    const ok = await create(company, { ...foreign, exchangeRate: 9_007 });
+    expect(ok.totalCzk).toBe(90_070_000_000_000);
+    expect((await call(company, "create_received_invoice", { ...foreign, externalNumber: "2", exchangeRate: 9_008 })).error)
+      .toMatch(/příliš velké na přesný výpočet/);
+    expect((await call(company, "create_received_invoice", { ...foreign, externalNumber: "3", exchangeRate: 100_000, exchangeRateAmount: 1000 })).error)
+      .toMatch(/příliš velké na přesný výpočet/);
+    expect(await countPurchases(company.id)).toBe(2);
   });
 
   it("kontakt: převezme údaje z adresáře, saveContact zahraničního dodavatele nezdvojí", async () => {
@@ -341,7 +417,7 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
 
   it("uzavřené období a chyba přílohy nezapíší nic", async () => {
     const company = await newCompany();
-    expect((await call(company, "create_received_invoice", { ...SIVAK, attachment: pdf("x.pdf", Buffer.from("PK\u0003\u0004")) })).error).toMatch(/%PDF/);
+    expect((await call(company, "create_received_invoice", { ...SIVAK, attachment: pdf("x.pdf", Buffer.from("PK\u0003\u0004")) })).error).toMatch(/není platné PDF/);
     await db.insert(closedPeriods).values({
       id: crypto.randomUUID(), companyId: company.id, closedThroughDuzp: "2026-11-30", createdAt: new Date().toISOString(),
     });
@@ -351,7 +427,7 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
 
   it("příloha přesně 2 MB projde", async () => {
     const company = await newCompany();
-    const max = Buffer.concat([pdfBytes, Buffer.alloc(MAX_ATTACHMENT_BYTES - pdfBytes.length)]);
+    const max = pdfOfSize(MAX_ATTACHMENT_BYTES);
     const created = await create(company, { ...SIVAK, attachment: pdf("C:\\faktury\\max.pdf", max) });
     expect(created.attachments).toMatchObject([{ filename: "max.pdf", sizeBytes: MAX_ATTACHMENT_BYTES }]);
   });
@@ -467,24 +543,99 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
 
     const scope = and(eq(purchases.id, big.id), eq(purchases.companyId, company.id));
     await db.update(purchases).set({ paidMinor: 100_000, paidAt: "2026-12-02" }).where(scope);
+    const read = async () => (await call(company, "get_received_invoice", { receivedInvoiceId: big.id })).data;
+    expect((await read()).payments).toEqual([
+      expect.objectContaining({ paymentId: null, historical: true, amount: 1_000, paidAt: "2026-12-02", currency: "CZK" }),
+    ]);
+    expect(await db.select().from(payments).where(eq(payments.companyId, company.id))).toHaveLength(0);
     expect((await pay({ amount: 2_000 })).data).toMatchObject({ paidAmount: 3_000, remainingAmount: 297_000 });
     const rows = await db.select().from(payments).where(eq(payments.companyId, company.id));
     expect(rows.map((r) => [r.amountMinor, r.paidAt])).toEqual(
       expect.arrayContaining([[100_000, "2026-12-02"], [200_000, todayIso()]]),
     );
+    const after = await read();
+    expect(after.payments.map((x: Json) => [x.historical, x.amount])).toEqual([[false, 1_000], [false, 2_000]]);
+    expect(after.paid).toBe(3_000);
     await db.update(purchases).set({ status: "cancelled" }).where(scope);
     expect((await pay({ amount: 1 })).error).toMatch(/Stornovaný přijatý doklad nelze uhradit/);
   });
 
-  it("chyba databáze neprozradí SQL ani obsah přílohy", async () => {
-    const company = await newCompany();
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { error } = await call(company, "create_received_invoice", {
-      ...SIVAK, note: "nul\u0000znak", attachment: pdf("a.pdf"),
-    });
-    expect(error).toBe("Chyba při vykonání MCP nástroje.");
-    expect(JSON.stringify(logged.mock.calls)).not.toContain("insert into");
-    logged.mockRestore();
-    expect(await countPurchases(company.id)).toBe(0);
+  it("idempotencyKey: souběžné i pozdější opakování úhradu nezdvojí a vrátí původní výsledek", async () => {
+    const [company, other] = [await newCompany(), await newCompany()];
+    const key = await newKey(company.id);
+    const { id } = await create(company, GOOGLE);
+    const request = { receivedInvoiceId: id, amount: 5, currency: "EUR", idempotencyKey: "banka-1" };
+    const rows = () => db.select().from(payments).where(eq(payments.companyId, company.id));
+
+    const concurrent = await Promise.all([1, 2, 3, 4].map(() => http(key, "record_received_payment", request)));
+    expect(concurrent.every((r) => !r.isError)).toBe(true);
+    expect(new Set(concurrent.map((r) => r.text)).size).toBe(1);
+    expect(await rows()).toHaveLength(1);
+
+    // Ztracená odpověď: zápis proběhl, klient výsledek nezná a zopakuje požadavek i po dalších úhradách.
+    const lost = { ...request, amount: 11.2, idempotencyKey: "banka-2" };
+    await http(key, "record_received_payment", lost);
+    const retried = JSON.parse((await http(key, "record_received_payment", lost)).text);
+    expect(retried).toMatchObject({ ok: true, paidAmount: 16.2, remainingAmount: 0, status: "paid" });
+    expect(await http(key, "record_received_payment", request)).toEqual(concurrent[0]);
+    expect(await rows()).toHaveLength(2);
+
+    for (const changed of [{ amount: 6 }, { paidAt: "2026-12-01" }, { method: "card" }, { note: "jiná" }]) {
+      const conflict = await http(key, "record_received_payment", { ...request, ...changed });
+      expect(conflict).toMatchObject({ isError: true, text: expect.stringMatching(/^Konflikt: idempotencyKey/) });
+    }
+    expect(await rows()).toHaveLength(2);
+
+    // Stejný klíč v jiné firmě je samostatný.
+    const foreign = await create(other, GOOGLE);
+    expect((await call(other, "record_received_payment", { ...request, receivedInvoiceId: foreign.id })).data).toMatchObject({ paidAmount: 5 });
   });
+
+  it("idempotencyKey: neúspěšná úhrada klíč nespotřebuje", async () => {
+    const company = await newCompany();
+    const { id } = await create(company, GOOGLE);
+    const request = { receivedInvoiceId: id, amount: 5, currency: "EUR", idempotencyKey: "k" };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    fault.step = "audit";
+    const failed = await call(company, "record_received_payment", request);
+    fault.step = "";
+    logged.mockRestore();
+    expect(failed.error).toBe("Chyba při vykonání MCP nástroje.");
+    expect(await db.select().from(payments).where(eq(payments.companyId, company.id))).toHaveLength(0);
+    expect((await call(company, "get_received_invoice", { receivedInvoiceId: id })).data.paid).toBe(0);
+    expect((await call(company, "record_received_payment", request)).data).toMatchObject({ paidAmount: 5 });
+  });
+
+  it("souběžné úhrady, které se vejdou jednotlivě, ale ne dohromady, fakturu nepřeplatí", async () => {
+    const company = await newCompany();
+    const { id } = await create(company, GOOGLE);
+    const results = await Promise.all(
+      ["a", "b", "c"].map((idempotencyKey) =>
+        call(company, "record_received_payment", { receivedInvoiceId: id, amount: 10, currency: "EUR", idempotencyKey }),
+      ),
+    );
+    expect(results.filter((r) => !r.error)).toHaveLength(1);
+    for (const r of results.filter((x) => x.error)) expect(r.error).toMatch(/převyšuje zbývající částku/);
+    expect((await call(company, "get_received_invoice", { receivedInvoiceId: id })).data).toMatchObject({ paid: 10, remaining: 6.2 });
+  });
+
+  it.each(["attachment", "audit"] as const)(
+    "chyba databáze v kroku %s odvolá celý zápis a neprozradí SQL ani obsah přílohy",
+    async (step) => {
+      const company = await newCompany();
+      const args = { ...SIVAK, saveContact: true, paid: true, attachment: pdf("a.pdf") };
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      fault.step = step;
+      const { error } = await call(company, "create_received_invoice", args);
+      fault.step = "";
+      expect(error).toBe("Chyba při vykonání MCP nástroje.");
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(logged.mock.calls)).not.toMatch(/insert into|JVBERi/);
+      logged.mockRestore();
+      for (const table of [purchases, contacts, payments, documentAttachments, documentAuditEvents]) {
+        expect(await db.select().from(table).where(eq(table.companyId, company.id))).toHaveLength(0);
+      }
+      expect((await create(company, args)).number).toBe("PF-2026-0001");
+    },
+  );
 });

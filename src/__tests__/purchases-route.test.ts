@@ -44,6 +44,14 @@ describe.skipIf(!localTestDbEnabled())("REST /api/purchases proti izolovanému P
   const load = async (id: string) =>
     (await db.select().from(purchases).where(and(eq(purchases.id, id), eq(purchases.companyId, auth.companyId))))[0];
 
+  it("částku mimo přesný rozsah odmítne srozumitelně a nic nezapíše", async () => {
+    const body = { supplier: { name: "X" }, issueDate: "2026-11-02", unitPriceMinor: 80_000_000_000_000, vatRate: 21 };
+    const res = await send(POST, "POST", body);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/příliš velké na přesný výpočet/);
+    expect(await db.select().from(purchases).where(eq(purchases.companyId, auth.companyId))).toHaveLength(0);
+  });
+
   it("uloží tuzemský doklad z formuláře a bez opakované kontroly dovolí stejné číslo dodavatele", async () => {
     const body = {
       supplier: { name: " Dodavatel s.r.o. ", ico: "27082440", dic: "CZ27082440", street: "U 1", city: "Praha", zip: "17000" },

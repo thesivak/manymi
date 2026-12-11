@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { MAX_MCP_BODY_BYTES, readBodyWithLimit } from "@/lib/mcp/body";
 import { MCP_BEARER_CHALLENGE } from "@/lib/mcp/connect";
 import { authenticateMcpBearer, handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_TOOLS } from "@/lib/mcp/server";
 
@@ -9,6 +10,14 @@ import { authenticateMcpBearer, handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_TOOL
 
 function jsonRpcError(status: number, code: number, message: string, headers?: HeadersInit) {
   return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code, message } }, { status, headers });
+}
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(req: Request) {
@@ -49,7 +58,11 @@ export async function POST(req: Request) {
     );
   }
 
-  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const raw = await readBodyWithLimit(req, MAX_MCP_BODY_BYTES).catch(() => "");
+  if (raw === null) {
+    return jsonRpcError(413, -32600, "Požadavek je příliš velký (nejvýše 4 MB včetně přílohy v base64).");
+  }
+  const body = parseJson(raw) as Record<string, unknown> | null;
   if (!body || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return jsonRpcError(400, -32600, "Invalid JSON-RPC 2.0 request.");
   }

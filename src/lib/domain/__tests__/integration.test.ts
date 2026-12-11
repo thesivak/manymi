@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import { describe, it, expect } from "vitest";
+import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
+import { stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
 import { lookupAresByIco } from "../ares";
 import { calculateInvoiceTotals } from "../money";
 import { db, ensureDatabaseReady } from "@/db";
@@ -49,6 +50,12 @@ import { normalizeVs } from "../bank-matching";
 import { executeImportBundle } from "@/lib/import/runner";
 import { deterministicImportUuid, manymiImportBundleSchema } from "@/lib/import/bundle";
 import { unpairBankTransaction } from "@/lib/bank-service";
+
+// Nedostupná ČNB by test zdržela o 6 s na každý dotaz, přes jeho časový limit.
+beforeAll(stubCnbFetch);
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("sleva na fakturu a složené DPH výpočty", () => {
   it("správně aplikuje 10% slevu před výpočtem DPH ve dvou sazbách", () => {

@@ -1,11 +1,13 @@
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { contacts, documentAttachments, payments, purchases, type Company, type Purchase } from "@/db/schema";
+import { contacts, documentAttachments, documentAuditEvents, payments, purchases, type Company, type Purchase } from "@/db/schema";
 import { lookupAresByIco } from "@/lib/domain/ares";
 import { decodePdfAttachment, listDocumentAttachments } from "@/lib/domain/attachments";
 import {
   EU_COUNTRY_CODES,
+  isCzechDic,
   isNonCzechEuVatId,
   isRealIsoDate,
   normalizeDic,
@@ -14,6 +16,7 @@ import {
   validateDic,
   validateIco,
 } from "@/lib/domain/czech";
+import { recordDocumentAudit } from "@/lib/domain/documents";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import {
   calculateInvoiceTotals,
@@ -23,6 +26,7 @@ import {
   type VatMode,
 } from "@/lib/domain/money";
 import {
+  assertExactPurchaseItems,
   createPurchase,
   PURCHASE_PAYMENT_METHODS,
   recordPurchasePayment,
@@ -58,12 +62,19 @@ const text = (description: string, max = 500) => z.string().trim().max(max).desc
 const requiredText = (description: string, max = 500) => text(description, max).min(1);
 const isoDate = (description: string) =>
   z.string().refine(isRealIsoDate, "musí být platné datum ve tvaru YYYY-MM-DD.").describe(description);
-/** Kladná/nezáporná částka v měně dokladu s přesností na haléře/centy. */
+/**
+ * Horní mez jedné ceny, celkové částky i úhrady. Výpočet v haléřích (× množství, × DPH) se pod ní
+ * vejde do přesného rozsahu čísel; kombinace s množstvím a kurzem hlídá doména (`domain/purchases.ts`).
+ */
+const MAX_AMOUNT = 10_000_000_000;
+const hasDecimals = (v: number, scale: number) => Math.round(v * scale) / scale === v;
+
+/** Částka v měně dokladu s přesností na haléře/centy. */
 const money = (description: string) =>
   z
     .number()
-    .max(1_000_000_000)
-    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, "může mít nejvýše 2 desetinná místa.")
+    .max(MAX_AMOUNT)
+    .refine((v) => hasDecimals(v, 100), "může mít nejvýše 2 desetinná místa.")
     .describe(description);
 const toMinor = (amount: number) => Math.round(amount * 100);
 const currencyCode = (description: string) =>
@@ -134,12 +145,12 @@ const createSchema = z.strictObject({
   currency: currencyCode("Měna dokladu podle ISO 4217 (CZK, EUR…). Povinná, neodhaduje se."),
   exchangeRate: z
     .number()
-    .positive()
+    .min(0.0001)
+    .max(100_000)
     .optional()
     .describe("Ruční kurz v Kč. Vynechte, pokud se má použít kurz ČNB k DUZP."),
   exchangeRateAmount: z
-    .int()
-    .positive()
+    .literal([1, 100, 1000])
     .optional()
     .describe("Počet jednotek měny, ke kterému se exchangeRate vztahuje (výchozí 1, např. 100 u HUF)."),
   vatMode: z
@@ -152,7 +163,7 @@ const createSchema = z.strictObject({
     .enum(VAT_REGIMES)
     .optional()
     .describe(
-      "Přesný daňový režim. Obvykle vynechte: odvodí se z vatMode a země (reverse_charge: ČR domestic_rc_92a, EU eu_service_rc, mimo EU third_country_service).",
+      "Přesný daňový režim. Obvykle vynechte: odvodí se z vatMode a země (reverse_charge: ČR domestic_rc_92a, EU eu_service_rc, mimo EU third_country_service). U zahraničního dodavatele stačí místo vatMode. Musí odpovídat zemi dodavatele.",
     ),
   priceType: z
     .enum(["without_vat", "with_vat"])
@@ -166,7 +177,7 @@ const createSchema = z.strictObject({
           .number()
           .positive()
           .max(1_000_000)
-          .refine((v) => Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6, "může mít nejvýše 3 desetinná místa.")
+          .refine((v) => hasDecimals(v, 1000), "může mít nejvýše 3 desetinná místa.")
           .default(1)
           .describe("Množství."),
         unit: requiredText("Jednotka.", 20).default("ks"),
@@ -208,6 +219,10 @@ const paymentSchema = z.strictObject({
     .optional()
     .describe("Způsob úhrady (výchozí podle faktury). cash podléhá dennímu limitu hotovosti."),
   note: text("Poznámka k úhradě.").optional(),
+  idempotencyKey: requiredText(
+    "Vlastní jednoznačný klíč této úhrady (např. ID bankovního pohybu). Doporučeno: opakování stejného požadavku se stejným klíčem úhradu nezapíše podruhé a vrátí původní výsledek. Jiná úhrada potřebuje jiný klíč.",
+    200,
+  ).optional(),
 });
 
 function toInputSchema(schema: z.ZodType): Record<string, unknown> {
@@ -238,7 +253,7 @@ export const RECEIVED_INVOICE_TOOLS: McpToolDef[] = [
   {
     name: "record_received_payment",
     description:
-      "Zapíše plnou nebo částečnou úhradu přijaté faktury (podle receivedInvoiceId, number nebo externalNumber). Částka musí být kladná, v měně faktury a nesmí překročit zbývající dluh. Peníze neodesílá, jen eviduje.",
+      "Zapíše plnou nebo částečnou úhradu přijaté faktury (podle receivedInvoiceId, number nebo externalNumber). Částka musí být kladná, v měně faktury a nesmí překročit zbývající dluh. Pošlete idempotencyKey, aby šlo volání po výpadku bezpečně zopakovat; bez něj se každé volání zapíše jako další úhrada. Peníze neodesílá, jen eviduje.",
     inputSchema: toInputSchema(paymentSchema),
   },
 ];
@@ -438,6 +453,10 @@ async function getReceivedInvoice(company: Company, sel: Selector) {
       .orderBy(asc(payments.paidAt), asc(payments.createdAt)),
   ]);
 
+  // Importované a starší doklady mohou mít uhrazenou částku bez řádku v `payments`. Jen ji dopočítáme;
+  // zapíše se až při další úhradě (`materializeLegacyPurchasePaymentIfNeeded`).
+  const historicalMinor = Math.abs(p.paidMinor) - paymentRows.reduce((sum, pay) => sum + pay.amountMinor, 0);
+
   // Importované doklady mají u položek uložené součty, ostatní se dopočítají stejně jako při zápisu.
   const items = (
     JSON.parse(p.itemsJson) as Array<Partial<PurchaseItem> & { subtotalMinor?: number; vatMinor?: number }>
@@ -476,14 +495,30 @@ async function getReceivedInvoice(company: Company, sel: Selector) {
     paymentMethod: p.paymentMethod,
     note: p.note,
     items,
-    payments: paymentRows.map((pay) => ({
-      paymentId: pay.id,
-      amount: pay.amountMinor / 100,
-      currency: pay.currency,
-      paidAt: pay.paidAt,
-      method: pay.method,
-      note: pay.note,
-    })),
+    payments: [
+      ...(historicalMinor > 0
+        ? [
+            {
+              paymentId: null,
+              historical: true,
+              amount: (p.paidMinor < 0 ? -historicalMinor : historicalMinor) / 100,
+              currency: p.currency,
+              paidAt: (p.paidAt || p.issueDate).slice(0, 10),
+              method: p.paymentMethod,
+              note: "Historická úhrada bez samostatného záznamu platby",
+            },
+          ]
+        : []),
+      ...paymentRows.map((pay) => ({
+        paymentId: pay.id,
+        historical: false,
+        amount: pay.amountMinor / 100,
+        currency: pay.currency,
+        paidAt: pay.paidAt,
+        method: pay.method,
+        note: pay.note,
+      })),
+    ],
     attachments,
   };
 }
@@ -548,34 +583,45 @@ async function resolveSupplier(
   };
 }
 
+/** Režimy, které dávají smysl jen u dodavatele z určité oblasti; ostatní platí pro všechny. */
+const REGIME_REGION: Partial<Record<VatRegime, "cz" | "eu" | "third">> = {
+  domestic_rc_92a: "cz",
+  eu_service_rc: "eu",
+  eu_goods_exempt: "eu",
+  export_goods_exempt: "third",
+  third_country_service: "third",
+};
+const REGION_LABELS = { cz: "z České republiky", eu: "z jiného státu EU", third: "ze země mimo EU" } as const;
+
 function resolveVat(
   args: Pick<z.output<typeof createSchema>, "vatMode" | "vatRegime">,
   countryCode: string,
+  dic: string,
 ): { vatMode: VatMode; vatRegime: VatRegime } {
-  if (args.vatRegime) {
-    const vatMode = args.vatMode ?? deriveVatModeFromRegime(args.vatRegime);
-    if (!VAT_MODES_BY_REGIME[args.vatRegime].includes(vatMode)) {
-      throw new Error(`vatMode ${vatMode} neodpovídá režimu vatRegime ${args.vatRegime}.`);
-    }
-    return { vatMode, vatRegime: args.vatRegime };
-  }
-  if (!args.vatMode && countryCode !== "CZ") {
+  const region = countryCode === "CZ" ? "cz" : EU_COUNTRY_CODES.has(countryCode) ? "eu" : "third";
+  if (!args.vatMode && !args.vatRegime && region !== "cz") {
     throw new Error(
       "U zahraničního dodavatele zadejte vatMode: reverse_charge (přenesení daňové povinnosti), non_vat (bez DPH), nebo standard (na dokladu je česká DPH).",
     );
   }
-  const vatMode = args.vatMode ?? "standard";
-  if (vatMode === "standard") return { vatMode, vatRegime: "domestic" };
-  if (vatMode === "non_vat") return { vatMode, vatRegime: "non_vat" };
-  return {
-    vatMode,
-    vatRegime:
-      countryCode === "CZ"
-        ? "domestic_rc_92a"
-        : EU_COUNTRY_CODES.has(countryCode)
-          ? "eu_service_rc"
-          : "third_country_service",
-  };
+  const vatMode = args.vatMode ?? (args.vatRegime ? deriveVatModeFromRegime(args.vatRegime) : "standard");
+  const reverseCharge = { cz: "domestic_rc_92a", eu: "eu_service_rc", third: "third_country_service" } as const;
+  const vatRegime: VatRegime =
+    args.vatRegime ??
+    (vatMode === "standard" ? "domestic" : vatMode === "non_vat" ? "non_vat" : reverseCharge[region]);
+
+  if (!VAT_MODES_BY_REGIME[vatRegime].includes(vatMode)) {
+    throw new Error(`vatMode ${vatMode} neodpovídá režimu vatRegime ${vatRegime}.`);
+  }
+  const required = REGIME_REGION[vatRegime];
+  // Tuzemské přenesení (§ 92a) může uplatnit i zahraniční dodavatel registrovaný k DPH v ČR.
+  const czechRegistered = required === "cz" && isCzechDic(dic);
+  if (required && required !== region && !czechRegistered) {
+    throw new Error(
+      `vatRegime ${vatRegime} je určený pro dodavatele ${REGION_LABELS[required]}, ale země dodavatele je ${countryCode}.`,
+    );
+  }
+  return { vatMode, vatRegime };
 }
 
 async function createReceivedInvoice(company: Company, args: z.output<typeof createSchema>) {
@@ -596,11 +642,15 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
   if (args.exchangeRateAmount && !args.exchangeRate) {
     throw new Error("exchangeRateAmount se zadává jen spolu s exchangeRate.");
   }
+  // Bez ručního kurzu ověří měnu lístek ČNB; s ním musíme zkontrolovat kód sami.
+  if (args.exchangeRate && !Intl.supportedValuesOf("currency").includes(args.currency)) {
+    throw new Error(`currency: ${args.currency} není platný kód měny ISO 4217.`);
+  }
   // Příloha se ověřuje před zápisem, aby kvůli vadnému PDF nevznikl doklad bez přílohy.
   const attachment = args.attachment ? decodePdfAttachment(args.attachment) : undefined;
 
   const { supplier, countryCode } = await resolveSupplier(company, args);
-  const { vatMode, vatRegime } = resolveVat(args, countryCode);
+  const { vatMode, vatRegime } = resolveVat(args, countryCode, supplier.dic);
 
   const items = args.items.map((it, idx): PurchaseItem => {
     if (vatMode === "standard" && it.vatRate === undefined) {
@@ -618,8 +668,12 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
       ...(args.priceType === "with_vat" && vatMode === "standard" ? { priceType: args.priceType } : {}),
     };
   });
+  assertExactPurchaseItems(items);
   const { totalMinor } = calculateInvoiceTotals({ items, vatMode, vatRegime, roundToWhole: false });
   if (totalMinor <= 0) throw new Error("Celková částka faktury musí být kladná.");
+  if (totalMinor > toMinor(MAX_AMOUNT)) {
+    throw new Error(`Celková částka faktury může být nejvýše ${formatCzk(toMinor(MAX_AMOUNT), { currency: args.currency })}.`);
+  }
   if (args.total !== undefined && toMinor(args.total) !== totalMinor) {
     const fmt = (minor: number) => formatCzk(minor, { currency: args.currency });
     throw new Error(
@@ -668,15 +722,46 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
   return { ...(await getReceivedInvoice(company, { receivedInvoiceId: created.id })), warnings };
 }
 
+/** Stabilní ID auditní události pro klíč úhrady: jedinečné v rámci firmy, bez vlastní tabulky. */
+function paymentEventId(companyId: string, idempotencyKey: string): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(JSON.stringify(["record_received_payment", companyId, idempotencyKey]))
+    .digest("hex");
+  return `idem-${digest}`;
+}
+
 async function recordReceivedPayment(company: Company, args: z.output<typeof paymentSchema>) {
   const today = todayIso();
   const paidAt = args.paidAt ?? today;
   if (paidAt > today) throw new Error(`Datum úhrady nesmí být v budoucnosti (dnes je ${today}).`);
-
   const selected = selectorWhere(args);
+  const { idempotencyKey, ...fields } = args;
+  const eventId = idempotencyKey ? paymentEventId(company.id, idempotencyKey) : undefined;
+  // Obsah požadavku tak, jak přišel: vynechané paidAt se při opakování po půlnoci nesmí tvářit jako změna.
+  const request = JSON.stringify(Object.entries(fields).filter(([, v]) => v !== undefined).sort());
 
-  // Zámek faktury (FOR UPDATE) brání souběžnému přeplacení; vše v jedné transakci.
-  const { purchase, payment } = await db.transaction(async (tx) => {
+  // Klíč, platba i stav faktury jsou v jedné transakci: buď platí všechno, nebo nic.
+  return db.transaction(async (tx) => {
+    if (eventId) {
+      // Souběžné opakování počká na první požadavek a pak vrátí jeho výsledek.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${eventId}, 0))`);
+      const [event] = await tx
+        .select({ detailJson: documentAuditEvents.detailJson })
+        .from(documentAuditEvents)
+        .where(and(eq(documentAuditEvents.companyId, company.id), eq(documentAuditEvents.id, eventId)));
+      if (event) {
+        const original = JSON.parse(event.detailJson) as { request: string; result: Record<string, unknown> };
+        if (original.request !== request) {
+          throw new Error(
+            "Konflikt: idempotencyKey už byl použit pro úhradu s jiným obsahem. Nic se nezapsalo; pro novou úhradu použijte nový klíč.",
+          );
+        }
+        return original.result;
+      }
+    }
+
+    // Zámek faktury (FOR UPDATE) brání souběžnému přeplacení.
     const p = singleMatch(
       await tx
         .select()
@@ -692,7 +777,7 @@ async function recordReceivedPayment(company: Company, args: z.output<typeof pay
         `Faktura ${p.number} je v měně ${p.currency}, částka byla zadána v ${args.currency}. Zadejte amount a currency: "${p.currency}".`,
       );
     }
-    const recorded = await recordPurchasePayment(tx, {
+    const payment = await recordPurchasePayment(tx, {
       companyId: company.id,
       purchase: p,
       amountMinor: toMinor(args.amount),
@@ -700,21 +785,30 @@ async function recordReceivedPayment(company: Company, args: z.output<typeof pay
       method: args.method,
       note: args.note || "Zapsáno přes MCP",
     });
-    return { purchase: p, payment: recorded };
-  });
 
-  const after = summarize({ ...purchase, paidMinor: payment.paidMinor, paidAt: payment.paidAt }, today);
-  return {
-    ok: true,
-    paymentId: payment.paymentId,
-    receivedInvoiceId: purchase.id,
-    number: purchase.number,
-    externalNumber: purchase.externalNumber,
-    currency: purchase.currency,
-    paidAmount: after.paid,
-    remainingAmount: after.remaining,
-    remainingCzk: after.remainingCzk,
-    status: after.status,
-    statusLabel: after.statusLabel,
-  };
+    const after = summarize({ ...p, paidMinor: payment.paidMinor, paidAt: payment.paidAt }, today);
+    const result = {
+      ok: true,
+      paymentId: payment.paymentId,
+      receivedInvoiceId: p.id,
+      number: p.number,
+      externalNumber: p.externalNumber,
+      currency: p.currency,
+      paidAmount: after.paid,
+      remainingAmount: after.remaining,
+      remainingCzk: after.remainingCzk,
+      status: after.status,
+      statusLabel: after.statusLabel,
+    };
+    await recordDocumentAudit(tx, {
+      id: eventId,
+      companyId: company.id,
+      docKind: "purchase",
+      documentId: p.id,
+      action: "payment_recorded",
+      actorLabel: "mcp",
+      detail: { request, result },
+    });
+    return result;
+  });
 }

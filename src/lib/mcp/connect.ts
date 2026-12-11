@@ -82,6 +82,7 @@ Pravidla:
 - Než vystavíš fakturu nebo zapíšeš úhradu, ukaž mi návrh (odběratel, položky, ceny bez DPH, sazba DPH, splatnost) a počkej, až ho potvrdím.
 - Před zápisem přijaté faktury mi ukaž dodavatele, číslo, data, částky, měnu a režim DPH. Zapisuje se rovnou načisto, koncept nemá.
 - Údaje z přijaté faktury opisuj z dokladu a celkovou částku pošli v total pro kontrolu.
+- K úhradě přijaté faktury pošli idempotencyKey; když nevíš, jestli se zapsala, zopakuj ji se stejným klíčem.
 - Odběratele s IČO nejdřív ověř v ARES.
 - Částky piš v Kč s mezerami (68 970 Kč), data česky (14. 12. 2026).
 - Když si něčím nejsi jistý, zeptej se mě, nehádej.

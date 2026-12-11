@@ -91,6 +91,21 @@ export interface CreatePurchaseInput {
   rejectDuplicate?: boolean;
 }
 
+/** Nad touto hranicí už číslo v JS nedrží celé haléře. Sloupce částek jsou BIGINT, ty pojmou víc. */
+const fitsExactly = (...values: number[]) => values.every((v) => Math.abs(v) <= Number.MAX_SAFE_INTEGER);
+
+const AMOUNT_RANGE_ERROR = "Částky dokladu jsou příliš velké na přesný výpočet. Zkontrolujte cenu, množství a kurz.";
+
+/** Odmítne položky, u kterých by mezivýpočet (množství × cena, pak × procenta DPH) ztratil přesnost. */
+export function assertExactPurchaseItems(items: PurchaseItem[]): void {
+  let gross = 0;
+  for (const it of items) {
+    const product = it.quantityMilli * it.unitPriceMinor;
+    gross += (Math.abs(product) / 1000) * (100 + it.vatRate);
+    if (!fitsExactly(product, gross)) throw new DocumentDomainError(AMOUNT_RANGE_ERROR);
+  }
+}
+
 /**
  * Zaeviduje přijatý doklad (vždy rovnou aktivní, nákup nemá koncepty): kurz, součty, číslo z řady,
  * případná úhrada, příloha a auditní záznam v jedné transakci.
@@ -100,6 +115,7 @@ export async function createPurchase(input: CreatePurchaseInput): Promise<{ id: 
   const { companyId, docType, supplier, currency, issueDate, duzp, paymentMethod, paid } = input;
   const now = new Date().toISOString();
 
+  assertExactPurchaseItems(input.items);
   const fx = await resolveDocumentFx({
     currency,
     duzp,
@@ -118,6 +134,14 @@ export async function createPurchase(input: CreatePurchaseInput): Promise<{ id: 
     exchangeRate: fx.rateNumeric,
     exchangeRateAmount: fx.amount,
   });
+  // Součty v měně dokladu i v Kč, včetně mezivýsledku částka × kurz před dělením množstvím.
+  const amounts = [
+    totals.subtotalMinor, totals.vatTotalMinor, totals.totalMinor,
+    totals.subtotalCzkMinor, totals.vatTotalCzkMinor, totals.totalCzkMinor,
+  ];
+  if (!amounts.every(Number.isSafeInteger) || !fitsExactly(totals.totalMinor * fx.rateNumeric)) {
+    throw new DocumentDomainError(AMOUNT_RANGE_ERROR);
+  }
   const paidAt = input.paidAt ?? issueDate;
   const id = crypto.randomUUID();
 

@@ -121,10 +121,18 @@ Nástroje jsou v `src/lib/mcp/received-invoices.ts`. Zod schémata tvoří `inpu
 
 - **Bez konceptu:** přijatý doklad vzniká rovnou aktivní s číslem z řady (`PF-…`); oprava je storno v aplikaci.
 - **Dodavatel:** `contactId`, nebo `supplierName` a další pole `supplier*`. České `supplierIco` bez názvu se načte z ARES. Zahraniční dodavatel IČO nepotřebuje. Do adresáře se ukládá jen se `saveContact: true`.
-- **DPH:** `vatMode` `standard` / `reverse_charge` / `non_vat`; u zahraničního dodavatele je povinný. `reverse_charge` se podle země uloží jako `domestic_rc_92a`, `eu_service_rc`, nebo `third_country_service`. DPH na dokladu je 0, samovyměření aplikace nepočítá.
+- **DPH:** `vatMode` (`standard` / `reverse_charge` / `non_vat`), nebo přesný `vatRegime`. U českého dodavatele je výchozí `standard`, u zahraničního je jedno z těchto polí povinné.
+  - Jen `vatMode`: `standard` → `domestic`, `non_vat` → `non_vat`, `reverse_charge` → podle země `domestic_rc_92a` (ČR), `eu_service_rc` (jiný stát EU), nebo `third_country_service` (mimo EU).
+  - Jen `vatRegime`: `vatMode` se odvodí z něj (`domestic` → `standard`, `domestic_rc_92a` a `eu_service_rc` → `reverse_charge`, ostatní → `non_vat`).
+  - Obojí: musí se shodovat. U `third_country_service`, `eu_goods_exempt` a `export_goods_exempt` je povolený i `reverse_charge`.
+  - Režim musí vždy odpovídat zemi: `domestic_rc_92a` jen ČR (nebo dodavatel s českým DIČ), `eu_*` jen jiný stát EU, `third_country_service` a `export_goods_exempt` jen mimo EU.
+  - Země je `supplierCountry`, jinak země ze zahraničního VAT ID z EU, jinak země kontaktu, jinak ČR. DPH na dokladu je u přenesení 0, samovyměření aplikace nepočítá.
+- **Rozsah částek:** cena, celkem i úhrada nejvýše 10 mld. v měně dokladu. Doména navíc odmítne kombinaci ceny, množství a kurzu, kterou nelze spočítat přesně na haléře.
+- **Historická úhrada:** uhrazená částka bez řádku v `payments` (např. z importu) je v `get_received_invoice` jako položka `historical: true` s `paymentId: null`. Čtení nic nezapisuje.
+- **Opakování úhrady:** `idempotencyKey` v `record_received_payment` je jedinečný v rámci firmy. Shodné opakování vrátí původní výsledek, jiný obsah se stejným klíčem je konflikt. Klíč je otisk v primárním klíči auditní události `payment_recorded` (`document_audit_events`), zapsané ve stejné transakci jako platba. Bez klíče je každé volání nová úhrada.
 - **Kontrola částky:** volitelné `total` musí sedět se součtem položek a DPH, jinak se nic nezapíše.
 - **Duplicita:** stejné `externalNumber` od stejného dodavatele (kontakt, IČO, DIČ, nebo název) je chyba s ID existujícího dokladu. Stornované doklady se nepočítají. Kontrola platí jen pro MCP, webový formulář ji nemá.
-- **PDF:** `attachment: { filename, contentBase64, mimeType? }`, jen `application/pdf` s obsahem `%PDF`, nejvýše 2 MB. Ukládá se do `document_attachments` (`owner_type = purchase`) ve stejné transakci jako doklad.
+- **PDF:** `attachment: { filename, contentBase64, mimeType? }`, jen `application/pdf`, nejvýše 2 MB. Kontroluje se hlavička `%PDF-x.y`, `/Root` a závěr `startxref … %%EOF`, takže useknutý soubor neprojde. Celý požadavek má nejvýše 4 MB (`413`), počítáno ze skutečně přijatých bajtů před parsováním JSON. Ukládá se do `document_attachments` (`owner_type = purchase`) ve stejné transakci jako doklad.
 
 API klíče nemají scopes a vidí všechny nástroje. Rozdělení na čtení a zápis je v `src/lib/oauth-mcp.ts` (`MCP_READ_TOOLS`, `MCP_WRITE_TOOLS`).
 
