@@ -1,5 +1,6 @@
 import postgres, { type Sql } from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
+import { safeDbErrorFields } from "./errors";
 import * as schema from "./schema";
 import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 
@@ -62,10 +63,13 @@ export const db = new Proxy({} as ReturnType<typeof getDb>, {
   },
 });
 
+/** Verze, které odpovídá `BOOTSTRAP_STATEMENTS`. */
+export const BASELINE_VERSION = 29;
+
 /**
- * Idempotentní bootstrap schématu. Spustí se jen tehdy, když databáze ještě nemá řádek
- * `SCHEMA_VERSION` v `manymi_schema_meta`, proto KAŽDÁ změna tohoto pole znamená zvýšit
- * `SCHEMA_VERSION` (hlídá `src/db/__tests__/schema-version.test.ts`).
+ * Plný bootstrap: prázdná databáze, nebo databáze starší než `BASELINE_VERSION`.
+ * ZMRAZENO na verzi 29, už ho neměňte. Obsahuje i historické přepočty dat, které se na
+ * databázi s verzí 29 nesmí spustit znovu. Nové změny patří do `DELTA_MIGRATIONS`.
  */
 export const BOOTSTRAP_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS user_preferences (
@@ -1115,7 +1119,6 @@ export const BOOTSTRAP_STATEMENTS = [
      AND paid_minor = 0`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pending_import_paid_minor BIGINT NOT NULL DEFAULT 0`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_updated_at TEXT`,
-  `ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS pattern TEXT NOT NULL DEFAULT 'yyyy-n'`,
   `CREATE TABLE IF NOT EXISTS company_logos (
     company_id TEXT PRIMARY KEY NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
     mime_type TEXT NOT NULL,
@@ -1125,46 +1128,82 @@ export const BOOTSTRAP_STATEMENTS = [
   )`,
 ];
 
-/** Zvyšte při každé změně `BOOTSTRAP_STATEMENTS`, jinak se na existující databázi neprovede. */
-export const SCHEMA_VERSION = 30;
+/**
+ * Změny schématu po `BASELINE_VERSION`, každá verze se na databázi provede právě jednou.
+ * Novou změnu přidejte jako další verzi; `SCHEMA_VERSION` se zvýší sama. Vydanou verzi už
+ * neměňte (hlídá `src/db/__tests__/schema-version.test.ts`).
+ */
+export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
+  30: [`ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS pattern TEXT NOT NULL DEFAULT 'yyyy-n'`],
+};
+
+const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);
+
+export const SCHEMA_VERSION = Math.max(BASELINE_VERSION, ...DELTA_VERSIONS);
+
+type SqlRunner = Pick<Sql, "unsafe">;
+
+async function appliedVersions(sql: SqlRunner): Promise<Set<number>> {
+  const rows = await sql.unsafe("SELECT version FROM manymi_schema_meta");
+  return new Set(rows.map((row) => Number(row.version)));
+}
+
+const hasBaseline = (applied: Set<number>) => [...applied].some((version) => version >= BASELINE_VERSION);
+
+/**
+ * Delta mění tabulky za provozu: čekající DDL zámek blokuje i běžné dotazy, proto se po 5 s
+ * vzdá (55P03), vše se vrátí a zkusí to další požadavek.
+ */
+async function limitMigrationTime(tx: SqlRunner) {
+  await tx.unsafe("SET LOCAL lock_timeout = '5s'");
+  await tx.unsafe("SET LOCAL statement_timeout = '30s'");
+}
+
+async function migrate(sql: Sql): Promise<void> {
+  // Rychlá cesta bez DDL zámků. Bez tabulky verzí (42P01) jde o prázdnou databázi.
+  const before = await appliedVersions(sql).catch((err) => {
+    if (safeDbErrorFields(err).code === "42P01") return new Set<number>();
+    throw err;
+  });
+  if (before.has(SCHEMA_VERSION)) return;
+
+  await sql.begin(async (tx) => {
+    if (hasBaseline(before)) await limitMigrationTime(tx);
+    await tx.unsafe("SELECT pg_advisory_xact_lock(88421019)");
+    await tx.unsafe(
+      `CREATE TABLE IF NOT EXISTS manymi_schema_meta (
+        version INTEGER PRIMARY KEY NOT NULL,
+        applied_at TEXT NOT NULL
+      )`,
+    );
+    // Mezitím mohla migraci dokončit jiná instance.
+    const applied = await appliedVersions(tx);
+    const markApplied = (version: number) =>
+      tx.unsafe(
+        "INSERT INTO manymi_schema_meta (version, applied_at) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
+        [version, new Date().toISOString()],
+      );
+
+    if (!hasBaseline(applied)) {
+      for (const stmt of BOOTSTRAP_STATEMENTS) await tx.unsafe(stmt);
+      await markApplied(BASELINE_VERSION);
+    }
+    for (const version of DELTA_VERSIONS) {
+      if (applied.has(version)) continue;
+      for (const stmt of DELTA_MIGRATIONS[version]) await tx.unsafe(stmt);
+      await markApplied(version);
+    }
+  });
+}
 
 export function ensureDatabaseReady(): Promise<void> {
   if (!globalForDb.__manymiSchemaInit) {
-    globalForDb.__manymiSchemaInit = (async () => {
-      const sql = getSqlClient();
-      // Fast path: check if schema is already at SCHEMA_VERSION without acquiring DDL locks
-      try {
-        const rows = await sql.unsafe(
-          `SELECT version FROM manymi_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
-        );
-        if (rows.length > 0) return;
-      } catch {
-        // Table doesn't exist yet — proceed to locked bootstrap
-      }
-
-      await sql.begin(async (tx) => {
-        await tx.unsafe("SELECT pg_advisory_xact_lock(88421019)");
-        await tx.unsafe(
-          `CREATE TABLE IF NOT EXISTS manymi_schema_meta (
-            version INTEGER PRIMARY KEY NOT NULL,
-            applied_at TEXT NOT NULL
-          )`,
-        );
-        const existing = await tx.unsafe(
-          `SELECT version FROM manymi_schema_meta WHERE version = ${SCHEMA_VERSION} LIMIT 1`,
-        );
-        if (existing.length > 0) return;
-
-        for (const stmt of BOOTSTRAP_STATEMENTS) {
-          await tx.unsafe(stmt);
-        }
-        await tx.unsafe(
-          `INSERT INTO manymi_schema_meta (version, applied_at) VALUES (${SCHEMA_VERSION}, $1) ON CONFLICT (version) DO NOTHING`,
-          [new Date().toISOString()],
-        );
-      });
-    })().catch((err) => {
+    globalForDb.__manymiSchemaInit = (async () => migrate(getSqlClient()))().catch((err) => {
       globalForDb.__manymiSchemaInit = undefined;
+      console.error("Database schema migration failed", {
+        targetVersion: SCHEMA_VERSION,
+        ...safeDbErrorFields(err),
+      });
       throw err;
     });
   }

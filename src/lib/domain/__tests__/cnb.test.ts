@@ -45,21 +45,22 @@ describe("kurzovní lístek ČNB — zdroje a výpadky", () => {
   });
 
   it.each([
-    ["ECONNRESET", connectionReset, { name: "TypeError", code: "ECONNRESET" }],
-    ["timeout", neverResponds, { name: "AbortError", elapsedMs: 4000 }],
-    ["HTTP 403", () => new Response("Forbidden", { status: 403 }), { status: 403 }],
-    ["HTTP 503", () => new Response("", { status: 503 }), { status: 503 }],
-    ["HTML místo lístku (200)", () => new Response("<html>\n<body>\nRequest Rejected\n</body>"), { status: 200 }],
+    ["ECONNRESET", connectionReset, { failure: "network", status: undefined }],
+    ["timeout", neverResponds, { failure: "timeout", elapsedMs: 4000 }],
+    ["HTTP 403", () => new Response("Forbidden", { status: 403 }), { failure: "http", status: 403 }],
+    ["HTTP 503", () => new Response("", { status: 503 }), { failure: "http", status: 503 }],
+    ["HTML místo lístku (200)", () => new Response("<html>\n<body>\nRequest Rejected\n</body>"), { failure: "parse", status: 200 }],
   ])("%s na www.cnb.cz → kurz 24.410 z api.cnb.cz a důvod v logu", async (_name, www, reason) => {
     const hosts = stubCnbFetch({ www });
     const { value } = await settle(cnb.resolveCnbQuoteForDate("EUR", DATE));
     expect(value).toMatchObject({ rate: "24.410", rateNumeric: 24.41, amount: 1, publishedDate: DATE, listNumber: "229" });
     expect(hosts).toEqual(["www.cnb.cz", "api.cnb.cz"]);
     expect(logged).toHaveBeenCalledTimes(1);
-    expect(logged).toHaveBeenCalledWith(
-      "CNB rate fetch failed",
-      expect.objectContaining({ host: "www.cnb.cz", requestedDate: DATE, attempt: 1, ...reason }),
-    );
+    const [message, fields] = logged.mock.calls[0];
+    expect(message).toBe("CNB rate fetch failed");
+    expect(fields).toMatchObject({ source: "www.cnb.cz", requestedDate: DATE, ...reason });
+    // Žádný text výjimky ani část odpovědi.
+    expect(Object.keys(fields as object).sort()).toEqual(["elapsedMs", "failure", "requestedDate", "source", "status"]);
   });
 
   it("krátký výpadek obou zdrojů překoná druhé kolo", async () => {
@@ -126,12 +127,24 @@ describe("parsery ČNB", () => {
     ["bez data", '{"rates":[{"order":1,"amount":1,"currencyCode":"EUR","rate":24.41}]}'],
     ["pozdější datum", CNB_API_2026_11_30.replaceAll("2026-11-30", "2026-12-01")],
     ["různé dny", CNB_API_2026_11_30.replace("2026-11-30", "2026-11-27")],
+    ["různá čísla lístku", CNB_API_2026_11_30.replace('"order":229', '"order":228')],
+    ["opakovaná měna", CNB_API_2026_11_30.replace('"USD"', '"EUR"')],
+    ["jeden nulový kurz", CNB_API_2026_11_30.replace("24.410", "0")],
+    ["jeden záporný kurz", CNB_API_2026_11_30.replace("24.410", "-24.41")],
+    ["jeden kurz není číslo", CNB_API_2026_11_30.replace("24.410", "null")],
+    ["bez čísla lístku", CNB_API_2026_11_30.replaceAll('"order":229,', "")],
     ["bez použitelných kurzů", '{"rates":[{"validFor":"2026-11-30","order":1,"amount":0,"currencyCode":"EUR","rate":24.41}]}'],
   ])("JSON odmítne odpověď: %s", (_name, body) => {
     expect(() => cnb.parseCnbApiJson(body, DATE)).toThrow(cnb.CnbRateError);
   });
 
-  it("text odmítne lístek bez platného data vyhlášení", () => {
-    expect(() => cnb.parseCnbDailyText(CNB_LIST_2026_11_30.replace("30.11.2026", "?"), DATE)).toThrow(cnb.CnbRateError);
+  it.each([
+    ["datum vyhlášení", "30.11.2026", "?"],
+    ["číslo lístku", " #229", ""],
+    ["useknutý řádek", "GBP|29,229", "GB"],
+    ["opakovaná měna", "|USD|", "|EUR|"],
+    ["nulové množství", "|1000|IDR|", "|0|IDR|"],
+  ])("text odmítne vadný lístek: %s", (_name, from, to) => {
+    expect(() => cnb.parseCnbDailyText(CNB_LIST_2026_11_30.replace(from, to), DATE)).toThrow(cnb.CnbRateError);
   });
 });

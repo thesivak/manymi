@@ -99,7 +99,14 @@ src/
 
 ### Změna databázového schématu
 
-Schéma zakládá a mění `BOOTSTRAP_STATEMENTS` v `src/db/index.ts`. `ensureDatabaseReady()` je spustí, jen když v `manymi_schema_meta` chybí řádek aktuální `SCHEMA_VERSION`. Proto platí: **každá změna `BOOTSTRAP_STATEMENTS` = zvýšit `SCHEMA_VERSION`**, jinak se na existující databázi neprovede a dotazy padají na chybějícím sloupci. Nový sloupec přidejte do `schema.ts` i jako `ADD COLUMN IF NOT EXISTS`. Příkazy musí být idempotentní, s novou verzí běží znovu všechny. Hlídá to `src/db/__tests__/schema-version.test.ts`.
+Schéma je v `src/db/index.ts` a provádí ho `ensureDatabaseReady()` podle řádků v `manymi_schema_meta`:
+
+- **Prázdná databáze nebo verze starší než 29:** plný `BOOTSTRAP_STATEMENTS` a pak všechny delty.
+- **Verze 29 a novější:** jen chybějící verze z `DELTA_MIGRATIONS`. Historické přepočty dat z bootstrapu se už nikdy neopakují.
+
+**Každá změna schématu = nová verze v `DELTA_MIGRATIONS`**, `SCHEMA_VERSION` se zvýší sama. `BOOTSTRAP_STATEMENTS` i vydané delty jsou zmrazené. Nový sloupec přidejte i do `schema.ts` a otisk nové verze do `src/db/__tests__/schema-version.test.ts`. Změna `SUPERADMIN_EMAILS` potřebuje deltu, která na existující databázi upraví role.
+
+Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky nejvýše 5 s a příkaz běží nejvýše 30 s; při chybě se vše vrátí, do logu jde `Database schema migration failed` a zkusí to další požadavek.
 
 ## 5. MCP
 

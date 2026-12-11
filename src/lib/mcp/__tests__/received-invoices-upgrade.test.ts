@@ -1,119 +1,152 @@
-import crypto from "node:crypto";
-import postgres, { type Sql } from "postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { db, ensureDatabaseReady, SCHEMA_VERSION } from "@/db";
-import { cnbRates, companies, numberSequences, purchases, type Company } from "@/db/schema";
-import { connectionReset, stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
+import { db, ensureDatabaseReady } from "@/db";
+import { cnbRates, companies, purchases } from "@/db/schema";
+import { CNB_LIST_2026_11_30, connectionReset, stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
 import { localTestDbEnabled } from "@/__tests__/helpers/local-test-db";
-import { callMcpTool } from "../server";
+import {
+  createV29Database,
+  simulateColdStart,
+  simulateSkippedMigration,
+  V29_COMPANY_ID,
+} from "@/__tests__/helpers/v29-database";
 
-/**
- * Produkční chyba z 11. 12. 2026: databáze na verzi 29 bez `number_sequences.pattern`.
- * Test mění schéma, proto běží ve vlastní dočasné databázi na stejném lokálním serveru.
- */
-describe.skipIf(!localTestDbEnabled())("create_received_invoice po aktualizaci databáze z verze 29", () => {
-  const testUrl = process.env.DATABASE_URL!;
-  const dbName = `manymi_upgrade_${crypto.randomUUID().replaceAll("-", "")}`;
-  const forDb = globalThis as unknown as { __manymiSql?: Sql; __manymiSchemaInit?: Promise<void> };
-  let admin: Sql;
-  let raw: Sql;
-  let company: Company;
+const GOOGLE = {
+  supplierName: "Google Cloud EMEA Limited", supplierDic: "IE3668997OH", supplierCountry: "IE",
+  externalNumber: "5753318920", issueDate: "2026-11-30", currency: "EUR", vatMode: "reverse_charge",
+  items: [{ description: "Google Workspace", unitPrice: 16.2 }], total: 16.2,
+};
+const SIVAK = {
+  supplierName: "Matthew James Sivák", externalNumber: "20260012", issueDate: "2026-12-01", currency: "CZK",
+  vatMode: "non_vat", items: [{ description: "Programátorské práce", unitPrice: 10000 }], total: 10000,
+};
 
-  const GOOGLE = {
-    supplierName: "Google Cloud EMEA Limited", supplierDic: "IE3668997OH", supplierCountry: "IE",
-    externalNumber: "5753318920", issueDate: "2026-11-30", currency: "EUR", vatMode: "reverse_charge",
-    items: [{ description: "Google Workspace", unitPrice: 16.2 }], total: 16.2,
-  };
-  const SIVAK = {
-    supplierName: "Matthew James Sivák", externalNumber: "20260012", issueDate: "2026-12-01", currency: "CZK",
-    vatMode: "non_vat", items: [{ description: "Programátorské práce", unitPrice: 10000 }], total: 10000,
-  };
-  const create = async (args: Record<string, unknown>) => {
+/** Produkční chyba z 11. 12. 2026: databáze na verzi 29 bez `number_sequences.pattern`, neplátce DPH. */
+describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z verze 29", () => {
+  let v29: Awaited<ReturnType<typeof createV29Database>>;
+  let logged: ReturnType<typeof vi.spyOn>;
+  beforeEach(async () => {
+    // Jen hodiny, časovače musí běžet (připojení k databázi).
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T13:06:00Z") });
+    logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    v29 = await createV29Database();
+  }, 30_000);
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await v29.close();
+  });
+
+  async function create(args: Record<string, unknown>) {
+    // Nový modul = prázdná paměťová cache kurzů, scénáře na sobě nezávisí.
+    vi.resetModules();
+    const { callMcpTool } = await import("../server");
+    const [company] = await db.select().from(companies).where(eq(companies.id, V29_COMPANY_ID));
     const res = await callMcpTool(company, "create_received_invoice", args);
     const text = res.content[0].text;
     return res.isError ? { error: text } : { data: JSON.parse(text) };
-  };
+  }
 
-  beforeAll(async () => {
-    admin = postgres(testUrl, { max: 1 });
-    await admin.unsafe(`CREATE DATABASE ${dbName}`);
-    const url = new URL(testUrl);
-    url.pathname = `/${dbName}`;
-    vi.stubEnv("DATABASE_URL", url.toString());
-    raw = postgres(url.toString(), { max: 1 });
+  it("bez sloupce vrátí srozumitelnou chybu, po startu nové verze projde", async () => {
+    simulateSkippedMigration();
+    expect((await create(SIVAK)).error).toMatch(/^Databázové schéma neodpovídá aplikaci .*\(ID chyby: [0-9a-f]{8}\)$/);
+    expect(logged).toHaveBeenCalledWith("MCP internal error", expect.objectContaining({ code: "42703" }));
+    expect(JSON.stringify(logged.mock.calls)).not.toMatch(/select|Sivák/i);
 
-    // Stav produkce: řádek verze 29 existuje, sloupec pattern ne.
+    simulateColdStart();
     await ensureDatabaseReady();
-    await raw`ALTER TABLE number_sequences DROP COLUMN pattern`;
-    await raw`DELETE FROM manymi_schema_meta`;
-    await raw`INSERT INTO manymi_schema_meta (version, applied_at) VALUES (29, '2026-12-08T00:00:00.000Z')`;
-
-    const now = new Date().toISOString();
-    const id = crypto.randomUUID();
-    await db.insert(companies).values({
-      id, name: "sivak.ai s.r.o.", ico: "23010282", vatPayer: false, vatStatus: "non_vat_payer", createdAt: now, updatedAt: now,
-    });
-    [company] = await db.select().from(companies).where(eq(companies.id, id));
-    await raw`INSERT INTO number_sequences (id, company_id, doc_type, name, prefix, year, next_number, created_at)
-      VALUES ('rada', ${id}, 'received_invoice', 'Přijaté faktury', 'PF-', 2026, 7, ${now})`;
-  }, 60_000);
-
-  afterAll(async () => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-    await forDb.__manymiSql?.end();
-    await raw?.end();
-    await admin?.unsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await admin?.end();
-  });
-
-  it("bez sloupce vrátí srozumitelnou chybu a po startu nové verze se schéma samo opraví", async () => {
-    // Instance, která bootstrap přeskočila (na produkci kvůli nezvýšené verzi).
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const broken = await create(SIVAK);
-    expect(broken.error).toMatch(/^Databázové schéma neodpovídá aplikaci .*\(ID chyby: [0-9a-f]{8}\)$/);
-    expect(logged.mock.calls[0][1]).toMatchObject({ code: "42703", message: expect.stringContaining("pattern") });
-    logged.mockRestore();
-
-    // Studený start nasazené verze.
-    forDb.__manymiSchemaInit = undefined;
-    await ensureDatabaseReady();
-    const versions = await raw`SELECT version FROM manymi_schema_meta ORDER BY version`;
-    expect(versions.map((r) => r.version)).toEqual([29, SCHEMA_VERSION]);
-    const [sequence] = await db.select().from(numberSequences).where(eq(numberSequences.id, "rada"));
-    expect(sequence).toMatchObject({ pattern: "yyyy-n", nextNumber: 7, prefix: "PF-" });
-  });
-
-  it("CZK i EUR faktura neplátce projdou; kurz se při výpadku www.cnb.cz vezme z api.cnb.cz", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const hosts = stubCnbFetch({ www: connectionReset });
-
     expect((await create(SIVAK)).data).toMatchObject({ number: "PF-2026-0007", total: 10000, totalCzk: 10000 });
+  });
+
+  it("EUR s ručním kurzem 24.410 projde bez dotazu na ČNB", async () => {
+    const hosts = stubCnbFetch();
+    await ensureDatabaseReady();
     expect((await create({ ...GOOGLE, exchangeRate: 24.41 })).data).toMatchObject({
-      number: "PF-2026-0008", total: 16.2, totalCzk: 395.44, exchangeRate: 24.41, exchangeRateSource: "manual",
+      number: "PF-2026-0007", total: 16.2, totalCzk: 395.44, exchangeRate: 24.41, exchangeRateSource: "manual",
     });
     expect(hosts).toEqual([]);
+  });
 
-    expect((await create({ ...GOOGLE, externalNumber: "5753318920-CNB" })).data).toMatchObject({
-      number: "PF-2026-0009", total: 16.2, totalCzk: 395.44, exchangeRate: 24.41, exchangeRateSource: "cnb",
+  it("EUR bez kurzu při výpadku www.cnb.cz vezme kurz z api.cnb.cz a uloží ho do cache", async () => {
+    const hosts = stubCnbFetch({ www: connectionReset });
+    await ensureDatabaseReady();
+    expect((await create(GOOGLE)).data).toMatchObject({
+      number: "PF-2026-0007", total: 16.2, totalCzk: 395.44, exchangeRate: 24.41, exchangeRateSource: "cnb",
     });
-    expect(hosts).toEqual(["www.cnb.cz", "api.cnb.cz"]);
-    logged.mockRestore();
-
-    const [stored] = await db.select().from(purchases).where(eq(purchases.number, "PF-2026-0009"));
+    const [stored] = await db.select().from(purchases).where(eq(purchases.number, "PF-2026-0007"));
     expect(stored).toMatchObject({ exchangeRate: "24.410", exchangeRateAmount: 1, exchangeRateDate: "2026-11-30" });
-    const [cached] = await db.select().from(cnbRates).where(eq(cnbRates.currency, "EUR"));
-    expect(cached).toMatchObject({ requestedDate: "2026-11-30", rate: "24.410", listNumber: "229" });
+
+    // Druhá instance už kurz čte z databáze.
+    expect((await create({ ...GOOGLE, externalNumber: "druhá" })).data).toMatchObject({ exchangeRate: 24.41 });
+    expect(hosts).toEqual(["www.cnb.cz", "api.cnb.cz"]);
   });
 
   it("výpadek všech zdrojů ČNB vrátí důvod a nic nezapíše", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     stubCnbFetch({ www: connectionReset, api: () => new Response("", { status: 403 }) });
-    const before = await db.select().from(purchases);
-    const { error } = await create({ ...GOOGLE, externalNumber: "X", issueDate: "2026-12-02" });
-    logged.mockRestore();
-    expect(error).toMatch(/ČNB ke dni 2026-12-02 \(www\.cnb\.cz: spojení selhalo; api\.cnb\.cz: HTTP 403\).*zadejte kurz ručně/);
-    expect(await db.select().from(purchases)).toHaveLength(before.length);
+    await ensureDatabaseReady();
+    expect((await create(GOOGLE)).error).toMatch(
+      /ČNB ke dni 2026-11-30 \(www\.cnb\.cz: spojení selhalo; api\.cnb\.cz: HTTP 403\).*zadejte kurz ručně/,
+    );
+    expect(await db.select().from(purchases)).toHaveLength(1);
+    expect(await db.select().from(cnbRates)).toHaveLength(0);
+  });
+
+  describe("databázová cache kurzů", () => {
+    const load = async () => {
+      vi.resetModules();
+      const { getCnbExchangeRates } = await import("@/lib/domain/cnb");
+      return getCnbExchangeRates("2026-11-30");
+    };
+    beforeEach(async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await ensureDatabaseReady();
+    });
+
+    it("z cache vrátí totožný lístek jako ze zdroje", async () => {
+      const hosts = stubCnbFetch();
+      const fresh = await load();
+      expect(await load()).toEqual(fresh);
+      expect(hosts).toHaveLength(1);
+    });
+
+    it("souběžné zápisy s různou množinou měn se nesmíchají", async () => {
+      // Každé odpovědi chybí jiná měna, takže sloučené řádky neodpovídají žádné z nich. ČNB odpoví,
+      // až když čekají oba požadavky, aby oba minuly cache a zapisovaly zároveň.
+      const missing = [/Polsko.*\n/, /Maďarsko.*\n/];
+      let waiting = 0;
+      let release = () => {};
+      const bothWaiting = new Promise<void>((resolve) => (release = resolve));
+      const hosts = stubCnbFetch({
+        www: async () => {
+          const list = CNB_LIST_2026_11_30.replace(missing[waiting++], "");
+          if (waiting === missing.length) release();
+          await bothWaiting;
+          return new Response(list);
+        },
+      });
+      vi.resetModules();
+      const { getCnbExchangeRates } = await import("@/lib/domain/cnb");
+      const results = await Promise.all(missing.map(() => getCnbExchangeRates("2026-11-30")));
+      expect(hosts).toEqual(["www.cnb.cz", "www.cnb.cz"]);
+      const rows = await db.select().from(cnbRates);
+      const stored = rows.map((r) => r.currency).sort();
+      expect(results.map((r) => Object.keys(r.quotes).filter((c) => c !== "CZK").sort())).toContainEqual(stored);
+    });
+
+    it.each([
+      ["jiné číslo lístku", { listNumber: "228" }],
+      ["jiné datum vyhlášení", { publishedDate: "2026-11-27" }],
+      ["jiný zápis", { fetchedAt: "2026-12-01T00:00:00.000Z" }],
+      ["nekladný kurz", { rate: "0" }],
+    ])("poškozenou cache (%s) ignoruje a nahradí celým lístkem", async (_name, damage) => {
+      const hosts = stubCnbFetch();
+      const fresh = await load();
+      await db.update(cnbRates).set(damage).where(eq(cnbRates.currency, "EUR"));
+      expect(await load()).toEqual(fresh);
+      expect(hosts).toHaveLength(2);
+      expect(await load()).toEqual(fresh);
+      expect(hosts).toHaveLength(2);
+    });
   });
 });

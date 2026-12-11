@@ -2,23 +2,43 @@ import crypto from "node:crypto";
 import { is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
-import { BOOTSTRAP_STATEMENTS, SCHEMA_VERSION } from "@/db";
+import { BASELINE_VERSION, BOOTSTRAP_STATEMENTS, DELTA_MIGRATIONS, SCHEMA_VERSION } from "@/db";
 import * as schema from "@/db/schema";
+import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 
-// Při změně BOOTSTRAP_STATEMENTS zvyšte SCHEMA_VERSION v src/db/index.ts a přepište OBĚ hodnoty.
-const EXPECTED = {
-  version: 30,
-  hash: "7ff856a0709f6b5e21c5e4dc72e3079eed704cf51c7fbafc6bdd3542022ce263",
+/**
+ * Otisky vydaných verzí. Existující řádky NIKDY neměňte: databáze, které verzi už mají, by změnu
+ * nedostaly. Nová změna schématu = nová verze v DELTA_MIGRATIONS a nový řádek tady.
+ */
+const RELEASED: Record<number, string> = {
+  29: "8d38366541bc80b4394dc6258e1ea8d718bf09f5ff2284643d804b31e8b39afa",
+  30: "f535b6ff32f5c1d9dba408b8ba587261e1ea0137ddf3a3785df33aa05da02c2e",
 };
 
+/** Seznam superadminů se do bootstrapu vkládá z konfigurace, otisk na něm nezávisí. */
+const emailList = SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ");
+const hash = (statements: readonly string[]) =>
+  crypto
+    .createHash("sha256")
+    .update(JSON.stringify(statements.map((s) => s.replaceAll(`IN (${emailList})`, "IN (<superadmin>)"))))
+    .digest("hex");
+
 describe("verze databázového schématu", () => {
-  it("změna BOOTSTRAP_STATEMENTS znamená zvýšit SCHEMA_VERSION", () => {
-    const hash = crypto.createHash("sha256").update(JSON.stringify(BOOTSTRAP_STATEMENTS)).digest("hex");
+  const versions: Record<number, readonly string[]> = { [BASELINE_VERSION]: BOOTSTRAP_STATEMENTS, ...DELTA_MIGRATIONS };
+
+  it.each(Object.keys(RELEASED).map(Number))("vydaná verze %i se nezměnila", (version) => {
     expect(
-      { version: SCHEMA_VERSION, hash },
-      "Změnil jsi BOOTSTRAP_STATEMENTS → zvyš SCHEMA_VERSION v src/db/index.ts a aktualizuj EXPECTED (verzi i hash). " +
-        "Bez vyšší verze se změna na produkční databázi nikdy neprovede.",
-    ).toEqual(EXPECTED);
+      hash(versions[version] ?? []),
+      `Změnil jsi příkazy vydané verze ${version}. Vrať je a změnu přidej do DELTA_MIGRATIONS jako novou verzi.`,
+    ).toBe(RELEASED[version]);
+  });
+
+  it("každá verze má zmrazený otisk a verze na sebe navazují", () => {
+    const numbers = Object.keys(versions).map(Number);
+    expect(numbers, "Nové verzi chybí otisk v RELEASED").toEqual(Object.keys(RELEASED).map(Number));
+    expect(BASELINE_VERSION).toBe(29);
+    expect(numbers).toEqual(numbers.map((_, i) => BASELINE_VERSION + i));
+    expect(SCHEMA_VERSION).toBe(numbers.at(-1));
   });
 
   it("každý sloupec ze schema.ts zakládá bootstrap", () => {
@@ -27,7 +47,7 @@ describe("verze databázového schématu", () => {
       if (!created.has(table)) created.set(table, new Set());
       return created.get(table)!;
     };
-    for (const stmt of BOOTSTRAP_STATEMENTS) {
+    for (const stmt of [...BOOTSTRAP_STATEMENTS, ...Object.values(DELTA_MIGRATIONS).flat()]) {
       const create = /^\s*CREATE TABLE IF NOT EXISTS (\w+) \(([\s\S]*)\)\s*$/.exec(stmt);
       if (create) {
         // Každý sloupec je na vlastním řádku; omezení tabulky (PRIMARY KEY (…) apod.) sloupce nejsou.

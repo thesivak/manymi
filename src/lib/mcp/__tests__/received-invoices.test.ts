@@ -631,7 +631,7 @@ describe.skipIf(!localTestDbEnabled())("MCP přijaté faktury proti izolovanému
       const errorId = /^Chyba při vykonání MCP nástroje\. \(ID chyby: ([0-9a-f]{8})\)$/.exec(error ?? "")?.[1];
       expect(errorId).toBeDefined();
       expect(logged).toHaveBeenCalledTimes(1);
-      expect(logged.mock.calls[0][1]).toMatchObject({ errorId, tool: "create_received_invoice", code: "22021" });
+      expect(logged.mock.calls[0][1]).toMatchObject({ errorId, context: "create_received_invoice", code: "22021" });
       expect(JSON.stringify(logged.mock.calls)).not.toMatch(/insert into|JVBERi/);
       logged.mockRestore();
       for (const table of [purchases, contacts, payments, documentAttachments, documentAuditEvents]) {

@@ -12,6 +12,7 @@
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
+import { safeDbErrorFields } from "@/db/errors";
 import { cnbRates } from "@/db/schema";
 import { isRealIsoDate, todayIso } from "./czech";
 
@@ -73,7 +74,7 @@ function normalizeRate(raw: string): string | null {
   return m ? `${m[1]}.${(m[2] ?? "").padEnd(3, "0")}` : null;
 }
 
-/** Společné sestavení lístku pro oba zdroje ČNB, aby byl výsledek totožný. */
+/** Společná kontrola a sestavení lístku pro oba zdroje ČNB i databázovou cache. */
 function buildSnapshot(
   requestedDate: string,
   publishedDate: string,
@@ -84,15 +85,29 @@ function buildSnapshot(
   if (!isRealIsoDate(publishedDate) || publishedDate > requestedDate) {
     throw new CnbRateError("Kurzovní lístek ČNB vrátil neplatné datum vyhlášení.");
   }
+  if (!/^\d+$/.test(listNumber)) {
+    throw new CnbRateError("Kurzovní lístek ČNB nemá platné číslo.");
+  }
 
   const rates: Record<string, number> = { CZK: 1 };
   const quotes: Record<string, CnbCurrencyQuote> = {
     CZK: { currency: "CZK", amount: 1, rate: "1", rateNumeric: 1, perUnit: 1 },
   };
+  // Jediný vadný nebo opakovaný řádek znamená, že lístku nelze věřit jako celku.
   for (const row of rows) {
     const rate = normalizeRate(row.rate);
     const rateNumeric = Number(rate);
-    if (!row.code || !rate || rateNumeric <= 0 || !Number.isInteger(row.amount) || row.amount <= 0) continue;
+    if (
+      !/^[A-Z]{3}$/.test(row.code) ||
+      quotes[row.code] ||
+      !rate ||
+      !Number.isFinite(rateNumeric) ||
+      rateNumeric <= 0 ||
+      !Number.isSafeInteger(row.amount) ||
+      row.amount <= 0
+    ) {
+      throw new CnbRateError("Kurzovní lístek ČNB obsahuje neplatný řádek.");
+    }
     const perUnit = Number((rateNumeric / row.amount).toFixed(6));
     rates[row.code] = perUnit;
     quotes[row.code] = { currency: row.code, amount: row.amount, rate, rateNumeric, perUnit };
@@ -123,8 +138,7 @@ export function parseCnbDailyText(text: string, requestedDate: string): CnbRates
   const rows = lines
     .slice(2)
     .map((line) => line.split("|"))
-    .filter((parts) => parts.length >= 5)
-    .map((parts) => ({ code: parts[3].trim().toUpperCase(), amount: Number(parts[2]), rate: parts[4] }));
+    .map((parts) => ({ code: (parts[3] ?? "").trim(), amount: Number(parts[2]), rate: parts[4] ?? "" }));
   return buildSnapshot(requestedDate, publishedDate, listNumber, rows);
 }
 
@@ -141,25 +155,19 @@ export function parseCnbApiJson(text: string, requestedDate: string): CnbRatesSn
   }
   const items = body.rates as Array<Record<string, unknown> | null>;
   const { validFor, order } = items[0] ?? {};
-  if (items.some((r) => r?.validFor !== validFor)) {
-    throw new CnbRateError("API ČNB vrátilo kurzy z různých dnů.");
+  if (items.some((r) => r?.validFor !== validFor || r?.order !== order)) {
+    throw new CnbRateError("API ČNB vrátilo kurzy z různých lístků.");
   }
   return buildSnapshot(
     requestedDate,
     String(validFor ?? ""),
     String(order ?? ""),
     items.map((r) => ({
-      code: String(r?.currencyCode ?? "").trim().toUpperCase(),
-      amount: Number(r?.amount),
+      code: String(r?.currencyCode ?? "").trim(),
+      amount: typeof r?.amount === "number" ? r.amount : NaN,
       rate: String(r?.rate ?? ""),
     })),
   );
-}
-
-/** Kód chyby PostgreSQL / spojení, bez SQL a parametrů. */
-function dbErrorCode(err: unknown): string | undefined {
-  const e = err as { code?: string; cause?: { code?: string } } | undefined;
-  return e?.cause?.code ?? e?.code;
 }
 
 async function readDbCache(requestedDate: string): Promise<CnbRatesSnapshot | null> {
@@ -171,63 +179,59 @@ async function readDbCache(requestedDate: string): Promise<CnbRatesSnapshot | nu
       .where(eq(cnbRates.requestedDate, requestedDate));
     if (rows.length === 0) return null;
 
-    const rates: Record<string, number> = { CZK: 1 };
-    const quotes: Record<string, CnbCurrencyQuote> = {
-      CZK: { currency: "CZK", amount: 1, rate: "1", rateNumeric: 1, perUnit: 1 },
-    };
-    for (const r of rows) {
-      const rateNumeric = Number(r.rate);
-      if (!Number.isFinite(rateNumeric) || rateNumeric <= 0) continue;
-      const perUnit = Number((rateNumeric / r.amount).toFixed(6));
-      rates[r.currency] = perUnit;
-      quotes[r.currency] = {
-        currency: r.currency,
-        amount: r.amount,
-        rate: r.rate,
-        rateNumeric,
-        perUnit,
-      };
+    // Lístek se ukládá jedním zápisem; řádky z různých zápisů se nesmí složit dohromady.
+    const [first] = rows;
+    const consistent = rows.every(
+      (r) =>
+        r.publishedDate === first.publishedDate &&
+        r.listNumber === first.listNumber &&
+        r.fetchedAt === first.fetchedAt,
+    );
+    if (!consistent) {
+      console.warn("CNB rate cache ignored", { requestedDate, reason: "inconsistent" });
+      return null;
     }
-    const first = rows[0];
-    return {
+    return buildSnapshot(
       requestedDate,
-      publishedDate: first.publishedDate,
-      date: first.publishedDate,
-      listNumber: first.listNumber,
-      rates,
-      quotes,
-      source: "cnb",
-    };
+      first.publishedDate,
+      first.listNumber,
+      rows.map((r) => ({ code: r.currency, amount: r.amount, rate: r.rate })),
+    );
   } catch (err) {
-    console.warn("CNB rate cache read failed", { requestedDate, code: dbErrorCode(err) });
+    if (err instanceof CnbRateError) console.warn("CNB rate cache ignored", { requestedDate, reason: "invalid" });
+    else console.warn("CNB rate cache read failed", { requestedDate, code: safeDbErrorFields(err).code });
     return null;
   }
 }
 
+/** Nahradí v cache celý lístek pro dané datum, nebo nic. */
 async function writeDbCache(snapshot: CnbRatesSnapshot): Promise<void> {
   if (!process.env.DATABASE_URL) return;
+  const { requestedDate, publishedDate, listNumber } = snapshot;
   try {
-    const now = new Date().toISOString();
+    const fetchedAt = new Date().toISOString();
     const values = Object.values(snapshot.quotes)
       .filter((q) => q.currency !== "CZK")
       .map((q) => ({
         id: crypto.randomUUID(),
-        requestedDate: snapshot.requestedDate,
-        publishedDate: snapshot.publishedDate,
-        listNumber: snapshot.listNumber,
+        requestedDate,
+        publishedDate,
+        listNumber,
         currency: q.currency,
         amount: q.amount,
         rate: q.rate,
-        fetchedAt: now,
-      }));
-    if (values.length === 0) return;
-    await db.insert(cnbRates).values(values).onConflictDoNothing();
+        fetchedAt,
+      }))
+      .sort((a, b) => (a.currency < b.currency ? -1 : 1));
+    await db.transaction(async (tx) => {
+      await tx.delete(cnbRates).where(eq(cnbRates.requestedDate, requestedDate));
+      await tx.insert(cnbRates).values(values);
+    });
   } catch (err) {
     // Výpadek cache doklad neblokuje, kurz už máme.
-    console.warn("CNB rate cache write failed", {
-      requestedDate: snapshot.requestedDate,
-      code: dbErrorCode(err),
-    });
+    const { code } = safeDbErrorFields(err);
+    // 23505: souběžný požadavek mezitím uložil celý lístek sám.
+    if (code !== "23505") console.warn("CNB rate cache write failed", { requestedDate, code });
   }
 }
 
@@ -256,7 +260,6 @@ async function fetchCnbSnapshot(requestedDate: string): Promise<CnbRatesSnapshot
   const deadline = Date.now() + CNB_TOTAL_BUDGET_MS;
   const reasons = new Map<string, string>();
   let lastError: unknown;
-  let attempt = 0;
 
   for (let round = 0; round < CNB_ROUNDS; round++) {
     if (round > 0) await new Promise((resolve) => setTimeout(resolve, CNB_RETRY_DELAY_MS));
@@ -264,7 +267,6 @@ async function fetchCnbSnapshot(requestedDate: string): Promise<CnbRatesSnapshot
       const startedAt = Date.now();
       const timeoutMs = Math.min(CNB_ATTEMPT_TIMEOUT_MS, deadline - startedAt);
       if (timeoutMs < CNB_MIN_ATTEMPT_MS) break;
-      attempt++;
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -276,27 +278,31 @@ async function fetchCnbSnapshot(requestedDate: string): Promise<CnbRatesSnapshot
         return source.parse(await res.text(), requestedDate);
       } catch (err) {
         lastError = err;
-        const e = err as Error & { cause?: { code?: string; message?: string } };
+        const failure = controller.signal.aborted
+          ? "timeout"
+          : status === undefined
+            ? "network"
+            : status < 200 || status > 299
+              ? "http"
+              : err instanceof CnbRateError
+                ? "parse"
+                : "network";
+        // Bez textu výjimky: může obsahovat část odpovědi nebo adresu.
         console.error("CNB rate fetch failed", {
-          host: source.host,
+          source: source.host,
           requestedDate,
-          attempt,
-          name: e.name,
-          code: e.cause?.code,
-          message: e.message,
-          causeMessage: e.cause?.message,
+          failure,
           status,
           elapsedMs: Date.now() - startedAt,
         });
         reasons.set(
           source.host,
-          controller.signal.aborted
-            ? `timeout po ${Math.round(timeoutMs / 1000)} s`
-            : status !== undefined && (status < 200 || status > 299)
-              ? `HTTP ${status}`
-              : err instanceof CnbRateError
-                ? "neplatná odpověď"
-                : "spojení selhalo",
+          {
+            timeout: `timeout po ${Math.round(timeoutMs / 1000)} s`,
+            network: "spojení selhalo",
+            http: `HTTP ${status}`,
+            parse: "neplatná odpověď",
+          }[failure],
         );
       } finally {
         clearTimeout(timer);

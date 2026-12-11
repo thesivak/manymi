@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { MAX_MCP_BODY_BYTES, readBodyWithLimit } from "@/lib/mcp/body";
 import { MCP_BEARER_CHALLENGE } from "@/lib/mcp/connect";
+import { reportInternalError } from "@/lib/mcp/db-error";
 import { authenticateMcpBearer, handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_TOOLS } from "@/lib/mcp/server";
 
 // MCP server Manymi (veřejně https://app.manymi.cz/mcp, middleware ho interně přepisuje sem).
@@ -48,7 +49,13 @@ export async function POST(req: Request) {
     );
   }
 
-  const apiKey = await authenticateMcpBearer(header);
+  let apiKey: Awaited<ReturnType<typeof authenticateMcpBearer>>;
+  try {
+    apiKey = await authenticateMcpBearer(header);
+  } catch (err) {
+    // Ověření klíče sahá do DB (a spouští migraci schématu). Výpadek není neplatný klíč.
+    return jsonRpcError(503, -32603, reportInternalError("authenticate", err));
+  }
   if (!apiKey) {
     return jsonRpcError(
       401,
