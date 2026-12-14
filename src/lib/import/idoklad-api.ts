@@ -460,6 +460,7 @@ export function idokladDateOrNull(raw: unknown): string | null {
  * (raději „uhrazeno“ bez data než datum odvozené z nesmyslu nebo dne importu).
  */
 function idokladHeaderPaidAt(raw: unknown, fullyPaidFallback: string | null): string | null {
+  // fullyPaidFallback musí být skutečné datum ze zdroje (idokladDateOrNull), nikdy dnešek.
   const s = str(raw);
   if (isIdokladEmptyDate(s)) return fullyPaidFallback;
   return idokladDateOrNull(s);
@@ -524,7 +525,7 @@ function applyUndatedPayments(params: {
   undatedPayments: UndatedIdokladPayment[];
   salesPaidAtFromSource: ReadonlySet<string>;
   warnings: string[];
-}) {
+}): ImportPayment[] {
   const { invoices, payments, undatedPayments, salesPaidAtFromSource, warnings } = params;
   const byExternalId = new Map(invoices.map((inv) => [inv.externalId, inv]));
   const undatedByInvoice = new Map<string, UndatedIdokladPayment[]>();
@@ -549,6 +550,7 @@ function applyUndatedPayments(params: {
     undatedByInvoice.set(inv.externalId, list);
   }
 
+  const dropDated = new Set<string>();
   for (const [externalId, undated] of undatedByInvoice) {
     const inv = byExternalId.get(externalId)!;
     const primary = inv.totalMinor < 0 ? "out" : "in";
@@ -556,12 +558,25 @@ function applyUndatedPayments(params: {
       list
         .filter((x) => x.currency === inv.currency)
         .reduce((sum, x) => sum + (x.direction === primary ? x.amountMinor : -x.amountMinor), 0);
-    const dated = payments.filter((p) => p.invoiceExternalId === externalId);
-    const documented = Math.min(Math.abs(inv.totalMinor), Math.max(0, net(dated) + net(undated)));
-    if (documented <= Math.abs(inv.paidMinor)) continue; // TotalPaid už částku obsahuje
-    inv.paidMinor = inv.totalMinor < 0 ? -documented : documented;
-    if (!salesPaidAtFromSource.has(externalId)) inv.paidAt = null;
+    const dated = payments.filter((p) => p.invoiceExternalId === externalId && p.currency === inv.currency);
+    const netDated = net(dated);
+    const documented = Math.min(Math.abs(inv.totalMinor), Math.max(0, netDated + net(undated)));
+    if (documented > Math.abs(inv.paidMinor)) {
+      inv.paidMinor = inv.totalMinor < 0 ? -documented : documented;
+      if (!salesPaidAtFromSource.has(externalId)) inv.paidAt = null;
+    }
+    // Historický zůstatek dokladu nemůže být záporný: kdyby datované úhrady převyšovaly uhrazenou
+    // částku (nedatovaná vratka), runner by z nich spočítal víc, než je doložené. Datované úhrady
+    // tohoto dokladu proto vstoupí jen do uhrazené částky dokladu, ne jako samostatné úhrady.
+    if (netDated > Math.abs(inv.paidMinor) && dated.length > 0) {
+      for (const p of dated) dropDated.add(p.externalId);
+      if (!salesPaidAtFromSource.has(externalId)) inv.paidAt = null;
+      warnings.push(
+        `Doklad ${inv.number}: kvůli vratce bez data úhrady se jeho úhrady (${dated.length}) neimportovaly samostatně; uhrazená částka dokladu ${(Math.abs(inv.paidMinor) / 100).toLocaleString("cs-CZ")} ${inv.currency} zůstává podle iDokladu.`,
+      );
+    }
   }
+  return payments.filter((p) => !dropDated.has(p.externalId));
 }
 
 export interface RawIdokladApiDump {
@@ -1273,7 +1288,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     if (sourcePaidAt) salesPaidAtFromSource.add(`${extPrefix}:${id}`);
     const paidAt = idokladHeaderPaidAt(
       raw.DateOfPayment,
-      paidMinor >= totalMinor && totalMinor > 0 ? issueDate : null,
+      // Náhrada jen skutečným datem vystavení ze zdroje (normalizeDateIso by dal den importu).
+      paidMinor >= totalMinor && totalMinor > 0 ? idokladDateOrNull(raw.DateOfIssue) : null,
     );
 
     const tags = asArr(raw.Tags)
@@ -1532,7 +1548,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     }];
   });
 
-  applyUndatedPayments({ invoices, payments, undatedPayments, salesPaidAtFromSource, warnings });
+  const keptPayments = applyUndatedPayments({ invoices, payments, undatedPayments, salesPaidAtFromSource, warnings });
 
   // 9. Purchases (ReceivedInvoices + ReceivedReceipts)
   const mapPurchaseDoc = (raw: Rec, docType: "received_invoice" | "receipt", idx: number): ImportPurchase => {
@@ -1558,7 +1574,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     if (paidMinor === 0 && (paymentStatus === 1 || docType === "receipt")) paidMinor = totalMinor;
     const paidAt = idokladHeaderPaidAt(
       raw.DateOfPayment,
-      paidMinor >= totalMinor && totalMinor > 0 ? issueDate : null,
+      // Náhrada jen skutečným datem vystavení ze zdroje (normalizeDateIso by dal den importu).
+      paidMinor >= totalMinor && totalMinor > 0 ? idokladDateOrNull(raw.DateOfIssue) : null,
     );
 
     const purCurrency = currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK";
@@ -1756,7 +1773,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     catalogItems,
     invoices,
     recurringInvoices,
-    payments,
+    payments: keptPayments,
     purchases,
     bankTransactions,
     cashRegisters,

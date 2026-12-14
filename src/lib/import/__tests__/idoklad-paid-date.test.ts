@@ -141,6 +141,41 @@ describe("iDoklad import — datum úhrady nikdy není datum importu", () => {
     expect(bundle.warnings.join("\n")).toMatch(/Platba #63 .* je v jiné měně \(EUR\) než doklad \(CZK\)/);
   });
 
+  it("nedatovaná vratka: datované úhrady nepřevýší doloženou uhrazenou částku", () => {
+    const bundle = mapIdokladApiDataToBundle(
+      dump({
+        issuedInvoices: [unpaid(20, { Prices: { TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 1000, TotalPaid: 600 } })],
+        issuedPayments: [pay(201, 20, 700, "2025-03-05"), pay(202, 20, -100)],
+      }),
+    );
+    expect(bundle.payments).toEqual([]);
+    expect(bundle.invoices[0]).toMatchObject({ paidMinor: 60000, paidAt: null });
+    expect(bundle.warnings.join("\n")).toMatch(/Doklad FV-20: kvůli vratce bez data úhrady/);
+  });
+
+  it("0001-01-01 jako datum vystavení i úhrady: paidAt zůstane prázdné, nikdy dnešek", () => {
+    const empty = { DateOfIssue: "0001-01-01T00:00:00", DateOfPayment: "0001-01-01T00:00:00" };
+    const bundle = mapIdokladApiDataToBundle(
+      dump({
+        issuedInvoices: [invoice(21, empty)],
+        receivedInvoices: [
+          { Id: 22, DocumentNumber: "PF-22", PartnerId: 10, PaymentStatus: 1, Prices: { TotalWithoutVat: 100, TotalVat: 0, TotalWithVat: 100, TotalPaid: 100 }, ...empty },
+        ],
+      }),
+    );
+    expect(bundle.invoices[0]?.paidAt).toBeNull();
+    expect(bundle.purchases[0]?.paidAt).toBeNull();
+    // Kontrola: s platným datem vystavení se náhrada použije jako dosud.
+    const ok = mapIdokladApiDataToBundle(
+      dump({
+        receivedInvoices: [
+          { Id: 23, DocumentNumber: "PF-23", PartnerId: 10, PaymentStatus: 1, DateOfIssue: "2025-04-02", Prices: { TotalWithoutVat: 100, TotalVat: 0, TotalWithVat: 100, TotalPaid: 100 } },
+        ],
+      }),
+    );
+    expect(ok.purchases[0]?.paidAt).toBe("2025-04-02");
+  });
+
   it("neplatné vyplněné datum úhrady dokladu nedá datum vystavení ani dnešek", () => {
     const bad = mapIdokladApiDataToBundle(dump({ issuedInvoices: [invoice(7, { DateOfPayment: "2025-02-30T00:00:00" })] }));
     expect(bad.invoices[0]?.paidAt).toBeNull();
@@ -160,8 +195,19 @@ describe.skipIf(!localTestDbEnabled())("iDoklad import platby bez data do izolov
       await db.insert(companyMemberships).values({ id: crypto.randomUUID(), companyId, userId, role: "owner", createdAt: now });
       const bundle = mapIdokladApiDataToBundle(
         dump({
-          issuedInvoices: [unpaid(9), unpaid(10, { Prices: { TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 1000, TotalPaid: 600 } })],
-          issuedPayments: [pay(91, 9, 400, "0001-01-01T00:00:00"), pay(101, 10, 200, "2025-03-04"), pay(102, 10, 400)],
+          issuedInvoices: [
+            unpaid(9),
+            unpaid(10, { Prices: { TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 1000, TotalPaid: 600 } }),
+            unpaid(11, { Prices: { TotalWithoutVat: 1000, TotalVat: 0, TotalWithVat: 1000, TotalPaid: 600 } }),
+          ],
+          issuedPayments: [
+            pay(91, 9, 400, "0001-01-01T00:00:00"),
+            pay(101, 10, 200, "2025-03-04"),
+            pay(102, 10, 400),
+            // Datovaná úhrada 700 a vratka 100 bez data: výsledek musí být 600, ne 700.
+            pay(111, 11, 700, "2025-03-05"),
+            pay(112, 11, -100),
+          ],
         }),
       );
       const run = () =>
@@ -183,6 +229,10 @@ describe.skipIf(!localTestDbEnabled())("iDoklad import platby bez data do izolov
       const fv10 = byNumber.get("FV-10")!;
       expect(fv10.paidMinor).toBe(60000);
       expect(fv10.paidAt?.slice(0, 10)).toBe("2025-03-04");
+
+      const fv11 = byNumber.get("FV-11")!;
+      expect(fv11).toMatchObject({ paidMinor: 60000, paidAt: null });
+      expect(deriveInvoiceStatus(fv11, "2025-03-10")).toMatchObject({ derived: "partial", remainingMinor: 40000 });
 
       const pays = await db.select().from(payments).where(and(eq(payments.companyId, companyId)));
       expect(pays.map((p) => [p.amountMinor, p.paidAt.slice(0, 10)])).toEqual([[20000, "2025-03-04"]]);
