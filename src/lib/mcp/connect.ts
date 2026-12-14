@@ -76,7 +76,7 @@ ${MCP_CODEX_CONFIG.replace(/^/gm, "     ")}
    Pokud konektor neumíš přidat sám, napiš mi přesně, kde to udělám.
 2. Klíč patří k jedné firmě v Manymi; pracuješ jen s ní.
 
-Co umíš: přehled fakturace a pohledávek (get_dashboard_summary), seznam a detail faktur (list_invoices, get_invoice), vystavení faktury (create_invoice), zápis úhrady (record_payment), přijaté faktury (list_received_invoices, get_received_invoice, zápis i s PDF přes create_received_invoice, úhrada přes record_received_payment), kontakty (list_contacts) a vyhledání firmy v ARES podle IČO (lookup_ares).
+Co umíš: přehled fakturace a pohledávek (get_dashboard_summary), seznam a detail faktur (list_invoices, get_invoice), PDF vydaného dokladu (get_invoice_pdf), vystavení faktury (create_invoice), zápis úhrady (record_payment), přijaté faktury (list_received_invoices, get_received_invoice, zápis i s PDF přes create_received_invoice, úhrada přes record_received_payment), kontakty (list_contacts) a vyhledání firmy v ARES podle IČO (lookup_ares).
 
 Pravidla:
 - Než vystavíš fakturu nebo zapíšeš úhradu, ukaž mi návrh (odběratel, položky, ceny bez DPH, sazba DPH, splatnost) a počkej, až ho potvrdím.

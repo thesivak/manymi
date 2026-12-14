@@ -5,6 +5,13 @@
 export const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
+ * Nejvyšší velikost PDF, které vrací `get_invoice_pdf`. Odpověď nese PDF v base64 (3 MB → 4 MB)
+ * uvnitř JSON-RPC; Vercel odmítá i odpovědi nad 4,5 MB, takže větší PDF raději odmítneme
+ * srozumitelnou chybou.
+ */
+export const MAX_MCP_PDF_BYTES = 3 * 1024 * 1024;
+
+/**
  * Načte tělo požadavku nejvýše do `maxBytes`, jinak vrátí null. Počítá skutečně přijaté bajty,
  * takže platí i bez hlavičky Content-Length nebo s nepravdivou hodnotou.
  */

@@ -235,13 +235,13 @@ export const RECEIVED_INVOICE_TOOLS: McpToolDef[] = [
   {
     name: "list_received_invoices",
     description:
-      "Vypíše přijaté (dodavatelské) faktury firmy od nejnovější. Filtruje podle stavu úhrady, dodavatele, data vystavení a splatnosti, se stránkováním.",
+      "Vypíše přijaté (dodavatelské) faktury firmy od nejnovější. Filtruje podle stavu úhrady, dodavatele, data vystavení a splatnosti, se stránkováním. Částky subtotal/vatTotal/total/paid/remaining jsou v měně dokladu (currency), pole s příponou Czk tytéž částky v Kč podle uloženého kurzu.",
     inputSchema: toInputSchema(listSchema),
   },
   {
     name: "get_received_invoice",
     description:
-      "Vrátí detail jedné přijaté faktury podle receivedInvoiceId, interního čísla (number) nebo čísla dodavatele (externalNumber): dodavatel, položky, DPH, kurz, úhrady a metadata příloh (bez obsahu souborů).",
+      "Vrátí detail jedné přijaté faktury podle receivedInvoiceId, interního čísla (number) nebo čísla dodavatele (externalNumber): dodavatel, položky, DPH, kurz, úhrady a metadata příloh (bez obsahu souborů). Částky subtotal/vatTotal/total/paid/remaining jsou v měně dokladu (currency), pole s příponou Czk tytéž částky v Kč podle uloženého kurzu.",
     inputSchema: toInputSchema(getSchema),
   },
   {

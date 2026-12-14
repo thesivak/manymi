@@ -44,7 +44,7 @@ describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z v
     const { callMcpTool } = await import("../server");
     const [company] = await db.select().from(companies).where(eq(companies.id, V29_COMPANY_ID));
     const res = await callMcpTool(company, "create_received_invoice", args);
-    const text = res.content[0].text;
+    const text = res.content[0].text ?? "";
     return res.isError ? { error: text } : { data: JSON.parse(text) };
   }
 

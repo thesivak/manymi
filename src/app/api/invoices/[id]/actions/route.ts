@@ -1,12 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
   documentAuditEvents,
   emailLogs,
-  invoiceAdvanceDeductions,
   invoiceItems,
   invoices,
   invoiceTemplates,
@@ -25,8 +24,6 @@ import {
 import {
   DOC_TYPE_LABELS,
   formatCzk,
-  parseVatBreakdownSnapshot,
-  resolveTaxDocHistoricalRate,
   type PriceType,
   type SalesDocType,
   type VatMode,
@@ -34,8 +31,7 @@ import {
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
-import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
-import { loadCompanyLogo } from "@/lib/company-logo-db";
+import { buildStoredInvoicePdf, safeInvoiceFileStem } from "@/lib/pdf/invoice-pdf-loader";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -202,107 +198,9 @@ export async function POST(
     let pdfError = "";
     if (input.kind !== "thank_you") {
       try {
-        const deductions = await db
-          .select()
-          .from(invoiceAdvanceDeductions)
-          .where(
-            and(
-              eq(invoiceAdvanceDeductions.invoiceId, src.id),
-              eq(invoiceAdvanceDeductions.companyId, ctx.activeCompany.id),
-            ),
-          );
-        const dedTaxDocIds = [
-          ...new Set(
-            deductions.map((d) => d.sourceTaxDocumentId).filter((v): v is string => Boolean(v)),
-          ),
-        ];
-        const dedTaxDocRows =
-          dedTaxDocIds.length > 0
-            ? await db
-                .select({
-                  id: invoices.id,
-                  exchangeRate: invoices.exchangeRate,
-                  exchangeRateAmount: invoices.exchangeRateAmount,
-                  exchangeRateMilli: invoices.exchangeRateMilli,
-                  exchangeRateSource: invoices.exchangeRateSource,
-                })
-                .from(invoices)
-                .where(
-                  and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
-                )
-            : [];
-        const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
-        const effectiveQuoteStatus =
-          src.docType === "proforma"
-            ? proformaSettlement
-              ? "converted"
-              : "open"
-            : src.quoteStatus;
-        const pdfBuf = await generateInvoicePdfBuffer({
-          number: src.number,
-          status: src.status,
-          quoteStatus: effectiveQuoteStatus,
-          paidMinor: src.paidMinor,
-          docType: (src.docType as SalesDocType) || "invoice",
-          printLanguage: src.printLanguage === "en" ? "en" : "cs",
-          priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
-          proformaDeductionMinor: src.proformaDeductionMinor,
-          issueDate: src.issueDate,
-          duzp: src.duzp,
-          dueDate: src.dueDate,
-          paymentMethod: src.paymentMethod,
-          variableSymbol: src.variableSymbol,
-          constantSymbol: src.constantSymbol,
-          specificSymbol: src.specificSymbol,
-          orderNumber: src.orderNumber,
-          discountPercent: src.discountPercent,
-          currency: src.currency,
-          exchangeRate: src.exchangeRate,
-          exchangeRateAmount: src.exchangeRateAmount,
-          exchangeRateDate: src.exchangeRateDate,
-          exchangeRateSource: src.exchangeRateSource,
-          exchangeRateMilli: src.exchangeRateMilli,
-          vatMode: src.vatMode as VatMode,
-          vatRegime: (src.vatRegime as VatRegime) || undefined,
-          pdpCode: src.pdpCode,
-          vatClause: src.vatClause,
-          originalDocumentNumber: src.originalDocumentNumber,
-          originalDuzp: src.originalDuzp,
-          correctionReason: src.correctionReason,
-          roundToWhole: src.roundToWhole,
-          showQr: src.showQr,
-          spaydString: src.spaydString,
-          noteBefore: src.noteBefore,
-          noteAfter: src.noteAfter,
-          supplier: JSON.parse(src.supplierSnapshotJson),
-          customer: JSON.parse(src.customerSnapshotJson),
-          bank: JSON.parse(src.bankSnapshotJson),
-          logo: await loadCompanyLogo(ctx.activeCompany.id),
-          storedBreakdown: parseVatBreakdownSnapshot(src.vatBreakdownJson),
-          advanceDeductions: deductions.map((d) => {
-            const td = d.sourceTaxDocumentId ? dedTaxDocById.get(d.sourceTaxDocumentId) : undefined;
-            const hist = resolveTaxDocHistoricalRate(td, src.currency);
-            return {
-              ...d,
-              targetTaxRate: d.targetTaxRate ?? undefined,
-              hasHistoricalCzk: Boolean(d.hasHistoricalCzk),
-              ...hist,
-            };
-          }),
-          items: items.map((it) => ({
-            description: it.description,
-            quantityMilli: it.quantityMilli,
-            unit: it.unit,
-            unitPriceMinor: it.unitPriceMinor,
-            priceType: (it.priceType as PriceType) || "without_vat",
-            vatRate: it.vatRate,
-            taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
-            subtotalMinor: it.subtotalMinor,
-            vatMinor: it.vatMinor,
-            totalMinor: it.totalMinor,
-          })),
-        });
-        const safeNum = src.number.replace(/[^A-Za-z0-9_-]/g, "_");
+        // Stejné PDF jako stažení z detailu dokladu (sdílený loader).
+        const pdfBuf = await buildStoredInvoicePdf(ctx.activeCompany.id, src);
+        const safeNum = safeInvoiceFileStem(src.number);
         pdfAttachment = {
           filename: `faktura-${safeNum}.pdf`,
           contentType: "application/pdf",

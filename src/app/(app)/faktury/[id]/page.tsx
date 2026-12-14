@@ -22,6 +22,7 @@ import { checkIssuedDocumentDeletable } from "@/lib/domain/documents";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import {
+  resolveStoredCzkMinor,
   resolveTaxDocHistoricalRate,
   type PriceType,
   type SalesDocType,
@@ -385,7 +386,17 @@ export default async function InvoiceDetailPage({
         noteAfter: inv.noteAfter,
         totalMinor: inv.totalMinor,
         vatTotalMinor: inv.vatTotalMinor,
-        totalCzkMinor: inv.totalCzkMinor,
+        // Stejný přepočet do Kč uloženým kurzem jako v seznamu faktur a v MCP (totalCzk);
+        // u konceptu bez uložené částky v Kč dopočte hodnotu místo „0 Kč“.
+        totalCzkMinor: resolveStoredCzkMinor({
+          currency: inv.currency,
+          exchangeRate: inv.exchangeRate,
+          exchangeRateAmount: inv.exchangeRateAmount,
+          exchangeRateMilli: inv.exchangeRateMilli,
+          exchangeRateSource: inv.exchangeRateSource,
+          minor: inv.totalMinor,
+          storedCzkMinor: inv.totalCzkMinor,
+        }),
         vatTotalCzkMinor: inv.vatTotalCzkMinor,
         paidMinor: inv.paidMinor,
         supplier,

@@ -437,6 +437,16 @@ function mapIdokladAddressToParty(
   };
 }
 
+/**
+ * Skutečné datum z iDokladu, nebo null. iDoklad posílá prázdné datum jako 0001-01-01 / 1753-01-01;
+ * `normalizeDateIso` by z takové (nebo nečitelné) hodnoty udělal dnešek, tj. datum importu.
+ */
+export function idokladDateOrNull(raw: unknown): string | null {
+  const s = str(raw);
+  if (!s || s.startsWith("0001") || s.startsWith("1753")) return null;
+  return normalizeDateIso(s, "") || null;
+}
+
 function mapIdokladLineItems(rawItems: Rec[]): ImportLineItem[] {
   const result: ImportLineItem[] = [];
   for (const it of rawItems) {
@@ -1177,13 +1187,9 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     if ((docType === "sales_receipt" || docType === "tax_document") && paidMinor === 0) {
       paidMinor = totalMinor;
     }
-    const paidAtRaw = str(raw.DateOfPayment);
     const paidAt =
-      paidAtRaw && !paidAtRaw.startsWith("0001") && !paidAtRaw.startsWith("1753")
-        ? normalizeDateIso(paidAtRaw)
-        : paidMinor >= totalMinor && totalMinor > 0
-          ? issueDate
-          : null;
+      idokladDateOrNull(raw.DateOfPayment) ??
+      (paidMinor >= totalMinor && totalMinor > 0 ? issueDate : null);
 
     const tags = asArr(raw.Tags)
       .map((t) => str(t.Name ?? t))
@@ -1401,26 +1407,35 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
   });
 
   // 8. Issued document payments (jednotný iDoklad DocumentType enum)
-  const payments: ImportPayment[] = dump.issuedPayments.map((p, idx) => {
+  const payments: ImportPayment[] = dump.issuedPayments.flatMap((p, idx): ImportPayment[] => {
     const id = num(p.Id, idx + 1);
     const prices = asRec(p.Prices);
     const docTypeCode = num(p.DocumentType, 0);
     const invoiceId = num(p.InvoiceId, 0);
     const pairedRef = mapIdokladPairedExternalRef(docTypeCode, invoiceId, { salesOnly: true });
     const rawAmountMinor = toMinor(prices.PaymentAmount ?? p.PaymentAmount ?? 0);
-    return {
+    // Bez skutečného data úhrady platbu nezakládáme: dřív dostala datum importu a doklad pak
+    // ukazoval „uhrazeno <den importu>“. Uhrazenost dokladu zůstává podle iDokladu (TotalPaid).
+    const paidAt = idokladDateOrNull(p.DateOfPayment);
+    if (!paidAt) {
+      warnings.push(
+        `Platba #${id}${p.InvoiceDocumentNumber ? ` k dokladu ${str(p.InvoiceDocumentNumber)}` : ""} nemá v iDokladu platné datum úhrady, proto se neimportovala jako samostatná úhrada.`,
+      );
+      return [];
+    }
+    return [{
       externalId: `payment:${id}`,
       direction: docTypeCode === 3 || rawAmountMinor < 0 ? "out" : "in",
       amountMinor: Math.abs(rawAmountMinor),
       currency: currenciesById.get(num(p.CurrencyId, 1)) ?? "CZK",
-      paidAt: normalizeDateIso(p.DateOfPayment),
+      paidAt,
       method:
         paymentOptionsById.get(num(p.PaymentOptionId, 0)) ??
         mapPaymentMethod(p.PaymentOptionId),
       variableSymbol: extractVariableSymbol(str(p.InvoiceDocumentNumber)),
       note: str(p.InvoiceDocumentNumber ? `Úhrada dokladu ${p.InvoiceDocumentNumber}` : ""),
       invoiceExternalId: pairedRef.invoiceExternalId,
-    };
+    }];
   });
 
   // 9. Purchases (ReceivedInvoices + ReceivedReceipts)
@@ -1445,13 +1460,9 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     const paymentStatus = num(raw.PaymentStatus, 0);
     let paidMinor = toMinor(prices.TotalPaid ?? 0);
     if (paidMinor === 0 && (paymentStatus === 1 || docType === "receipt")) paidMinor = totalMinor;
-    const paidAtRaw = str(raw.DateOfPayment);
     const paidAt =
-      paidAtRaw && !paidAtRaw.startsWith("0001") && !paidAtRaw.startsWith("1753")
-        ? normalizeDateIso(paidAtRaw)
-        : paidMinor >= totalMinor && totalMinor > 0
-          ? issueDate
-          : null;
+      idokladDateOrNull(raw.DateOfPayment) ??
+      (paidMinor >= totalMinor && totalMinor > 0 ? issueDate : null);
 
     const purCurrency = currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK";
     const purExRate = raw.ExchangeRate != null ? num(raw.ExchangeRate, 0) : 0;

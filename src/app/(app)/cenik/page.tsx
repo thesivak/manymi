@@ -2,6 +2,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { catalogItems, invoiceItems, invoices, stockMovements } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { aggregateSalesOverview } from "@/lib/domain/sales-overview";
 import { CatalogClient } from "@/components/CatalogClient";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +40,11 @@ export default async function CatalogPage() {
         quantityMilli: invoiceItems.quantityMilli,
         subtotalMinor: invoiceItems.subtotalMinor,
         totalMinor: invoiceItems.totalMinor,
+        currency: invoices.currency,
+        exchangeRate: invoices.exchangeRate,
+        exchangeRateAmount: invoices.exchangeRateAmount,
+        exchangeRateMilli: invoices.exchangeRateMilli,
+        exchangeRateSource: invoices.exchangeRateSource,
       })
       .from(invoiceItems)
       .innerJoin(invoices, eq(invoiceItems.invoiceId, invoices.id))
@@ -47,30 +53,12 @@ export default async function CatalogPage() {
       ),
   ]);
 
-  const salesMap = new Map<
-    string,
-    { name: string; unit: string; quantityMilli: number; subtotalMinor: number; totalMinor: number }
-  >();
-  for (const row of soldRows) {
-    const key = `${row.description.trim().toLowerCase()}|${row.unit}`;
-    const prev = salesMap.get(key) ?? {
-      name: row.description,
-      unit: row.unit,
-      quantityMilli: 0,
-      subtotalMinor: 0,
-      totalMinor: 0,
-    };
-    prev.quantityMilli += row.quantityMilli;
-    prev.subtotalMinor += row.subtotalMinor;
-    prev.totalMinor += row.totalMinor;
-    salesMap.set(key, prev);
-  }
 
   return (
     <CatalogClient
       items={items}
       movements={movements}
-      salesOverview={[...salesMap.values()].sort((a, b) => b.totalMinor - a.totalMinor)}
+      salesOverview={aggregateSalesOverview(soldRows)}
     />
   );
 }
