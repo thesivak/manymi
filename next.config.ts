@@ -13,6 +13,16 @@ const SECURITY_HEADERS = [
   },
 ];
 
+const PDF_FONTS = ["./src/assets/fonts/**/*"];
+const PDF_ROUTES = [
+  "/api/invoices/[id]/pdf",
+  "/api/invoices/preview-pdf",
+  "/api/invoices/[id]/actions", // příloha e-mailu
+  "/api/mcp", // get_invoice_pdf
+  "/api/recurring", // ruční spuštění pravidelné faktury s e-mailem
+  "/api/cron/daily", // pravidelné faktury s e-mailem
+];
+
 const nextConfig: NextConfig = {
   compress: true,
   poweredByHeader: false,
@@ -23,10 +33,10 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },
-  outputFileTracingIncludes: {
-    "/api/invoices/[id]/pdf": ["./src/assets/fonts/**/*"],
-    "/api/invoices/preview-pdf": ["./src/assets/fonts/**/*"],
-  },
+  // Generátor PDF (src/lib/pdf/invoice-pdf.ts) čte TTF fonty za běhu z disku, takže je musí
+  // dostat každá route, která PDF vyrábí — jinak na Vercelu chybí. Při nové takové route ji
+  // přidejte sem (hlídá to src/__tests__/pdf-font-tracing.test.ts).
+  outputFileTracingIncludes: Object.fromEntries(PDF_ROUTES.map((route) => [route, PDF_FONTS])),
 };
 
 export default nextConfig;

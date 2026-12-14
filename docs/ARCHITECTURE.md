@@ -117,7 +117,7 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 | `get_dashboard_summary` | Měsíční/roční fakturace, neuhrazené a po splatnosti, informativní DPH na výstupu. |
 | `list_invoices` | Seznam s filtrem stavu (`draft`/`issued`/`cancelled` i odvozené `sent`/`partial`/`overdue`/`paid`), rozsahem data vystavení a DUZP (`issueDateFrom/To`, `duzpFrom/To`, v SQL), hledáním a limitem. |
 | `get_invoice` | Detail podle ID/čísla, položky, úhrady a cesta k PDF. |
-| `get_invoice_pdf` | PDF dokladu podle `id` nebo `number` jako vložený zdroj (`application/pdf`, base64) + metadata; nejvýše 3 MB. |
+| `get_invoice_pdf` | PDF dokladu podle `id` nebo `number` jako vložený zdroj (`application/pdf`, base64) + metadata; celá odpověď nejvýše 4 MB (PDF asi do 2,9 MB). |
 | `create_invoice` | Koncept nebo vystavení, volitelně ARES, výpočet DPH a QR. |
 | `record_payment` | Plná nebo částečná úhrada vystavené faktury. |
 | `list_contacts` | Firemní kontakty s hledáním a obratem. |
@@ -129,7 +129,7 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 
 **Měny v odpovědích:** pole bez přípony (`subtotal`, `vatTotal`, `total`, `paid`, `remaining`, `unitPrice`, …) jsou v měně dokladu (`currency`). Pole s příponou `Czk` jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (`resolveStoredCzkMinor`); u CZK dokladů jsou shodná, u cizí měny bez platného kurzu 0.
 
-**PDF:** `get_invoice_pdf`, stažení z UI (`/api/invoices/[id]/pdf`) i příloha e-mailu používají jediný loader `buildStoredInvoicePdf` v `src/lib/pdf/invoice-pdf-loader.ts`, takže PDF je všude stejné. Koncept se vrací jako v aplikaci s vodotiskem KONCEPT, storno s vodotiskem STORNOVÁNO; metadata nesou uložený `status`. Limit 3 MB (`MAX_MCP_PDF_BYTES`) drží odpověď s base64 pod limitem Vercelu 4,5 MB.
+**PDF:** `get_invoice_pdf`, stažení z UI (`/api/invoices/[id]/pdf`) i příloha e-mailu používají jediný loader `buildStoredInvoicePdf` v `src/lib/pdf/invoice-pdf-loader.ts`, takže PDF je všude stejné. Koncept se vrací jako v aplikaci s vodotiskem KONCEPT, storno s vodotiskem STORNOVÁNO; metadata nesou uložený `status`. Rozpočet `MAX_MCP_RESPONSE_BYTES` (4 000 000 B) hlídá celou serializovanou JSON-RPC odpověď včetně base64 a obálky, aby zůstala s rezervou pod limitem Vercelu 4,5 MB; jinak nástroj vrátí srozumitelnou chybu. Záloha je v PDF „vyúčtovaná“, právě když k ní existuje vystavená vyúčtovací faktura (`effectiveQuoteStatus`, stejně jako detail).
 
 ### Přijaté faktury přes MCP
 

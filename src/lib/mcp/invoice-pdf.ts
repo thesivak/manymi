@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { invoices, type Company } from "@/db/schema";
 import type { SalesDocType } from "@/lib/domain/money";
 import { buildStoredInvoicePdf, safeInvoiceFileStem } from "@/lib/pdf/invoice-pdf-loader";
-import { MAX_MCP_PDF_BYTES } from "./body";
+import { MAX_MCP_RESPONSE_BYTES, mcpToolResponseBytes } from "./body";
 import type { McpToolDef } from "./server";
 
 /** Obsah výsledku MCP nástroje: text, nebo vložený binární zdroj (MCP embedded resource). */
@@ -35,7 +35,7 @@ export const INVOICE_PDF_TOOL: McpToolDef = {
     "PDF je stejné jako stažené z aplikace nebo přiložené k e-mailu. " +
     "Zadejte právě jedno z id nebo number (u čísla sdíleného více typy dokladů přidejte docType). " +
     "Koncepty se vrací stejně jako v aplikaci, tj. s vodotiskem KONCEPT a status draft; stornované doklady s vodotiskem STORNOVÁNO a status cancelled — " +
-    "pro archiv vystavených dokladů filtrujte podle status (issued). Nejvyšší velikost PDF je 3 MB.",
+    "pro archiv vystavených dokladů filtrujte podle status (issued). Celá odpověď smí mít nejvýše 4 MB, tj. PDF zhruba do 2,9 MB.",
   inputSchema: {
     type: "object",
     properties: {
@@ -102,12 +102,6 @@ export async function getInvoicePdf(
   const inv = matches[0]!;
 
   const pdf = await buildStoredInvoicePdf(company.id, inv);
-  if (pdf.byteLength > MAX_MCP_PDF_BYTES) {
-    throw new Error(
-      `PDF dokladu ${inv.number} má ${(pdf.byteLength / 1024 / 1024).toFixed(1)} MB, přes MCP lze vrátit nejvýše ${MAX_MCP_PDF_BYTES / 1024 / 1024} MB. Stáhněte ho prosím z aplikace.`,
-    );
-  }
-
   const filename = `${safeInvoiceFileStem(inv.number, `doklad-${inv.id}`)}.pdf`;
   const metadata = {
     id: inv.id,
@@ -122,7 +116,7 @@ export async function getInvoicePdf(
     mimeType: "application/pdf",
     sizeBytes: pdf.byteLength,
   };
-  return new McpContentResult([
+  const content: McpContent[] = [
     { type: "text", text: JSON.stringify(metadata, null, 2) },
     {
       type: "resource",
@@ -132,5 +126,22 @@ export async function getInvoicePdf(
         blob: pdf.toString("base64"),
       },
     },
-  ]);
+  ];
+  assertWithinMcpResponseBudget(content, `PDF dokladu ${inv.number}`);
+  return new McpContentResult(content);
+}
+
+/** Odmítne obsah, se kterým by odpověď /api/mcp přesáhla rozpočet (limit Vercelu 4,5 MB). */
+export function assertWithinMcpResponseBudget(
+  content: McpContent[],
+  label: string,
+  budget = MAX_MCP_RESPONSE_BYTES,
+): void {
+  const bytes = mcpToolResponseBytes(content);
+  if (bytes > budget) {
+    const mb = (n: number) => (n / 1_000_000).toLocaleString("cs-CZ", { maximumFractionDigits: 1 });
+    throw new Error(
+      `${label} je pro MCP příliš velké: odpověď by měla ${mb(bytes)} MB, nejvýše lze ${mb(budget)} MB. Stáhněte ho prosím z aplikace.`,
+    );
+  }
 }

@@ -199,7 +199,10 @@ export async function POST(
     if (input.kind !== "thank_you") {
       try {
         // Stejné PDF jako stažení z detailu dokladu (sdílený loader).
-        const pdfBuf = await buildStoredInvoicePdf(ctx.activeCompany.id, src);
+        const pdfBuf = await buildStoredInvoicePdf(ctx.activeCompany.id, src, {
+          items,
+          proformaSettlement,
+        });
         const safeNum = safeInvoiceFileStem(src.number);
         pdfAttachment = {
           filename: `faktura-${safeNum}.pdf`,

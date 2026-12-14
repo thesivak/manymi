@@ -5,11 +5,25 @@
 export const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
- * Nejvyšší velikost PDF, které vrací `get_invoice_pdf`. Odpověď nese PDF v base64 (3 MB → 4 MB)
- * uvnitř JSON-RPC; Vercel odmítá i odpovědi nad 4,5 MB, takže větší PDF raději odmítneme
- * srozumitelnou chybou.
+ * Rozpočet celé serializované JSON-RPC odpovědi (např. `get_invoice_pdf` s PDF v base64).
+ * Vercel odmítá odpovědi nad 4,5 MB; 4 000 000 bajtů nechává rezervu na hlavičky a kódování.
+ * PDF tak smí mít zhruba 2,9 MB (base64 přidá třetinu).
  */
-export const MAX_MCP_PDF_BYTES = 3 * 1024 * 1024;
+export const MAX_MCP_RESPONSE_BYTES = 4_000_000;
+
+/** Nejdelší `id` požadavku, se kterým rozpočet počítá (delší id route stejně nevrací). */
+const MAX_JSONRPC_ID_CHARS = 128;
+
+/**
+ * Velikost odpovědi `{"jsonrpc":"2.0","id":…,"result":{"content":…}}` v bajtech UTF-8,
+ * jak ji pošle `/api/mcp` (NextResponse.json), s nejdelším povoleným textovým id.
+ */
+export function mcpToolResponseBytes(content: unknown): number {
+  return Buffer.byteLength(
+    JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(MAX_JSONRPC_ID_CHARS), result: { content } }),
+    "utf8",
+  );
+}
 
 /**
  * Načte tělo požadavku nejvýše do `maxBytes`, jinak vrátí null. Počítá skutečně přijaté bajty,

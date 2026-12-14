@@ -36,6 +36,7 @@ import {
 } from "@/lib/domain/tax";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
+import { effectiveQuoteStatus } from "@/lib/pdf/invoice-pdf-loader";
 
 export const dynamic = "force-dynamic";
 
@@ -340,12 +341,7 @@ export default async function InvoiceDetailPage({
         docType: (inv.docType as SalesDocType) || "invoice",
         number: inv.number,
         status: inv.status,
-        quoteStatus:
-          inv.docType === "proforma"
-            ? issuedSettlement
-              ? "converted"
-              : "open"
-            : inv.quoteStatus || "open",
+        quoteStatus: effectiveQuoteStatus(inv, issuedSettlement),
         printLanguage: inv.printLanguage === "en" ? "en" : "cs",
         priceType: (inv.priceType as PriceType) || "without_vat",
         proformaDeductionMinor: inv.proformaDeductionMinor,

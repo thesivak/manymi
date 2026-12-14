@@ -14,6 +14,27 @@ import { loadCompanyLogo } from "@/lib/company-logo-db";
 import { generateInvoicePdfBuffer } from "./invoice-pdf";
 
 export type StoredInvoiceRow = typeof invoices.$inferSelect;
+type StoredInvoiceItemRow = typeof invoiceItems.$inferSelect;
+
+/**
+ * Stav nabídky/zálohy pro tisk. Záloha je „vyúčtovaná“ právě tehdy, když k ní existuje
+ * vystavená vyúčtovací faktura — uložený příznak `quoteStatus` se u zálohy nebere v úvahu
+ * (stejné pravidlo jako detail dokladu). U ostatních typů platí uložený stav.
+ */
+export function effectiveQuoteStatus(
+  inv: Pick<StoredInvoiceRow, "docType" | "quoteStatus">,
+  issuedSettlement: unknown,
+): string {
+  if (inv.docType === "proforma") return issuedSettlement ? "converted" : "open";
+  return inv.quoteStatus || "open";
+}
+
+/** Data, která volající už načetl; chybějící loader dočte sám. */
+export interface StoredInvoicePdfPreloaded {
+  items?: StoredInvoiceItemRow[];
+  /** Výsledek `findIssuedSettlementForProforma` (jen u zálohy). */
+  proformaSettlement?: Awaited<ReturnType<typeof findIssuedSettlementForProforma>>;
+}
 
 /**
  * Vygeneruje PDF uloženého vydaného dokladu (faktura, záloha, dobropis, daňový doklad k přijaté
@@ -24,13 +45,18 @@ export type StoredInvoiceRow = typeof invoices.$inferSelect;
  * příloha e-mailu i MCP nástroj `get_invoice_pdf`, aby byl výstup všude shodný.
  * `inv` musí být řádek už načtený s podmínkou na `companyId`.
  */
-export async function buildStoredInvoicePdf(companyId: string, inv: StoredInvoiceRow): Promise<Buffer> {
+export async function buildStoredInvoicePdf(
+  companyId: string,
+  inv: StoredInvoiceRow,
+  preloaded: StoredInvoicePdfPreloaded = {},
+): Promise<Buffer> {
   const [items, deductions, issuedSettlement, logo] = await Promise.all([
-    db
-      .select()
-      .from(invoiceItems)
-      .where(eq(invoiceItems.invoiceId, inv.id))
-      .orderBy(asc(invoiceItems.position)),
+    preloaded.items ??
+      db
+        .select()
+        .from(invoiceItems)
+        .where(eq(invoiceItems.invoiceId, inv.id))
+        .orderBy(asc(invoiceItems.position)),
     db
       .select()
       .from(invoiceAdvanceDeductions)
@@ -40,12 +66,13 @@ export async function buildStoredInvoicePdf(companyId: string, inv: StoredInvoic
           eq(invoiceAdvanceDeductions.companyId, companyId),
         ),
       ),
-    inv.docType === "proforma" && inv.quoteStatus !== "converted"
-      ? findIssuedSettlementForProforma(db, companyId, inv.id)
-      : Promise.resolve(null),
+    inv.docType !== "proforma"
+      ? null
+      : preloaded.proformaSettlement !== undefined
+        ? preloaded.proformaSettlement
+        : findIssuedSettlementForProforma(db, companyId, inv.id),
     loadCompanyLogo(companyId),
   ]);
-  const effectiveQuoteStatus = issuedSettlement ? "converted" : inv.quoteStatus;
 
   const taxDocIds = [
     ...new Set(
@@ -70,7 +97,7 @@ export async function buildStoredInvoicePdf(companyId: string, inv: StoredInvoic
   return generateInvoicePdfBuffer({
     number: inv.number,
     status: inv.status,
-    quoteStatus: effectiveQuoteStatus,
+    quoteStatus: effectiveQuoteStatus(inv, issuedSettlement),
     paidMinor: inv.paidMinor,
     docType: (inv.docType as SalesDocType) || "invoice",
     printLanguage: inv.printLanguage === "en" ? "en" : "cs",

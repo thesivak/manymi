@@ -1,12 +1,16 @@
 import crypto from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
-import { companies, invoiceItems, invoices, numberSequences, type Company } from "@/db/schema";
-import { todayIso } from "@/lib/domain/czech";
+import { apiKeys, companies, invoiceItems, invoices, numberSequences, type Company } from "@/db/schema";
+import { POST } from "@/app/api/mcp/route";
+import { addDaysIso, todayIso } from "@/lib/domain/czech";
 import { safeInvoiceFileStem } from "@/lib/pdf/invoice-pdf-loader";
 import { MCP_READ_TOOLS } from "@/lib/oauth-mcp";
-import { callMcpTool } from "../server";
+import { localTestDbEnabled } from "@/__tests__/helpers/local-test-db";
+import { MAX_MCP_RESPONSE_BYTES, mcpToolResponseBytes } from "../body";
+import { assertWithinMcpResponseBudget, type McpContent } from "../invoice-pdf";
+import { callMcpTool, generateApiKey } from "../server";
 
 type Content = Awaited<ReturnType<typeof callMcpTool>>["content"];
 
@@ -60,6 +64,21 @@ describe("get_invoice_pdf / list_invoices — validace argumentů (bez DB)", () 
     await expectToolError(company, "list_invoices", { status: "unpaid" }, /status/);
   });
 
+  it("rozpočet celé odpovědi: přesně na hranici projde, o bajt víc ne", () => {
+    const content = (blobChars: number): McpContent[] => [
+      { type: "text", text: "{}" },
+      { type: "resource", resource: { uri: "manymi://invoices/x/x.pdf", mimeType: "application/pdf", blob: "A".repeat(blobChars) } },
+    ];
+    const overhead = mcpToolResponseBytes(content(0));
+    const atLimit = content(MAX_MCP_RESPONSE_BYTES - overhead);
+    expect(mcpToolResponseBytes(atLimit)).toBe(MAX_MCP_RESPONSE_BYTES);
+    expect(() => assertWithinMcpResponseBudget(atLimit, "PDF")).not.toThrow();
+    const over = content(MAX_MCP_RESPONSE_BYTES - overhead + 1);
+    expect(() => assertWithinMcpResponseBudget(over, "PDF dokladu X")).toThrow(/PDF dokladu X je pro MCP příliš velké/);
+    // Rezerva pod limitem Vercelu 4,5 MB.
+    expect(MAX_MCP_RESPONSE_BYTES).toBeLessThanOrEqual(4_000_000);
+  });
+
   it("název souboru z čísla dokladu je bezpečný", () => {
     expect(safeInvoiceFileStem("2026-0017")).toBe("2026-0017");
     expect(safeInvoiceFileStem("FV/2026/č.5")).toBe("FV_2026_c_5");
@@ -69,156 +88,205 @@ describe("get_invoice_pdf / list_invoices — validace argumentů (bez DB)", () 
   });
 });
 
-describe("get_invoice_pdf a filtry list_invoices (Postgres)", () => {
-  const hasPg = Boolean(process.env.DATABASE_URL?.startsWith("postgres"));
+describe.skipIf(!localTestDbEnabled())("get_invoice_pdf a list_invoices proti izolovanému PostgreSQL", () => {
+  const year = Number(todayIso().slice(0, 4));
+  const today = todayIso();
+  const created: string[] = [];
 
-  it.skipIf(!hasPg)(
-    "vrátí PDF podle id i čísla jen v rámci firmy klíče a filtruje list_invoices v SQL",
-    async () => {
-      await ensureDatabaseReady();
-      const now = new Date().toISOString();
-      const year = Number(todayIso().slice(0, 4));
-      const companyA = `pdf-a-${crypto.randomUUID()}`;
-      const companyB = `pdf-b-${crypto.randomUUID()}`;
+  async function newCompany(ico: string): Promise<Company> {
+    await ensureDatabaseReady();
+    const now = new Date().toISOString();
+    const id = `pdf-${crypto.randomUUID()}`;
+    created.push(id);
+    await db.insert(companies).values({
+      id,
+      name: `PDF Test ${ico}`,
+      ico,
+      dic: `CZ${ico}`,
+      street: "Karlínské náměstí 12",
+      city: "Praha",
+      zip: "186 00",
+      registryNote: "Zapsána v OR u MS v Praze, oddíl C, vložka 123456",
+      vatPayer: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Stejný prefix pro faktury i zálohy: obě řady dají stejné číslo (PDF-<rok>-0001).
+    for (const docType of ["invoice", "proforma"]) {
+      await db.insert(numberSequences).values({
+        id: crypto.randomUUID(),
+        companyId: id,
+        docType,
+        name: docType,
+        prefix: "PDF-",
+        year,
+        nextNumber: 1,
+        padding: 4,
+        isDefault: true,
+        createdAt: now,
+      });
+    }
+    const [company] = await db.select().from(companies).where(eq(companies.id, id));
+    return company!;
+  }
+  async function newKey(companyId: string) {
+    const { rawKey, keyPrefix, keyHash } = generateApiKey();
+    await db.insert(apiKeys).values({
+      id: crypto.randomUUID(), companyId, name: "test", keyPrefix, keyHash, createdAt: new Date().toISOString(),
+    });
+    return rawKey;
+  }
+  /** Celá HTTP cesta /api/mcp: firmu určuje výhradně API klíč. */
+  async function http(key: string, name: string, args: Record<string, unknown>) {
+    const res = await POST(
+      new Request("https://app.manymi.cz/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "pdf-1", method: "tools/call", params: { name, arguments: args } }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const { result } = JSON.parse(raw) as { result: { isError?: boolean; content: Content } };
+    return { isError: Boolean(result.isError), content: result.content, rawBytes: Buffer.byteLength(raw) };
+  }
+  async function issue(company: Company, args: Record<string, unknown> = {}) {
+    const res = await callMcpTool(company, "create_invoice", {
+      customerName: "Odběratel s.r.o.",
+      customerStreet: "Jankovcova 1522/53",
+      customerCity: "Praha 7",
+      items: [{ description: "Konzultace", quantity: 3, unit: "den", unitPrice: 8000 }],
+      action: "issue",
+      ...args,
+    });
+    expect(res.isError, res.content[0].text).toBeFalsy();
+    return JSON.parse(res.content[0].text ?? "{}") as { id: string; number: string };
+  }
+  async function list(company: Company, args: Record<string, unknown>) {
+    const res = await callMcpTool(company, "list_invoices", args);
+    expect(res.isError, res.content[0].text).toBeFalsy();
+    return JSON.parse(res.content[0].text ?? "{}") as {
+      count: number;
+      invoices: Array<{ id: string; number: string; status: string } & Record<string, unknown>>;
+    };
+  }
+  const ids = async (company: Company, args: Record<string, unknown>) =>
+    (await list(company, args)).invoices.map((i) => i.id).sort();
+  const sorted = (...v: string[]) => [...v].sort();
 
-      try {
-        for (const [id, ico] of [
-          [companyA, "08765430"],
-          [companyB, "27082440"],
-        ] as const) {
-          await db.insert(companies).values({
-            id,
-            name: `PDF Test ${ico}`,
-            ico,
-            dic: `CZ${ico}`,
-            street: "Karlínské náměstí 12",
-            city: "Praha",
-            zip: "186 00",
-            registryNote: "Zapsána v OR u MS v Praze, oddíl C, vložka 123456",
-            vatPayer: true,
-            createdAt: now,
-            updatedAt: now,
-          });
-          await db.insert(numberSequences).values({
-            id: crypto.randomUUID(),
-            companyId: id,
-            docType: "invoice",
-            name: "Vydané faktury",
-            prefix: "PDF-",
-            year,
-            nextNumber: 1,
-            padding: 4,
-            isDefault: true,
-            createdAt: now,
-          });
-        }
-        const [a] = await db.select().from(companies).where(eq(companies.id, companyA));
-        const [b] = await db.select().from(companies).where(eq(companies.id, companyB));
+  afterAll(async () => {
+    for (const id of created) await db.delete(companies).where(eq(companies.id, id));
+  });
 
-        const create = async (args: Record<string, unknown>) => {
-          const res = await callMcpTool(a!, "create_invoice", {
-            customerName: "Odběratel s.r.o.",
-            customerStreet: "Jankovcova 1522/53",
-            customerCity: "Praha 7",
-            items: [{ description: "Konzultace", quantity: 3, unit: "den", unitPrice: 8000 }],
-            ...args,
-          });
-          expect(res.isError, res.content[0].text).toBeFalsy();
-          return JSON.parse(res.content[0].text ?? "{}") as { id: string; number: string };
-        };
-        const issued = await create({ action: "issue", duzp: `${year}-01-15` });
-        const issued2 = await create({ action: "issue", duzp: `${year}-02-10` });
-        const draft = await create({});
+  it("přes API klíč vrátí PDF jen vlastní firmy; stejné číslo ve dvou firmách i u dvou typů dokladu", async () => {
+    const a = await newCompany("08765430");
+    const b = await newCompany("27082440");
+    const keyA = await newKey(a.id);
+    const keyB = await newKey(b.id);
 
-        // Jednotka se uloží tak, jak přišla (bod 3b).
-        const [item] = await db.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, issued.id));
-        expect(item!.unit).toBe("den");
+    const invA = await issue(a, { duzp: `${year}-01-15` });
+    const proformaA = await issue(a, { docType: "proforma" });
+    const draftA = await callMcpTool(a, "create_invoice", {
+      customerName: "Koncept s.r.o.", customerCity: "Praha", items: [{ description: "X", unitPrice: 100 }],
+    });
+    const draftId = JSON.parse(draftA.content[0].text ?? "{}").id as string;
+    const invB = await issue(b);
+    expect(invA.number).toBe(`PDF-${year}-0001`);
+    expect(proformaA.number).toBe(invA.number);
+    expect(invB.number).toBe(invA.number);
 
-        // Podle id
-        const byId = await callMcpTool(a!, "get_invoice_pdf", { id: issued.id });
-        expect(byId.isError).toBeFalsy();
-        const pdf = pdfFrom(byId.content);
-        expect(pdf.bytes.subarray(0, 4).toString("latin1")).toBe("%PDF");
-        expect(pdf.resource.mimeType).toBe("application/pdf");
-        expect(pdf.meta).toMatchObject({
-          id: issued.id,
-          number: issued.number,
-          docType: "invoice",
-          status: "issued",
-          total: 29040,
-          currency: "CZK",
-          filename: `${issued.number}.pdf`,
-          sizeBytes: pdf.bytes.byteLength,
-        });
-        expect(pdf.resource.uri).toContain(`${issued.number}.pdf`);
+    // Jednotka se uloží tak, jak přišla (bod 3b).
+    const [item] = await db.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, invA.id));
+    expect(item!.unit).toBe("den");
 
-        // Podle čísla
-        const byNumber = await callMcpTool(a!, "get_invoice_pdf", { number: issued2.number });
-        expect(byNumber.isError).toBeFalsy();
-        const pdf2 = pdfFrom(byNumber.content);
-        expect(pdf2.meta.id).toBe(issued2.id);
-        expect(pdf2.bytes.subarray(0, 4).toString("latin1")).toBe("%PDF");
+    // Podle id přes HTTP
+    const byId = await http(keyA, "get_invoice_pdf", { id: invA.id });
+    expect(byId.isError).toBe(false);
+    const pdf = pdfFrom(byId.content);
+    expect(pdf.bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(pdf.resource.mimeType).toBe("application/pdf");
+    expect(pdf.meta).toMatchObject({
+      id: invA.id, number: invA.number, docType: "invoice", status: "issued",
+      total: 29040, currency: "CZK", filename: `${invA.number}.pdf`, sizeBytes: pdf.bytes.byteLength,
+    });
+    expect(byId.rawBytes).toBeLessThanOrEqual(MAX_MCP_RESPONSE_BYTES);
 
-        // Koncept: PDF jako v aplikaci (s vodotiskem), status draft
-        const draftPdf = pdfFrom((await callMcpTool(a!, "get_invoice_pdf", { id: draft.id })).content);
-        expect(draftPdf.meta.status).toBe("draft");
-        expect(draftPdf.bytes.subarray(0, 4).toString("latin1")).toBe("%PDF");
+    // Stejné číslo u faktury i zálohy: bez docType chyba, s docType správný doklad
+    const ambiguous = await http(keyA, "get_invoice_pdf", { number: invA.number });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.content[0].text).toMatch(/více dokladům \((invoice, proforma|proforma, invoice)\)/);
+    const proformaPdf = await http(keyA, "get_invoice_pdf", { number: invA.number, docType: "proforma" });
+    expect(pdfFrom(proformaPdf.content).meta).toMatchObject({ id: proformaA.id, docType: "proforma" });
 
-        // Cizí firma: stejné „nenalezeno“ jako u neexistujícího dokladu
-        await expectToolError(b!, "get_invoice_pdf", { id: issued.id }, /^Doklad nebyl nalezen\.$/);
-        await expectToolError(b!, "get_invoice_pdf", { number: issued.number }, /^Doklad nebyl nalezen\.$/);
-        await expectToolError(a!, "get_invoice_pdf", { id: crypto.randomUUID() }, /^Doklad nebyl nalezen\.$/);
+    // Firma B se stejným číslem dostane svůj doklad, ne doklad firmy A
+    const bByNumber = await http(keyB, "get_invoice_pdf", { number: invB.number });
+    expect(pdfFrom(bByNumber.content).meta.id).toBe(invB.id);
 
-        // list_invoices: datum vystavení posuneme přímo v DB, ať rozsah něco odfiltruje.
-        await db
-          .update(invoices)
-          .set({ issueDate: `${year}-01-20` })
-          .where(and(eq(invoices.companyId, companyA), eq(invoices.id, issued.id)));
-        const list = async (args: Record<string, unknown>) => {
-          const res = await callMcpTool(a!, "list_invoices", args);
-          expect(res.isError, res.content[0].text).toBeFalsy();
-          const body = JSON.parse(res.content[0].text ?? "{}") as {
-            invoices: Array<{ id: string; status: string; subtotal: number; total: number; currency: string }>;
-          };
-          return body.invoices.map((i) => i.id).sort();
-        };
-        const sorted = (...ids: string[]) => [...ids].sort();
+    // Cizí id: stejná hláška jako neexistující doklad
+    for (const args of [{ id: invA.id }, { id: proformaA.id }, { id: crypto.randomUUID() }]) {
+      const res = await http(keyB, "get_invoice_pdf", args);
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toBe("Doklad nebyl nalezen.");
+    }
 
-        expect(await list({})).toEqual(sorted(issued.id, issued2.id, draft.id));
-        expect(await list({ status: "draft" })).toEqual([draft.id]);
-        expect(await list({ status: "issued" })).toEqual(sorted(issued.id, issued2.id));
-        expect(await list({ status: "sent" })).toEqual(sorted(issued.id, issued2.id));
-        expect(await list({ status: "paid" })).toEqual([]);
-        expect(await list({ status: "cancelled" })).toEqual([]);
-        expect(await list({ issueDateFrom: `${year}-01-20`, issueDateTo: `${year}-01-20` })).toEqual([
-          issued.id,
-        ]);
-        expect(await list({ issueDateTo: `${year}-01-19` })).toEqual([]);
-        expect(await list({ duzpFrom: `${year}-02-01`, duzpTo: `${year}-02-28`, status: "issued" })).toEqual([
-          issued2.id,
-        ]);
-        expect(await list({ duzpFrom: `${year}-01-15`, duzpTo: `${year}-01-15` })).toEqual([issued.id]);
+    // Koncept: PDF jako v aplikaci (vodotisk), status draft
+    const draftPdf = pdfFrom((await http(keyA, "get_invoice_pdf", { id: draftId })).content);
+    expect(draftPdf.meta.status).toBe("draft");
+    expect(draftPdf.bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
 
-        // Měnová pole: subtotal/total v měně dokladu, *Czk v Kč (u CZK shodné)
-        const full = JSON.parse(
-          (await callMcpTool(a!, "list_invoices", { status: "issued" })).content[0].text ?? "{}",
-        ) as { invoices: Array<Record<string, unknown>> };
-        expect(full.invoices[0]).toMatchObject({
-          currency: "CZK",
-          subtotal: 24000,
-          vatTotal: 5040,
-          total: 29040,
-          totalCzk: 29040,
-        });
+    // Neplatný klíč se k nástroji vůbec nedostane
+    const bad = await POST(
+      new Request("https://app.manymi.cz/api/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer mnm_live_neplatny" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_invoice_pdf", arguments: { id: invA.id } } }),
+      }),
+    );
+    expect(bad.status).toBe(401);
+  }, 60000);
 
-        // Firma B nevidí nic z firmy A
-        const other = JSON.parse((await callMcpTool(b!, "list_invoices", {})).content[0].text ?? "{}");
-        expect(other.count).toBe(0);
-      } finally {
-        await db.delete(companies).where(eq(companies.id, companyA));
-        await db.delete(companies).where(eq(companies.id, companyB));
-      }
-    },
-    30000,
-  );
+  it("list_invoices: stavy sent/partial/overdue/paid/cancelled, data, hledání a limit", async () => {
+    const c = await newCompany("25596641");
+    const sent = await issue(c, { duzp: `${year}-01-15`, customerName: "Alfa s.r.o." });
+    const partial = await issue(c, { duzp: `${year}-02-10`, customerName: "Beta s.r.o." });
+    const paid = await issue(c, { customerName: "Gama s.r.o." });
+    const overdue = await issue(c, { customerName: "Delta s.r.o." });
+    const cancelled = await issue(c, { customerName: "Epsilon s.r.o." });
+    const draftRes = await callMcpTool(c, "create_invoice", {
+      customerName: "Koncept s.r.o.", customerCity: "Praha", items: [{ description: "X", unitPrice: 100 }],
+    });
+    const draft = JSON.parse(draftRes.content[0].text ?? "{}").id as string;
+
+    expect((await callMcpTool(c, "record_payment", { invoiceId: partial.id, amount: 1000 })).isError).toBeFalsy();
+    expect((await callMcpTool(c, "record_payment", { invoiceId: paid.id, amount: 29040 })).isError).toBeFalsy();
+    await db.update(invoices).set({ dueDate: addDaysIso(today, -5) }).where(and(eq(invoices.companyId, c.id), eq(invoices.id, overdue.id)));
+    await db.update(invoices).set({ status: "cancelled" }).where(and(eq(invoices.companyId, c.id), eq(invoices.id, cancelled.id)));
+    await db.update(invoices).set({ issueDate: `${year}-01-20` }).where(and(eq(invoices.companyId, c.id), eq(invoices.id, sent.id)));
+
+    const issuedAll = sorted(sent.id, partial.id, paid.id, overdue.id);
+    expect(await ids(c, {})).toEqual(sorted(...issuedAll, cancelled.id, draft));
+    expect(await ids(c, { status: "draft" })).toEqual([draft]);
+    expect(await ids(c, { status: "issued" })).toEqual(issuedAll);
+    expect(await ids(c, { status: "cancelled" })).toEqual([cancelled.id]);
+    expect(await ids(c, { status: "sent" })).toEqual([sent.id]);
+    expect(await ids(c, { status: "partial" })).toEqual([partial.id]);
+    expect(await ids(c, { status: "paid" })).toEqual([paid.id]);
+    expect(await ids(c, { status: "overdue" })).toEqual([overdue.id]);
+
+    expect(await ids(c, { issueDateFrom: `${year}-01-20`, issueDateTo: `${year}-01-20` })).toEqual([sent.id]);
+    expect(await ids(c, { issueDateTo: `${year}-01-19` })).toEqual([]);
+    expect(await ids(c, { duzpFrom: `${year}-02-01`, duzpTo: `${year}-02-28`, status: "partial" })).toEqual([partial.id]);
+    expect(await ids(c, { duzpFrom: `${year}-02-01`, duzpTo: `${year}-02-28`, status: "paid" })).toEqual([]);
+    expect(await ids(c, { duzpFrom: `${year}-01-15`, duzpTo: `${year}-01-15` })).toEqual([sent.id]);
+
+    // Hledání a limit se kombinují s filtry
+    expect(await ids(c, { search: "beta" })).toEqual([partial.id]);
+    expect(await ids(c, { search: "s.r.o.", status: "issued", limit: 2 })).toHaveLength(2);
+    const limited = await list(c, { status: "issued", limit: 3 });
+    expect(limited.count).toBe(3);
+
+    // Měnová pole: subtotal/total v měně dokladu, *Czk v Kč (u CZK shodné)
+    const [row] = (await list(c, { status: "paid" })).invoices;
+    expect(row).toMatchObject({ currency: "CZK", subtotal: 24000, vatTotal: 5040, total: 29040, totalCzk: 29040, status: "paid" });
+  }, 60000);
 });
