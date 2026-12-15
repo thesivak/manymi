@@ -98,7 +98,7 @@ const SIVAK = {
 
 async function call(company: Company, name: string, args: Json = {}): Promise<{ error?: string; data: Json }> {
   const res = await callMcpTool(company, name, args);
-  const text = res.content[0].text;
+  const text = res.content[0].text ?? "";
   return res.isError ? { error: text, data: {} } : { data: JSON.parse(text) };
 }
 

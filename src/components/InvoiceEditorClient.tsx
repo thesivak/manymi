@@ -90,6 +90,8 @@ interface CatalogOption {
   name: string;
   unit: string;
   unitPriceMinor: number;
+  /** Měna ceny v ceníku (cena se do položky přebírá číselně, bez přepočtu). */
+  currency?: string;
   priceType: string;
   vatRate: number;
 }
@@ -1827,7 +1829,7 @@ export function InvoiceEditorClient({
                       <SelectItem value={NONE}>+ Přidat z ceníku…</SelectItem>
                       {catalogItems.map((cat) => (
                         <SelectItem key={cat.id} value={cat.id}>
-                          {cat.name} ({formatCzk(cat.unitPriceMinor)})
+                          {cat.name} ({formatCzk(cat.unitPriceMinor, { currency: cat.currency })})
                         </SelectItem>
                       ))}
                     </SelectContent>

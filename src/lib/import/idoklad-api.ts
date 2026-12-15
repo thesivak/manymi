@@ -2,6 +2,7 @@ import {
   czechAccountToIban,
   DEFAULT_NUMBER_PATTERN,
   extractVariableSymbol,
+  isRealIsoDate,
   todayIso,
   type NumberPattern,
 } from "@/lib/domain/czech";
@@ -437,6 +438,34 @@ function mapIdokladAddressToParty(
   };
 }
 
+/** iDoklad posílá chybějící datum jako 0001-01-01 nebo 1753-01-01 (minimum SQL Serveru). */
+function isIdokladEmptyDate(s: string): boolean {
+  return !s || s.startsWith("0001") || s.startsWith("1753");
+}
+
+/**
+ * Skutečné datum z iDokladu, nebo null. `normalizeDateIso` by z prázdné, nečitelné nebo
+ * neexistující hodnoty (2025-02-30) udělal dnešek, tj. datum importu.
+ */
+export function idokladDateOrNull(raw: unknown): string | null {
+  const s = str(raw);
+  if (isIdokladEmptyDate(s)) return null;
+  const iso = normalizeDateIso(s, "");
+  return iso && isRealIsoDate(iso) ? iso : null;
+}
+
+/**
+ * Datum úhrady dokladu z hlavičky: skutečné `DateOfPayment`; když chybí úplně, plně uhrazený
+ * doklad dostane jako dosud datum vystavení. Vyplněná, ale neplatná hodnota dává null
+ * (raději „uhrazeno“ bez data než datum odvozené z nesmyslu nebo dne importu).
+ */
+function idokladHeaderPaidAt(raw: unknown, fullyPaidFallback: string | null): string | null {
+  // fullyPaidFallback musí být skutečné datum ze zdroje (idokladDateOrNull), nikdy dnešek.
+  const s = str(raw);
+  if (isIdokladEmptyDate(s)) return fullyPaidFallback;
+  return idokladDateOrNull(s);
+}
+
 function mapIdokladLineItems(rawItems: Rec[]): ImportLineItem[] {
   const result: ImportLineItem[] = [];
   for (const it of rawItems) {
@@ -472,6 +501,82 @@ function mapIdokladLineItems(rawItems: Rec[]): ImportLineItem[] {
     });
   }
   return result;
+}
+
+interface UndatedIdokladPayment {
+  id: number;
+  documentNumber: string;
+  invoiceExternalId: string | null;
+  direction: "in" | "out";
+  amountMinor: number;
+  currency: string;
+}
+
+/**
+ * Platby bez data úhrady se nezakládají jako samostatné úhrady (dostaly by datum importu), ale
+ * jejich částka se nesmí ztratit. Uhrazená částka dokladu z hlavičky (`TotalPaid`) se proto
+ * zvýší na součet doložených plateb (datovaných i bez data), pokud ho ještě nepokrývá. Runner
+ * z rozdílu oproti importovaným úhradám udělá historický zůstatek dokladu; jeho datum zůstane
+ * prázdné, pokud iDoklad neposlal skutečné datum úhrady dokladu.
+ */
+function applyUndatedPayments(params: {
+  invoices: ImportInvoice[];
+  payments: ImportPayment[];
+  undatedPayments: UndatedIdokladPayment[];
+  salesPaidAtFromSource: ReadonlySet<string>;
+  warnings: string[];
+}): ImportPayment[] {
+  const { invoices, payments, undatedPayments, salesPaidAtFromSource, warnings } = params;
+  const byExternalId = new Map(invoices.map((inv) => [inv.externalId, inv]));
+  const undatedByInvoice = new Map<string, UndatedIdokladPayment[]>();
+  for (const up of undatedPayments) {
+    const label = `Platba #${up.id}${up.documentNumber ? ` k dokladu ${up.documentNumber}` : ""}`;
+    const inv = up.invoiceExternalId ? byExternalId.get(up.invoiceExternalId) : undefined;
+    if (!inv) {
+      warnings.push(`${label} nemá v iDokladu platné datum úhrady a nepatří k importovanému dokladu, proto se neimportovala.`);
+      continue;
+    }
+    if (up.currency !== inv.currency) {
+      warnings.push(
+        `${label} nemá v iDokladu platné datum úhrady a je v jiné měně (${up.currency}) než doklad (${inv.currency}), proto se neimportovala.`,
+      );
+      continue;
+    }
+    warnings.push(
+      `${label} nemá v iDokladu platné datum úhrady: její částka se započítala do uhrazené částky dokladu bez data úhrady.`,
+    );
+    const list = undatedByInvoice.get(inv.externalId) ?? [];
+    list.push(up);
+    undatedByInvoice.set(inv.externalId, list);
+  }
+
+  const dropDated = new Set<string>();
+  for (const [externalId, undated] of undatedByInvoice) {
+    const inv = byExternalId.get(externalId)!;
+    const primary = inv.totalMinor < 0 ? "out" : "in";
+    const net = (list: Array<{ direction: string; amountMinor: number; currency: string }>) =>
+      list
+        .filter((x) => x.currency === inv.currency)
+        .reduce((sum, x) => sum + (x.direction === primary ? x.amountMinor : -x.amountMinor), 0);
+    const dated = payments.filter((p) => p.invoiceExternalId === externalId && p.currency === inv.currency);
+    const netDated = net(dated);
+    const documented = Math.min(Math.abs(inv.totalMinor), Math.max(0, netDated + net(undated)));
+    if (documented > Math.abs(inv.paidMinor)) {
+      inv.paidMinor = inv.totalMinor < 0 ? -documented : documented;
+      if (!salesPaidAtFromSource.has(externalId)) inv.paidAt = null;
+    }
+    // Historický zůstatek dokladu nemůže být záporný: kdyby datované úhrady převyšovaly uhrazenou
+    // částku (nedatovaná vratka), runner by z nich spočítal víc, než je doložené. Datované úhrady
+    // tohoto dokladu proto vstoupí jen do uhrazené částky dokladu, ne jako samostatné úhrady.
+    if (netDated > Math.abs(inv.paidMinor) && dated.length > 0) {
+      for (const p of dated) dropDated.add(p.externalId);
+      if (!salesPaidAtFromSource.has(externalId)) inv.paidAt = null;
+      warnings.push(
+        `Doklad ${inv.number}: kvůli vratce bez data úhrady se jeho úhrady (${dated.length}) neimportovaly samostatně; uhrazená částka dokladu ${(Math.abs(inv.paidMinor) / 100).toLocaleString("cs-CZ")} ${inv.currency} zůstává podle iDokladu.`,
+      );
+    }
+  }
+  return payments.filter((p) => !dropDated.has(p.externalId));
 }
 
 export interface RawIdokladApiDump {
@@ -805,6 +910,8 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     taxDocsByProformaId.set(pfId, list);
   }
 
+  /** Doklady, jejichž datum úhrady pochází přímo z iDokladu (ne z náhrady). */
+  const salesPaidAtFromSource = new Set<string>();
   const mapSalesDocument = (
     raw: Rec,
     docType: ImportInvoice["docType"],
@@ -1177,13 +1284,13 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     if ((docType === "sales_receipt" || docType === "tax_document") && paidMinor === 0) {
       paidMinor = totalMinor;
     }
-    const paidAtRaw = str(raw.DateOfPayment);
-    const paidAt =
-      paidAtRaw && !paidAtRaw.startsWith("0001") && !paidAtRaw.startsWith("1753")
-        ? normalizeDateIso(paidAtRaw)
-        : paidMinor >= totalMinor && totalMinor > 0
-          ? issueDate
-          : null;
+    const sourcePaidAt = idokladDateOrNull(raw.DateOfPayment);
+    if (sourcePaidAt) salesPaidAtFromSource.add(`${extPrefix}:${id}`);
+    const paidAt = idokladHeaderPaidAt(
+      raw.DateOfPayment,
+      // Náhrada jen skutečným datem vystavení ze zdroje (normalizeDateIso by dal den importu).
+      paidMinor >= totalMinor && totalMinor > 0 ? idokladDateOrNull(raw.DateOfIssue) : null,
+    );
 
     const tags = asArr(raw.Tags)
       .map((t) => str(t.Name ?? t))
@@ -1401,27 +1508,47 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
   });
 
   // 8. Issued document payments (jednotný iDoklad DocumentType enum)
-  const payments: ImportPayment[] = dump.issuedPayments.map((p, idx) => {
+  const undatedPayments: UndatedIdokladPayment[] = [];
+  const payments: ImportPayment[] = dump.issuedPayments.flatMap((p, idx): ImportPayment[] => {
     const id = num(p.Id, idx + 1);
     const prices = asRec(p.Prices);
     const docTypeCode = num(p.DocumentType, 0);
     const invoiceId = num(p.InvoiceId, 0);
     const pairedRef = mapIdokladPairedExternalRef(docTypeCode, invoiceId, { salesOnly: true });
     const rawAmountMinor = toMinor(prices.PaymentAmount ?? p.PaymentAmount ?? 0);
-    return {
+    // Bez skutečného data úhrady platbu nezakládáme: dřív dostala datum importu a doklad pak
+    // ukazoval „uhrazeno <den importu>“. Uhrazenost dokladu zůstává podle iDokladu (TotalPaid).
+    const direction = docTypeCode === 3 || rawAmountMinor < 0 ? "out" : "in";
+    const currency = currenciesById.get(num(p.CurrencyId, 1)) ?? "CZK";
+    const paidAt = idokladDateOrNull(p.DateOfPayment);
+    if (!paidAt) {
+      // Částku nezahodíme: připíše se k uhrazené částce dokladu (historický zůstatek bez data).
+      undatedPayments.push({
+        id,
+        documentNumber: str(p.InvoiceDocumentNumber),
+        invoiceExternalId: pairedRef.invoiceExternalId,
+        direction,
+        amountMinor: Math.abs(rawAmountMinor),
+        currency,
+      });
+      return [];
+    }
+    return [{
       externalId: `payment:${id}`,
-      direction: docTypeCode === 3 || rawAmountMinor < 0 ? "out" : "in",
+      direction,
       amountMinor: Math.abs(rawAmountMinor),
-      currency: currenciesById.get(num(p.CurrencyId, 1)) ?? "CZK",
-      paidAt: normalizeDateIso(p.DateOfPayment),
+      currency,
+      paidAt,
       method:
         paymentOptionsById.get(num(p.PaymentOptionId, 0)) ??
         mapPaymentMethod(p.PaymentOptionId),
       variableSymbol: extractVariableSymbol(str(p.InvoiceDocumentNumber)),
       note: str(p.InvoiceDocumentNumber ? `Úhrada dokladu ${p.InvoiceDocumentNumber}` : ""),
       invoiceExternalId: pairedRef.invoiceExternalId,
-    };
+    }];
   });
+
+  const keptPayments = applyUndatedPayments({ invoices, payments, undatedPayments, salesPaidAtFromSource, warnings });
 
   // 9. Purchases (ReceivedInvoices + ReceivedReceipts)
   const mapPurchaseDoc = (raw: Rec, docType: "received_invoice" | "receipt", idx: number): ImportPurchase => {
@@ -1445,13 +1572,11 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     const paymentStatus = num(raw.PaymentStatus, 0);
     let paidMinor = toMinor(prices.TotalPaid ?? 0);
     if (paidMinor === 0 && (paymentStatus === 1 || docType === "receipt")) paidMinor = totalMinor;
-    const paidAtRaw = str(raw.DateOfPayment);
-    const paidAt =
-      paidAtRaw && !paidAtRaw.startsWith("0001") && !paidAtRaw.startsWith("1753")
-        ? normalizeDateIso(paidAtRaw)
-        : paidMinor >= totalMinor && totalMinor > 0
-          ? issueDate
-          : null;
+    const paidAt = idokladHeaderPaidAt(
+      raw.DateOfPayment,
+      // Náhrada jen skutečným datem vystavení ze zdroje (normalizeDateIso by dal den importu).
+      paidMinor >= totalMinor && totalMinor > 0 ? idokladDateOrNull(raw.DateOfIssue) : null,
+    );
 
     const purCurrency = currenciesById.get(num(raw.CurrencyId, 1)) ?? "CZK";
     const purExRate = raw.ExchangeRate != null ? num(raw.ExchangeRate, 0) : 0;
@@ -1648,7 +1773,7 @@ export function mapIdokladApiDataToBundle(dump: RawIdokladApiDump): ManymiImport
     catalogItems,
     invoices,
     recurringInvoices,
-    payments,
+    payments: keptPayments,
     purchases,
     bankTransactions,
     cashRegisters,

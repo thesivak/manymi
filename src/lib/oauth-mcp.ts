@@ -46,6 +46,7 @@ export const MCP_READ_TOOLS = new Set([
   "get_dashboard_summary",
   "list_invoices",
   "get_invoice",
+  "get_invoice_pdf",
   "list_contacts",
   "lookup_ares",
   "list_received_invoices",

@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { MAX_MCP_BODY_BYTES, readBodyWithLimit } from "@/lib/mcp/body";
+import {
+  isValidJsonRpcId,
+  MAX_MCP_BODY_BYTES,
+  readBodyWithLimit,
+  serializeMcpResponse,
+} from "@/lib/mcp/body";
 import { MCP_BEARER_CHALLENGE } from "@/lib/mcp/connect";
 import { reportInternalError } from "@/lib/mcp/db-error";
 import { authenticateMcpBearer, handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_TOOLS } from "@/lib/mcp/server";
@@ -32,8 +37,7 @@ function parseJson(raw: string): unknown {
 async function readRequestId(req: Request): Promise<JsonRpcId> {
   const raw = await readBodyWithLimit(req, MAX_MCP_BODY_BYTES).catch(() => null);
   const id = raw ? (parseJson(raw) as { id?: unknown } | null)?.id : null;
-  if (typeof id === "number") return id;
-  return typeof id === "string" && id.length <= 128 ? id : null;
+  return isValidJsonRpcId(id) && id !== undefined ? id : null;
 }
 
 export async function GET(req: Request) {
@@ -89,9 +93,16 @@ export async function POST(req: Request) {
   if (!body || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return jsonRpcError(400, -32600, "Invalid JSON-RPC 2.0 request.");
   }
+  if (!isValidJsonRpcId(body.id)) {
+    return jsonRpcError(400, -32600, "Neplatné id požadavku (číslo, null, nebo text nejvýše 128 znaků).");
+  }
   const response = await handleMcpJsonRpc(apiKey.company, body);
   if (response === null) {
     return new NextResponse(null, { status: 202 });
   }
-  return NextResponse.json(response);
+  // Velikost se měří na skutečně odesílaných bajtech (limit odpovědi Vercelu 4,5 MB).
+  return new NextResponse(serializeMcpResponse(response), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
 }

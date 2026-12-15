@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   apiKeys,
@@ -36,6 +36,7 @@ import { createOrIssueDocument } from "@/lib/domain/documents";
 import type { VatRegime } from "@/lib/domain/tax";
 import { reportDatabaseError } from "./db-error";
 import { RECEIVED_INVOICE_TOOLS, receivedInvoiceTool } from "./received-invoices";
+import { getInvoicePdf, INVOICE_PDF_TOOL, McpContentResult, type McpContent } from "./invoice-pdf";
 
 const VAT_REGIMES = [
   "domestic",
@@ -95,6 +96,24 @@ export async function authenticateMcpBearer(
   return { company: match.company, apiKeyId: match.keyId };
 }
 
+/**
+ * Filtr stavu v list_invoices. `draft` / `issued` / `cancelled` jsou uložené hodnoty
+ * `invoices.status`; `sent` / `partial` / `overdue` / `paid` jsou odvozené stavy vystaveného
+ * dokladu (deriveInvoiceStatus — závisí na úhradách, splatnosti a typu dokladu).
+ */
+const LIST_STATUSES = [
+  "all",
+  "draft",
+  "issued",
+  "cancelled",
+  "sent",
+  "partial",
+  "overdue",
+  "paid",
+] as const;
+type ListStatus = (typeof LIST_STATUSES)[number];
+const DERIVED_ISSUED_STATUSES: ReadonlySet<ListStatus> = new Set(["sent", "partial", "overdue", "paid"]);
+
 export interface McpToolDef {
   name: string;
   description: string;
@@ -115,15 +134,24 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "list_invoices",
     description:
-      "Vypíše vydané faktury a koncepty firmy. Umožňuje filtrovat podle stavu (draft, sent, partial, overdue, paid, cancelled) a hledat podle čísla, odběratele nebo IČO.",
+      "Vypíše vydané doklady a koncepty firmy (nejnovější první). Filtry: status, rozsah data vystavení (issueDateFrom/issueDateTo) a DUZP (duzpFrom/duzpTo), " +
+      "vše ve tvaru YYYY-MM-DD včetně obou mezí, a textové hledání podle čísla, odběratele nebo IČO. " +
+      "Částky subtotal/vatTotal/total/paid/remaining jsou v měně dokladu (currency); totalCzk/paidCzk/remainingCzk jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (u CZK shodné, u cizí měny bez platného kurzu 0). " +
+      "Status v odpovědi je odvozený stav (draft, sent, partial, overdue, paid, cancelled).",
     inputSchema: {
       type: "object",
       properties: {
         status: {
           type: "string",
-          enum: ["all", "draft", "sent", "partial", "overdue", "paid", "cancelled"],
-          description: "Filtr stavu faktury (výchozí: all).",
+          enum: [...LIST_STATUSES],
+          description:
+            "Filtr stavu (výchozí all). Uložené stavy: draft = koncept, issued = vystavený (jakkoli uhrazený), cancelled = stornovaný. " +
+            "Odvozené stavy vystavených dokladů: sent = čeká na úhradu, partial = částečně uhrazený, overdue = po splatnosti, paid = uhrazený.",
         },
+        issueDateFrom: { type: "string", format: "date", description: "Datum vystavení od (YYYY-MM-DD, včetně)." },
+        issueDateTo: { type: "string", format: "date", description: "Datum vystavení do (YYYY-MM-DD, včetně)." },
+        duzpFrom: { type: "string", format: "date", description: "DUZP od (YYYY-MM-DD, včetně)." },
+        duzpTo: { type: "string", format: "date", description: "DUZP do (YYYY-MM-DD, včetně)." },
         search: {
           type: "string",
           description: "Textové hledání v čísle dokladu, názvu odběratele nebo IČO.",
@@ -132,7 +160,7 @@ export const MCP_TOOLS: McpToolDef[] = [
           type: "integer",
           minimum: 1,
           maximum: 100,
-          description: "Maximální počet vrácených faktur (výchozí: 25).",
+          description: "Maximální počet vrácených dokladů (výchozí: 25).",
         },
       },
       additionalProperties: false,
@@ -141,7 +169,9 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "get_invoice",
     description:
-      "Vrátí kompletní detail jedné faktury podle ID nebo čísla faktury (položky, součty, odběratel, SPAYD QR řetězec, historie úhrad a cesta k PDF).",
+      "Vrátí kompletní detail jedné faktury podle ID nebo čísla faktury (položky včetně jednotky, součty, odběratel, SPAYD QR řetězec, historie úhrad a cesta k PDF; PDF samotné vrací get_invoice_pdf). " +
+      "Částky subtotal/vatTotal/total/paid/remaining (a u položek unitPrice/subtotal, u úhrad amount) jsou v měně dokladu (currency). " +
+      "Pole s příponou Czk jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (exchangeRate za exchangeRateAmount jednotek měny); u CZK dokladů jsou shodná, u cizí měny bez platného kurzu 0.",
     inputSchema: {
       type: "object",
       properties: {
@@ -164,10 +194,12 @@ export const MCP_TOOLS: McpToolDef[] = [
       additionalProperties: false,
     },
   },
+  INVOICE_PDF_TOOL,
   {
     name: "create_invoice",
     description:
-      "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR.",
+      "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR. " +
+      "Ve výsledku je total v měně dokladu (currency) a totalCzk přepočtený do Kč kurzem dokladu.",
     inputSchema: {
       type: "object",
       required: ["items"],
@@ -256,7 +288,11 @@ export const MCP_TOOLS: McpToolDef[] = [
             properties: {
               description: { type: "string" },
               quantity: { type: "number", description: "Množství (výchozí 1)." },
-              unit: { type: "string", description: "Jednotka (výchozí ks)." },
+              unit: {
+                type: "string",
+                description:
+                  "Měrná jednotka, jak se vytiskne na faktuře (např. ks, hod, den, měs, km). Bez zadání ks — u služeb ji proto uveďte.",
+              },
               unitPrice: {
                 type: "number",
                 minimum: 0,
@@ -278,7 +314,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "record_payment",
     description:
-      "Zapíše plnou nebo částečnou úhradu k vystavené faktuře (podle invoiceId nebo čísla faktury). Částka musí být kladná, nesmí překročit zbývající dlužnou částku a musí být v měně faktury.",
+      "Zapíše plnou nebo částečnou úhradu k vystavené faktuře (podle invoiceId nebo čísla faktury). Částka musí být kladná, nesmí překročit zbývající dlužnou částku a musí být v měně faktury. " +
+      "Ve výsledku jsou paidAmount/remainingAmount v měně faktury (currency), paidCzk/remainingCzk přepočtené do Kč uloženým kurzem.",
     inputSchema: {
       type: "object",
       properties: {
@@ -357,9 +394,10 @@ export async function callMcpTool(
   company: Company,
   name: string,
   args: Record<string, unknown> = {},
-): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+): Promise<{ content: McpContent[]; isError?: boolean }> {
   try {
     const result = await executeMcpTool(company, name, args);
+    if (result instanceof McpContentResult) return { content: result.content };
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
     };
@@ -378,8 +416,6 @@ export async function callMcpTool(
   }
 }
 
-const LIST_STATUSES = ["all", "draft", "sent", "partial", "overdue", "paid", "cancelled"] as const;
-type ListStatus = (typeof LIST_STATUSES)[number];
 const CREATE_ACTIONS = ["draft", "issue"] as const;
 const VAT_MODES = ["standard", "reverse_charge", "non_vat"] as const;
 const PAYMENT_METHODS = ["bank_transfer", "cash", "card"] as const;
@@ -423,6 +459,15 @@ function optionalInteger(
   if (v === undefined) return undefined;
   if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
     throw new Error(`Argument ${key} musí být celé číslo v rozsahu ${min}–${max}.`);
+  }
+  return v;
+}
+
+function optionalIsoDate(args: Record<string, unknown>, key: string): string | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !isRealIsoDate(v)) {
+    throw new Error(`Argument ${key} musí být platné datum ve tvaru YYYY-MM-DD.`);
   }
   return v;
 }
@@ -535,10 +580,38 @@ async function executeMcpTool(
         limit = args.limit;
       }
 
+      const issueDateFrom = optionalIsoDate(args, "issueDateFrom");
+      const issueDateTo = optionalIsoDate(args, "issueDateTo");
+      const duzpFrom = optionalIsoDate(args, "duzpFrom");
+      const duzpTo = optionalIsoDate(args, "duzpTo");
+      if (issueDateFrom && issueDateTo && issueDateFrom > issueDateTo) {
+        throw new Error("issueDateFrom nesmí být později než issueDateTo.");
+      }
+      if (duzpFrom && duzpTo && duzpFrom > duzpTo) {
+        throw new Error("duzpFrom nesmí být později než duzpTo.");
+      }
+
+      // Uložený stav a rozsahy dat filtruje SQL; odvozené stavy (sent/partial/overdue/paid)
+      // se dopočítají níže stejnou funkcí jako v aplikaci, SQL je jen zúží na vystavené doklady.
+      const storedStatus =
+        statusFilter === "all"
+          ? undefined
+          : DERIVED_ISSUED_STATUSES.has(statusFilter)
+            ? "issued"
+            : statusFilter;
       const rows = await db
         .select()
         .from(invoices)
-        .where(eq(invoices.companyId, company.id))
+        .where(
+          and(
+            eq(invoices.companyId, company.id),
+            ...(storedStatus ? [eq(invoices.status, storedStatus)] : []),
+            ...(issueDateFrom ? [gte(invoices.issueDate, issueDateFrom)] : []),
+            ...(issueDateTo ? [lte(invoices.issueDate, issueDateTo)] : []),
+            ...(duzpFrom ? [gte(invoices.duzp, duzpFrom)] : []),
+            ...(duzpTo ? [lte(invoices.duzp, duzpTo)] : []),
+          ),
+        )
         .orderBy(desc(invoices.issueDate), desc(invoices.createdAt));
 
       const mapped = rows
@@ -569,6 +642,8 @@ async function executeMcpTool(
             issueDate: inv.issueDate,
             duzp: inv.duzp,
             dueDate: inv.dueDate,
+            subtotal: inv.subtotalMinor / 100,
+            vatTotal: inv.vatTotalMinor / 100,
             total: inv.totalMinor / 100,
             paid: inv.paidMinor / 100,
             remaining: derived.remainingMinor / 100,
@@ -584,7 +659,7 @@ async function executeMcpTool(
           };
         })
         .filter((r) => {
-          if (statusFilter !== "all" && r.status !== statusFilter) return false;
+          if (DERIVED_ISSUED_STATUSES.has(statusFilter) && r.status !== statusFilter) return false;
           if (!search) return true;
           return (
             r.number.toLowerCase().includes(search) ||
@@ -726,6 +801,9 @@ async function executeMcpTool(
         pdfPath: `/api/invoices/${inv.id}/pdf`,
       };
     }
+
+    case "get_invoice_pdf":
+      return getInvoicePdf(company, args);
 
     case "create_invoice": {
       // E01: bez action vzniká koncept; neznámá action je chyba (nikdy tiché vystavení).

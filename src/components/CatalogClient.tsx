@@ -584,8 +584,8 @@ export function CatalogClient({
             <TableRow>
               <TableHead>Položka</TableHead>
               <TableHead className="text-right">Prodané množství</TableHead>
-              <TableHead className="text-right">Tržba bez DPH</TableHead>
-              <TableHead className="text-right">Tržba s DPH</TableHead>
+              <TableHead className="text-right">Tržba bez DPH (Kč)</TableHead>
+              <TableHead className="text-right">Tržba s DPH (Kč)</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

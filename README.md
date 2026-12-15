@@ -39,7 +39,7 @@ pnpm build && pnpm start     # produkční build a spuštění
 
 ## AI asistenti (MCP)
 
-- **MCP server:** `https://app.manymi.cz/mcp` (Streamable HTTP, 11 nástrojů). Middleware ho interně přepisuje (rewrite, ne redirect) na route handler `/api/mcp`, který zůstává dostupný pro stávající klienty.
+- **MCP server:** `https://app.manymi.cz/mcp` (Streamable HTTP, 12 nástrojů). Middleware ho interně přepisuje (rewrite, ne redirect) na route handler `/api/mcp`, který zůstává dostupný pro stávající klienty.
 - **Přístup jen přes API klíč:** firemní klíč `mnm_live_…` (Nastavení → MCP & API) v hlavičce `Authorization: Bearer …`.
   - OAuth na MCP záměrně neinzerujeme: žádné `/.well-known/oauth-protected-resource` ani `/.well-known/oauth-authorization-server` a 401 nese jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Codex ani mcp-remote proto nespouští OAuth s callbackem na localhost (na serveru bez prohlížeče selže).
   - Přihlašování do webové aplikace (Better Auth pod `/api/auth`) se nemění.
