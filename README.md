@@ -12,6 +12,7 @@ Plnohodnotná clean-room online fakturační aplikace pro české OSVČ a malé 
 - **Finance (`/finance`)** — Bankovní pohyby s **importem CSV výpisu**, automatickým párováním faktur a záloh podle VS, částky a účtu protistrany, návrhy k ručnímu výběru a historií akcí. Volitelný [Gmail bridge pro oznámení České spořitelny](docs/bank-payments.md), více účtů a měn odděleně pro každou firmu. **Pokladna** (PPD / VPD se zůstatkem) a centrální přehled všech úhrad.
 - **Členění DPH** — Kódy jako v iDokladu (14 prodej, 17 nákup) na položkách dokladů, výchozí podle daňového režimu, pro export do POHODY a CSV. Neplátci se nezobrazuje, viz [`docs/vat-classification.md`](docs/vat-classification.md).
 - **Kontakty (`/kontakty`)** — Adresář odběratelů s živým MFČR ARES (validace IČO mod 11), přehled obratu a **Historie e-mailů**.
+- **EET 2.0** — Od 1. 1. 2027 příznak „podléhá EET“ u úhrad, upozornění a přehled s CSV (Finance → EET). Manymi tržby do EET **neodesílá**, viz [`docs/eet.md`](docs/eet.md).
 - **Nastavení (`/nastaveni`)** — Firma a fakturace, Bankovní účty (automatický ISO 13616 IBAN), Číselné řady, Export & import (Pohoda XML, CSV, import kontaktů), Uživatelé & pozvánky pro účetní + multi-company přepínač, **MCP & API**.
 - **Vestavěný MCP server (`https://app.manymi.cz/mcp`)** — Streamable HTTP JSON-RPC 2.0 endpoint chráněný firemními Bearer API klíči (SHA-256 hash) se 16 nástroji pro AI agenty (vydané i přijaté faktury, úprava konceptů, odběratelé s výchozí měnou a účtem, bankovní účty, PDF s odkazem ke stažení).
 

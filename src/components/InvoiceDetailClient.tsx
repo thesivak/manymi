@@ -71,6 +71,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  defaultSubjectToEet,
+  EET_CANCELLED_HINT,
+  isEetInForce,
+  PAYMENT_KINDS,
+  paymentKindParts,
+  paymentMethodLabel,
+  type PaymentKind,
+} from "@/lib/domain/eet";
+import { EetField, EetToggle, EetWarning } from "@/components/Eet";
 import { recordInvoicePaymentWithBankCheck } from "@/lib/invoice-payment-client";
 import { StatusBadge } from "./StatusBadge";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
@@ -81,6 +91,8 @@ interface RecordedPayment {
   amountMinor: number;
   paidAt: string;
   method: string;
+  channel: string | null;
+  subjectToEet: boolean | null;
   note: string;
 }
 
@@ -128,6 +140,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   settled: "Vyúčtováno",
   tax_doc_created: "Vystaven daňový doklad k platbě",
   draft_updated: "Upraven koncept",
+  eet_changed: "Změněn příznak EET",
+  eet_payment_removed: "Odebrána úhrada podléhající EET",
 };
 
 interface InvoiceDetailProps {
@@ -144,6 +158,9 @@ interface InvoiceDetailProps {
     duzp: string;
     dueDate: string;
     paymentMethod: string;
+    /** Jen prodejka (uhrazená vystavením); u ostatních dokladů je příznak EET na úhradách. */
+    paymentChannel?: string | null;
+    subjectToEet?: boolean | null;
     variableSymbol: string;
     constantSymbol: string;
     specificSymbol?: string;
@@ -300,7 +317,11 @@ export function InvoiceDetailClient({
   }, [invoice.derived.remainingMinor]);
 
   const [paidAt, setPaidAt] = useState(todayIso());
-  const [method, setMethod] = useState<"bank_transfer" | "cash" | "card">("bank_transfer");
+  const [paymentKind, setPaymentKind] = useState<PaymentKind>("bank_transfer");
+  /** Ruční volba „podléhá EET“; null = výchozí podle způsobu a data úhrady. */
+  const [eetChoice, setEetChoice] = useState<boolean | null>(null);
+  const { method, channel } = paymentKindParts(paymentKind);
+  const subjectToEet = isEetInForce(paidAt) && (eetChoice ?? defaultSubjectToEet({ method, channel, date: paidAt }));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [emailModal, setEmailModal] = useState<"invoice" | "reminder" | null>(null);
@@ -356,11 +377,17 @@ export function InvoiceDetailClient({
     }
     setBusy(true);
     try {
-      const result = await recordInvoicePaymentWithBankCheck(invoice.id, { amountMinor: minor, paidAt, method, note }, confirm);
+      // Posílá se jen ruční volba: výchozí příznak určí server podle skutečného data platby,
+      // které se po spárování s bankovním pohybem může od formuláře lišit.
+      const result = await recordInvoicePaymentWithBankCheck(invoice.id, {
+        amountMinor: minor, paidAt, method, channel, note,
+        subjectToEet: isEetInForce(paidAt) ? eetChoice : null,
+      }, confirm);
       if (!result.ok) {
         if (!result.cancelled) toast.error(result.error ?? "Nepodařilo se zapsat úhradu.");
       } else {
         setNote("");
+        setEetChoice(null);
         toast.success(result.paired
           ? "Doklad byl spárován s platbou z banky."
           : `Úhrada ${formatCzk(minor, { currency: invoice.currency })} byla zapsána.`);
@@ -762,6 +789,7 @@ export function InvoiceDetailClient({
             {willRollbackSequence
               ? ` Číselná řada se automaticky vrátí zpět, takže další vystavený doklad znovu dostane číslo ${invoice.number}.`
               : ""}
+            {invoice.subjectToEet ? ` ${EET_CANCELLED_HINT}` : ""}
           </>
         }
         confirmLabel={
@@ -775,7 +803,14 @@ export function InvoiceDetailClient({
       <ConfirmDialog
         open={Boolean(deletePaymentTarget)}
         title="Odebrat zaznamenanou úhradu?"
-        description="Opravdu chcete odebrat tuto zaznamenanou úhradu z dokladu?"
+        description={
+          <>
+            Opravdu chcete odebrat tuto zaznamenanou úhradu z dokladu?
+            {invoice.payments.find((p) => p.paymentId === deletePaymentTarget)?.subjectToEet
+              ? ` ${EET_CANCELLED_HINT}`
+              : ""}
+          </>
+        }
         confirmLabel="Odebrat úhradu"
         busy={busy}
         onCancel={() => setDeletePaymentTarget(null)}
@@ -833,6 +868,7 @@ export function InvoiceDetailClient({
             <p className="mb-3 text-xs text-muted-foreground">
               Storno je nevratné a zůstane v auditní historii. Doklad musí být neodeslaný,
               neexportovaný a neuhrazený (jinak vystavte dobropis dle § 42 ZDPH).
+              {invoice.subjectToEet ? ` ${EET_CANCELLED_HINT}` : ""}
             </p>
             <form onSubmit={submitCancel} noValidate className="flex flex-wrap gap-2.5">
               <Input
@@ -1009,18 +1045,21 @@ export function InvoiceDetailClient({
                         <div className="space-y-1.5">
                           <Label htmlFor="pay-m">Způsob</Label>
                           <Select
-                            value={method}
-                            onValueChange={(v) =>
-                              setMethod(v as "bank_transfer" | "cash" | "card")
-                            }
+                            value={paymentKind}
+                            onValueChange={(v) => {
+                              setPaymentKind(v as PaymentKind);
+                              setEetChoice(null);
+                            }}
                           >
                             <SelectTrigger id="pay-m">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="bank_transfer">Bankovní převod</SelectItem>
-                              <SelectItem value="card">Kartou</SelectItem>
-                              <SelectItem value="cash">Hotově</SelectItem>
+                              {PAYMENT_KINDS.map((k) => (
+                                <SelectItem key={k.value} value={k.value}>
+                                  {k.label}
+                                </SelectItem>
+                              ))}
                             </SelectContent>
                           </Select>
                         </div>
@@ -1034,12 +1073,37 @@ export function InvoiceDetailClient({
                           />
                         </div>
                       </div>
+                      <EetField id="pay-eet" checked={subjectToEet} date={paidAt} onChange={setEetChoice} />
                       <Button type="submit" variant="outline" disabled={busy}>
                         {busy ? "Ukládám…" : "Zapsat úhradu"}
                       </Button>
                     </form>
                   </CardContent>
                 </Card>
+              )}
+
+              {invoice.docType === "sales_receipt" && invoice.status !== "draft" && (
+                <div className="mb-5 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                    <EetToggle
+                      kind="sales_receipt"
+                      id={invoice.id}
+                      value={invoice.subjectToEet ?? null}
+                      date={invoice.issueDate}
+                      label={`prodejka ${invoice.number}`}
+                    />
+                    <span className="font-semibold">Podléhá EET</span>
+                    <span className="text-xs text-muted-foreground">
+                      {paymentMethodLabel(invoice.paymentMethod, invoice.paymentChannel)}
+                    </span>
+                  </div>
+                  {invoice.subjectToEet &&
+                    (invoice.status === "cancelled" ? (
+                      <p className="text-xs text-muted-foreground">{EET_CANCELLED_HINT}</p>
+                    ) : (
+                      <EetWarning />
+                    ))}
+                </div>
               )}
 
               <h3 className="mb-2.5 text-sm font-bold">
@@ -1054,7 +1118,8 @@ export function InvoiceDetailClient({
                   <TableHeader>
                     <TableRow>
                       <TableHead>Datum</TableHead>
-                      <TableHead>Poznámka</TableHead>
+                      <TableHead>Úhrada</TableHead>
+                      <TableHead>EET</TableHead>
                       <TableHead className="text-right">Částka</TableHead>
                       <TableHead className="text-right">Akce</TableHead>
                     </TableRow>
@@ -1063,7 +1128,19 @@ export function InvoiceDetailClient({
                     {invoice.payments.map((p) => (
                       <TableRow key={p.paymentId}>
                         <TableCell className="num whitespace-nowrap">{formatDateCz(p.paidAt)}</TableCell>
-                        <TableCell className="text-muted-foreground">{p.note || "Úhrada"}</TableCell>
+                        <TableCell>
+                          <span className="block">{paymentMethodLabel(p.method, p.channel)}</span>
+                          {p.note && <span className="block text-xs text-muted-foreground">{p.note}</span>}
+                        </TableCell>
+                        <TableCell>
+                          <EetToggle
+                            kind="payment"
+                            id={p.paymentId}
+                            value={p.subjectToEet}
+                            date={p.paidAt}
+                            label={`úhrada ${formatDateCz(p.paidAt)}`}
+                          />
+                        </TableCell>
                         <TableCell className="text-right font-bold num whitespace-nowrap">
                           {formatCzk(p.amountMinor, { currency: invoice.currency })}
                         </TableCell>
@@ -1108,6 +1185,7 @@ export function InvoiceDetailClient({
                   </TableBody>
                 </Table>
               )}
+              {invoice.payments.some((p) => p.subjectToEet) && <EetWarning className="mt-3" />}
             </section>
           )}
 

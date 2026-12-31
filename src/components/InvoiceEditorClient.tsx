@@ -7,6 +7,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, Plus, Printer, Search, Trash2 } from "lucide-react";
 import {
+  defaultSubjectToEet,
+  isEetInForce,
+  PAYMENT_KINDS,
+  paymentKindOf,
+  paymentKindParts,
+  type PaymentKind,
+} from "@/lib/domain/eet";
+import { EetField } from "@/components/Eet";
+import {
   addDaysIso,
   buildEpcSepaQr,
   buildSpayd,
@@ -186,6 +195,9 @@ export interface InvoiceEditorProps {
     dueDays: number;
     dueDate: string;
     paymentMethod: "bank_transfer" | "cash" | "card";
+    /** Prodejka: okolnost platby a výslovná volba „podléhá EET“ uloženého konceptu. */
+    paymentChannel?: string | null;
+    subjectToEet?: boolean | null;
     bankAccountId: string;
     bankAccountNumber: string;
     bankIban: string;
@@ -424,6 +436,9 @@ export function InvoiceEditorClient({
   const [dueDays, setDueDays] = useState<number>(initialData.dueDays);
   const [dueDate, setDueDate] = useState(initialData.dueDate);
   const [paymentMethod, setPaymentMethod] = useState(initialData.paymentMethod);
+  const [paymentChannel, setPaymentChannel] = useState(initialData.paymentChannel ?? null);
+  /** Ruční volba „podléhá EET“ na prodejce; null = výchozí podle způsobu a data. */
+  const [eetChoice, setEetChoice] = useState<boolean | null>(initialData.subjectToEet ?? null);
   const [bankAccountId, setBankAccountId] = useState(initialData.bankAccountId);
   const [bankAccountNumber, setBankAccountNumber] = useState(initialData.bankAccountNumber);
   const [bankIban, setBankIban] = useState(initialData.bankIban);
@@ -525,6 +540,8 @@ export function InvoiceEditorClient({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
+  const receiptKind = paymentKindOf(paymentMethod, paymentChannel);
+  const receiptPayment = paymentKindParts(receiptKind);
   const effectiveRound = roundsToWhole(currency, paymentMethod, roundToWhole);
 
   const currencyChoices = useMemo(() => currencyOptions(currency), [currency]);
@@ -1120,6 +1137,9 @@ export function InvoiceEditorClient({
         duzp,
         dueDate,
         paymentMethod,
+        ...(docType === "sales_receipt"
+          ? { paymentChannel: receiptPayment.channel, subjectToEet: isEetInForce(issueDate) ? eetChoice : null }
+          : {}),
         bankAccountId: bankAccountId || null,
         bankAccountSource: bankTouched ? "explicit" : autoBankSource,
         bankAccountNumber,
@@ -1638,6 +1658,8 @@ export function InvoiceEditorClient({
                         setSequenceId(suggested.sequenceId);
                         if (nextType === "sales_receipt") {
                           setPaymentMethod("cash");
+                          setPaymentChannel(null);
+                          setEetChoice(null);
                         }
                       }}
                     >
@@ -1969,19 +1991,42 @@ export function InvoiceEditorClient({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="pay-method">Forma úhrady</Label>
-                  <Select
-                    value={paymentMethod}
-                    onValueChange={(v) => setPaymentMethod(v as "bank_transfer" | "cash" | "card")}
-                  >
-                    <SelectTrigger id="pay-method">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="bank_transfer">Bankovní převod</SelectItem>
-                      <SelectItem value="card">Platební kartou</SelectItem>
-                      <SelectItem value="cash">Hotově</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  {docType === "sales_receipt" ? (
+                    <Select
+                      value={receiptKind}
+                      onValueChange={(v) => {
+                        const next = paymentKindParts(v as PaymentKind);
+                        setPaymentMethod(next.method);
+                        setPaymentChannel(next.channel);
+                        setEetChoice(null);
+                      }}
+                    >
+                      <SelectTrigger id="pay-method">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_KINDS.map((k) => (
+                          <SelectItem key={k.value} value={k.value}>
+                            {k.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Select
+                      value={paymentMethod}
+                      onValueChange={(v) => setPaymentMethod(v as "bank_transfer" | "cash" | "card")}
+                    >
+                      <SelectTrigger id="pay-method">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="bank_transfer">Bankovní převod</SelectItem>
+                        <SelectItem value="card">Platební kartou</SelectItem>
+                        <SelectItem value="cash">Hotově</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
 
                 {bankAccounts.length > 0 ? (
@@ -2026,6 +2071,15 @@ export function InvoiceEditorClient({
                   </div>
                 )}
               </div>
+
+              {docType === "sales_receipt" && (
+                <EetField
+                  id="receipt-eet"
+                  checked={eetChoice ?? defaultSubjectToEet({ ...receiptPayment, date: issueDate })}
+                  date={issueDate}
+                  onChange={setEetChoice}
+                />
+              )}
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-1.5">

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { invoices, purchases } from "@/db/schema";
+import { invoices, purchases, userPreferences } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import {
   czechMonthName,
@@ -19,6 +19,9 @@ import {
 } from "@/lib/domain/tax";
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import { todayIso } from "@/lib/domain/czech";
+import { isEetInForce } from "@/lib/domain/eet";
+import { hasEetRecords } from "@/lib/eet-records";
+import { EetNotice } from "@/components/Eet";
 import { StatusBadge } from "@/components/StatusBadge";
 import { MonthlyRevenueChart, type MonthlyBarPoint } from "@/components/MonthlyRevenueChart";
 import { CompanyOnboardingGuide } from "@/components/CompanyOnboardingGuide";
@@ -97,6 +100,8 @@ export default async function DashboardPage() {
     recentRows,
     anyInvoice,
     purchaseStats,
+    preferences,
+    hasEet,
   ] = await Promise.all([
     db
       .select(invoiceColumns)
@@ -178,7 +183,13 @@ export default async function DashboardPage() {
       })
       .from(purchases)
       .where(and(eq(purchases.companyId, company.id), ne(purchases.status, "cancelled"))),
+    db
+      .select({ eetNoticeDismissedAt: userPreferences.eetNoticeDismissedAt })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, ctx.userId)),
+    hasEetRecords(company.id),
   ]);
+  const showEetNotice = !preferences[0]?.eetNoticeDismissedAt && (isEetInForce(today) || hasEet);
   const hasAnyInvoice = anyInvoice.length > 0;
 
   if (!company.ico.trim() && !hasAnyInvoice) {
@@ -356,6 +367,7 @@ export default async function DashboardPage() {
 
   return (
     <div className="container">
+      {showEetNotice && <EetNotice canDismiss={!ctx.impersonating} />}
       <section className="hero">
         <p className="eyebrow num">
           Přehled · {monthName.toLowerCase()} {currentYear} · stav k {formatShortDateCz(today)}

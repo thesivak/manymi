@@ -66,8 +66,14 @@ export async function loadMatchDocuments(tx: DbTx | typeof db, companyId: string
     .map((doc) => ({ ...doc, counterpartyAccount: accounts.get(doc.contactId ?? "") ?? "" }));
 }
 
+/** Volba uživatele při ručním spárování; bez ní jde o běžný převod s výchozím příznakem EET. */
+export interface BankPaymentChoice {
+  channel?: string | null;
+  subjectToEet?: boolean | null;
+}
+
 /** Caller holds the company lock; selection, row locks and settlement share one transaction. */
-export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId: string, actor: string, requestedInvoiceId?: string, documents?: Awaited<ReturnType<typeof loadMatchDocuments>>) {
+export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId: string, actor: string, requestedInvoiceId?: string, documents?: Awaited<ReturnType<typeof loadMatchDocuments>>, choice: BankPaymentChoice = {}) {
   const [movement] = await tx.select().from(bankTransactions)
     .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.companyId, companyId))).for("update");
   if (!movement) throw new SettlementError("Bankovní pohyb nenalezen.", 404);
@@ -96,6 +102,7 @@ export async function pairBankInvoice(tx: DbTx, companyId: string, transactionId
     result = await recordInvoicePayment(tx, {
       companyId, invoice, allocMinor: check.allocMinor, paymentAmountMinor: movement.amountMinor,
       currency: movement.currency, paidAt: movement.bookedAt, method: "bank_transfer",
+      channel: choice.channel, subjectToEet: choice.subjectToEet,
       variableSymbol: movement.variableSymbol || invoice.variableSymbol,
       note: `Bankovní pohyb ${movement.id}: ${reason}`, now: new Date().toISOString(),
     });

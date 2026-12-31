@@ -348,6 +348,8 @@ export const legalAcceptances = pgTable(
 export const userPreferences = pgTable("user_preferences", {
   userId: text("clerk_user_id").primaryKey(),
   activeCompanyId: text("active_company_id"),
+  /** Uživatel skryl upozornění na EET v Přehledu. */
+  eetNoticeDismissedAt: text("eet_notice_dismissed_at"),
   updatedAt: text("updated_at").notNull(),
 });
 
@@ -556,6 +558,10 @@ export const invoices = pgTable(
     duzp: text("duzp").notNull(),
     dueDate: text("due_date").notNull(),
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
+    /** Okolnost platby prodejky (terminal | online | on_site), viz lib/domain/eet.ts. */
+    paymentChannel: text("payment_channel"),
+    /** Prodejka podléhá EET? Jen prodejky (uhrazené vystavením); ostatní doklady mají příznak na úhradě. NULL = neposouzeno. */
+    subjectToEet: boolean("subject_to_eet"),
     variableSymbol: text("variable_symbol").notNull().default(""),
     constantSymbol: text("constant_symbol").notNull().default(""),
     specificSymbol: text("specific_symbol").notNull().default(""),
@@ -711,6 +717,8 @@ export const invoiceTemplates = pgTable(
     description: text("description").notNull().default(""),
     dueDays: integer("due_days").notNull().default(14),
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
+    /** Okolnost platby prodejky (terminal | online | on_site); volba EET se do šablony neukládá. */
+    paymentChannel: text("payment_channel"),
     currency: text("currency").notNull().default("CZK"),
     vatMode: text("vat_mode").notNull().default("standard"),
     priceType: text("price_type").notNull().default("without_vat"),
@@ -923,6 +931,10 @@ export const payments = pgTable(
     currency: text("currency").notNull().default("CZK"),
     paidAt: text("paid_at").notNull(),
     method: text("method").notNull().default("bank_transfer"),
+    /** Okolnost platby (terminal | online | on_site); NULL = běžný převod, hotovost, neurčeno. Viz lib/domain/eet.ts. */
+    channel: text("channel"),
+    /** Úhrada podléhá EET? NULL = neposouzeno (starší a importované úhrady, platby dodavatelům). */
+    subjectToEet: boolean("subject_to_eet"),
     variableSymbol: text("variable_symbol").notNull().default(""),
     purchaseId: text("purchase_id").references(() => purchases.id, {
       onDelete: "set null",
@@ -1070,6 +1082,8 @@ export const cashVouchers = pgTable(
     counterpartyName: text("counterparty_name").notNull().default(""),
     description: text("description").notNull().default(""),
     isInternalTransfer: boolean("is_internal_transfer").notNull().default(false),
+    /** Příjem podléhá EET? NULL = neposouzeno (starší a importované doklady). */
+    subjectToEet: boolean("subject_to_eet"),
     invoiceId: text("invoice_id").references(() => invoices.id, {
       onDelete: "set null",
     }),

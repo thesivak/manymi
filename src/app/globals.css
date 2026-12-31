@@ -1543,7 +1543,7 @@
 .app-shell :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; max-width: 100%; }
 .app-shell :is(.field, .editor-layout > *, .split > *, .module-tabs) { min-width: 0; }
 .app-shell :is(.tbl__actions a, .tbl__actions button) { min-width: 44px; min-height: 44px; }
-.app-shell :where(.app-settings, .app-table td a, .app-table td button) {
+.app-shell :where(.app-settings, .app-table td a, .app-table td button:not(.ui-switch)) {
   min-height: 44px;
   display: inline-flex;
   align-items: center;
@@ -1706,7 +1706,7 @@
 
 .app-header .appbar__in > a, .app-shell .mainnav a { min-height: 44px; }
 .app-shell .mainnav a, .status-filters > button { min-width: 44px; }
-.app-shell :where(.app-table td a, .app-table td button) { min-width: 44px; }
+.app-shell :where(.app-table td a, .app-table td button:not(.ui-switch)) { min-width: 44px; }
 .app-shell .footer a { display: inline-flex; align-items: center; min-height: 44px; }
 .list-select-all { display: none; }
 @media (max-width: 1100px) {
@@ -1757,7 +1757,7 @@
 @media (min-width: 1101px) and (pointer: fine) {
   .app-shell :is(button, .btn, .touch-target, input:not([type="checkbox"]), select) { min-height: 0; }
   .app-shell :is(input:not([type="checkbox"]), select, textarea) { font-size: 14px; }
-  .app-shell :where(.app-settings, .app-table td a, .app-table td button) { min-height: 0; min-width: 0; }
+  .app-shell :where(.app-settings, .app-table td a, .app-table td button:not(.ui-switch)) { min-height: 0; min-width: 0; }
   .app-shell .app-table td a.customer-link { min-height: 0; }
   .app-shell button.ui-checkbox { width: 16px; height: 16px; border: 1px solid var(--ink); border-radius: 2px; box-shadow: none; }
   .app-shell .list-toolbar { display: flex; flex-wrap: nowrap; }

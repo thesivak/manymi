@@ -50,7 +50,7 @@ function escXml(val: string | number | null | undefined): string {
     .replace(/'/g, "&apos;");
 }
 
-function escCsv(val: string | number | null | undefined): string {
+export function escCsv(val: string | number | null | undefined): string {
   let s = String(val ?? "");
   // Ochrana proti vložení vzorce do tabulkového procesoru (CSV injection); čísla ponecháme.
   if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(,\d+)?$/.test(s)) s = `'${s}`;

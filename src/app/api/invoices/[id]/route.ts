@@ -10,6 +10,7 @@ import {
   paymentAllocations,
   payments,
 } from "@/db/schema";
+import { PAYMENT_CHANNELS } from "@/lib/domain/eet";
 import { getAuthContext } from "@/lib/auth";
 import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
 import {
@@ -96,6 +97,9 @@ const patchSchema = z.object({
   duzp: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).optional(),
+  /** Prodejka: okolnost platby a příznak EET (null = výchozí podle způsobu úhrady). */
+  paymentChannel: z.enum(PAYMENT_CHANNELS).nullable().optional(),
+  subjectToEet: z.boolean().nullable().optional(),
   bankAccountId: z.string().nullable().optional(),
   bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).nullable().optional(),
   contactId: z.string().trim().max(100).nullable().optional(),
@@ -176,6 +180,8 @@ export async function GET(
         paymentId: payments.id,
         paidAt: payments.paidAt,
         method: payments.method,
+        channel: payments.channel,
+        subjectToEet: payments.subjectToEet,
         note: payments.note,
       })
       .from(paymentAllocations)
@@ -311,6 +317,8 @@ export async function PATCH(
       duzp: input.duzp,
       dueDate: input.dueDate,
       paymentMethod: input.paymentMethod,
+      paymentChannel: input.paymentChannel,
+      subjectToEet: input.subjectToEet,
       bankAccountId: input.bankAccountId,
       bankAccountSource: input.bankAccountSource,
       bankAccountNumber: input.bankAccountNumber,

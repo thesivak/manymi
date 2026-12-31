@@ -47,7 +47,11 @@ export async function recordInvoicePaymentWithBankCheck(
         cancelLabel: "Nespárovat",
       });
       if (pairIt) {
-        const pair = await post("/api/bank", { kind: "pair_manual", transactionId: m.id, invoiceId });
+        const pair = await post("/api/bank", {
+          kind: "pair_manual", transactionId: m.id, invoiceId,
+          // Volba z formuláře se spárováním nesmí ztratit; datum platby určuje bankovní pohyb.
+          channel: payload.channel ?? null, subjectToEet: payload.subjectToEet ?? null,
+        });
         if (!pair.res.ok) return { ok: false, error: pair.json.error ?? "Platbu se nepodařilo spárovat." };
         return { ok: true, paired: true };
       }

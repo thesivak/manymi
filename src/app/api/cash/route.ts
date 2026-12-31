@@ -7,6 +7,7 @@ import { getAuthContext } from "@/lib/auth";
 import { checkDailyCashLimit } from "@/lib/domain/cash-limit";
 import { CnbRateError, resolveCnbQuoteForDate } from "@/lib/domain/cnb";
 import { isRealIsoDate, todayIso } from "@/lib/domain/czech";
+import { defaultVoucherSubjectToEet, resolveSubjectToEet } from "@/lib/domain/eet";
 import { getClosedThroughDuzp, recordDocumentAudit } from "@/lib/domain/documents";
 import { roundMinor } from "@/lib/domain/money";
 import { allocateDocumentNumber, isUniqueViolation, NumberingError } from "@/lib/domain/numbering";
@@ -172,6 +173,18 @@ export async function POST(req: Request) {
         );
       }
       const isInternalTransfer = requestedInternal;
+      if (body.subjectToEet != null && typeof body.subjectToEet !== "boolean") {
+        throw new NumberingError("Pole subjectToEet musí být logická hodnota (boolean).", 400);
+      }
+      if (isInternalTransfer && body.subjectToEet === true) {
+        throw new NumberingError("Interní převod (banka ↔ pokladna) nepodléhá EET.", 400);
+      }
+      const eet = resolveSubjectToEet(
+        body.subjectToEet as boolean | null | undefined,
+        defaultVoucherSubjectToEet({ direction, isInternalTransfer, date: issuedAt }),
+        issuedAt,
+      );
+      if (!eet.ok) throw new NumberingError(eet.error, 400);
       // § 4 zákona č. 254/2004 Sb.: denní agregovaný limit 270 000 Kč (i pro cizí měny, bez interních převodů)
       const cashCheck = await checkDailyCashLimit(tx, {
         companyId: ctx.activeCompany.id,
@@ -266,6 +279,7 @@ export async function POST(req: Request) {
               ? "Příjmový pokladní doklad"
               : "Výdajový pokladní doklad"),
         isInternalTransfer,
+        subjectToEet: eet.value,
         createdAt: now,
       });
 

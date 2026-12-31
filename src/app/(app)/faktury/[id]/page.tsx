@@ -75,6 +75,8 @@ export default async function InvoiceDetailPage({
         amountMinor: paymentAllocations.amountMinor,
         paidAt: payments.paidAt,
         method: payments.method,
+        channel: payments.channel,
+        subjectToEet: payments.subjectToEet,
         note: payments.note,
       })
       .from(paymentAllocations)
@@ -319,6 +321,8 @@ export default async function InvoiceDetailPage({
           dueDays: Math.max(0, daysBetweenIso(inv.issueDate, inv.dueDate)),
           dueDate: inv.dueDate,
           paymentMethod: inv.paymentMethod as "bank_transfer" | "cash" | "card",
+          paymentChannel: inv.paymentChannel,
+          subjectToEet: inv.subjectToEet,
           bankAccountId: currentBankAccount?.id ?? "",
           // Účet zvolený automaticky se po změně měny / odběratele vybere znovu, výslovný zůstane.
           bankExplicit: bankSource === "explicit",
@@ -415,6 +419,8 @@ export default async function InvoiceDetailPage({
         duzp: inv.duzp,
         dueDate: inv.dueDate,
         paymentMethod: inv.paymentMethod,
+        paymentChannel: inv.paymentChannel,
+        subjectToEet: inv.subjectToEet,
         variableSymbol: inv.variableSymbol,
         constantSymbol: inv.constantSymbol,
         specificSymbol: inv.specificSymbol ?? "",

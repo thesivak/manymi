@@ -19,9 +19,9 @@ Technický přehled současné implementace české fakturace. Design systém je
 | Prodej | `/faktury`: záložky Faktury, Zálohy, Daňové doklady, Dobropisy, Nabídky, Prodejky, Pravidelné, Šablony. Parametry `typ` a `stav` nastavují počáteční záložku a filtr. `/faktury/nova` podporuje `docType`, `contactId`, `templateId`; `/faktury/[id]` zobrazuje detail nebo editor konceptu. |
 | Nákup | `/nakup`: Přijaté faktury, Účtenky, Inbox s nahráváním a převodem na náklad. |
 | Ceník | `/cenik`: položky ceníku, skladové pohyby a prodej po položkách. |
-| Finance | `/finance`: banka (CSV import, automatické i ruční párování), pokladna a úhrady. |
+| Finance | `/finance`: banka (CSV import, automatické i ruční párování), pokladna, úhrady a přehled EET. `?tab=eet` otevře EET, viz [`eet.md`](eet.md). |
 | Kontakty | `/kontakty`: adresář, obrat, historie e-mailů; `/api/ares/[ico]` ověřuje IČO a načítá ARES. |
-| Nastavení | `/nastaveni`: firma, účty, číselné řady, export/import, firmy a pozvánky, MCP & API. `?tab=` přijímá `company`, `bank`, `sequences`, `export`, `companies`, `mcp`. |
+| Nastavení | `/nastaveni`: firma, účty, číselné řady, export/import, firmy a pozvánky, MCP & API. `?tab=` přijímá `company`, `bank`, `sequences`, `eet`, `export`, `companies`, `mcp`. |
 | MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní se šestnácti nástroji (viz níže). |
 
 ### API inventář
@@ -30,6 +30,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 - `/api/recurring`, `/api/templates`: pravidelné předpisy a šablony.
 - `/api/purchases`, `/api/inbox`: náklady a zpracování příchozích souborů.
 - `/api/catalog`, `/api/bank`, `/api/cash`: ceník/sklad, bankovní pohyby a pokladna.
+- `/api/eet`, `/api/eet/notice`: úhrady podléhající EET (JSON, CSV, změna příznaku) a skrytí upozornění.
 - `/api/contacts`, `/api/contacts/[id]`, `/api/ares/[ico]`, `/api/cnb`: kontakty a veřejné registry/kurzy přes server.
 - `/api/settings`, `/api/settings/invitations`, `/api/settings/api-keys`, `/api/companies`, `/api/companies/switch`: firemní nastavení, členství a klíče.
 - `/api/vat-classification`: oprava členění DPH na vystaveném dokladu nebo nákupu, viz [`vat-classification.md`](vat-classification.md).
@@ -58,7 +59,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 | `inbox_items` | Nahrané soubory, vytěžené údaje a stav zpracování. |
 | `catalog_items` | Ceník, SKU/EAN, cena, výchozí členění DPH a skladové nastavení. |
 | `stock_movements` | Příjmy/výdeje množství a vazba na zdrojový doklad. |
-| `payments` | Samostatné platby. |
+| `payments` | Samostatné platby, způsob s okolností (`channel`) a příznak `subject_to_eet`. |
 | `payment_allocations` | Alokace částek plateb na faktury. |
 | `bank_transactions` | Bankovní pohyby, stav párování a vazby na doklady/platby. |
 | `cash_registers` | Pokladny s měnou a počátečním zůstatkem. |
@@ -122,7 +123,7 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 | `create_invoice` | Koncept nebo vystavení, odběratel z adresáře (`contactId`) nebo ARES, měna a bankovní účet (výslovně, jinak výchozí odběratele), výpočet DPH a QR, volitelně členění DPH položek (`vatClassification`). |
 | `update_invoice_draft` | Úprava konceptu: měna (nový kurz ČNB), bankovní účet, VS/KS/SS, číslo objednávky, poznámky, splatnost, sleva, QR a popis / množství / jednotka / cena / členění DPH položek (podle `id`, nebo `index`), volitelně `expectedUpdatedAt`. Zapíše auditní událost `draft_updated`. Vystavené a stornované doklady odmítne. |
 | `list_bank_accounts` | Bankovní účty firmy (id, číslo, IBAN, SWIFT, měna, výchozí) pro `bankAccount`. |
-| `record_payment` | Plná nebo částečná úhrada vystavené faktury. |
+| `record_payment` | Plná nebo částečná úhrada vystavené faktury, okolnost platby (`channel`) a příznak EET (`subjectToEet`), viz [`eet.md`](eet.md). |
 | `list_contacts` | Firemní kontakty s hledáním, výchozí splatností, měnou a účtem. |
 | `create_contact` | Nový odběratel (ARES podle IČO), včetně výchozí měny a výchozího účtu firmy; duplicitní IČO / DIČ odmítne. |
 | `update_contact` | Úprava odběratele včetně výchozí měny a účtu (`null` je vymaže). |
