@@ -133,6 +133,7 @@ export async function POST(
       description: src.description,
       dueDays: ctx.activeCompany.defaultDueDays,
       paymentMethod: src.paymentMethod,
+      paymentChannel: src.paymentChannel,
       currency: src.currency,
       vatMode: src.vatMode,
       priceType: src.priceType,

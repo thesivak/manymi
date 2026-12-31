@@ -275,6 +275,7 @@ export default async function NewInvoicePage({
         paymentMethod:
           settle?.paymentMethod ??
           ((tpl?.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer"),
+        paymentChannel: tpl?.paymentChannel ?? null,
         bankAccountId: settle
           ? (matchedSettleBank?.id ?? "")
           : (defaultBank?.id ?? ""),

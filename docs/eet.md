@@ -20,13 +20,14 @@ Výchozí hodnota je odhad podle způsobu úhrady, ne právní posouzení. Odkaz
 - Pokladní doklad: ano jen u příjmu, který není interním převodem banka ↔ pokladna.
 - Příznak jde u každé úhrady změnit. Platbu s datem do 31. 12. 2026 označit nelze.
 - Automatické párování banky a hromadné „uhrazeno“ zapisují běžný převod, tedy ne.
+- Když uživatel při zápisu úhrady přijme nabídnuté spárování s bankovním pohybem, okolnost i ruční volba EET se přenesou (`pair_manual` s `channel` a `subjectToEet`). Výchozí hodnota i kontrola účinnosti zákona se řídí datem pohybu.
 
 ## Kde je příznak uložený
 
-Migrace 38 jen přidává sloupce, všechny nullable: `payments.channel`, `payments.subject_to_eet`, `invoices.payment_channel`, `invoices.subject_to_eet`, `cash_vouchers.subject_to_eet`, `user_preferences.eet_notice_dismissed_at`.
+Migrace 38 jen přidává sloupce, všechny nullable: `payments.channel`, `payments.subject_to_eet`, `invoices.payment_channel`, `invoices.subject_to_eet`, `cash_vouchers.subject_to_eet`, `invoice_templates.payment_channel`, `user_preferences.eet_notice_dismissed_at`.
 
 - `NULL` = neposouzeno: starší a importované úhrady i úhrady dodavatelům. Migrace nic zpětně neoznačuje.
-- Sloupce na `invoices` používá jen prodejka, protože nemá řádek v `payments`. Koncept drží jen výslovnou volbu, výchozí hodnota se určí při vystavení. Kopie převezme okolnost, příznak ne.
+- Sloupce na `invoices` používá jen prodejka, protože nemá řádek v `payments`. Koncept drží jen výslovnou volbu, výchozí hodnota se určí při vystavení. Kopie a šablona převezmou okolnost, příznak ne.
 - Ruční změna zapíše do auditní stopy `eet_changed`, smazání EET úhrady `eet_payment_removed`.
 
 ## Rozhraní

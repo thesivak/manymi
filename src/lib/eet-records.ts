@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lte } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { cashVouchers, invoices, payments, type Company } from "@/db/schema";
 import { recordDocumentAudit } from "@/lib/domain/documents";
@@ -20,6 +20,13 @@ function partyName(snapshotJson: string | null | undefined): string {
   }
 }
 
+/** Prodejka v evidenci EET; koncept ještě není tržba (`issuedAt` je NULL). */
+const issuedEetReceipt = and(
+  eq(invoices.docType, "sales_receipt"),
+  eq(invoices.subjectToEet, true),
+  isNotNull(invoices.issuedAt),
+);
+
 /** Úhrady, prodejky a pokladní doklady označené jako podléhající EET, nejnovější první. */
 export async function loadEetRecords(
   companyId: Company["id"],
@@ -34,7 +41,7 @@ export async function loadEetRecords(
         invoiceStatus: invoices.status,
       })
       .from(payments)
-      .leftJoin(invoices, eq(payments.originInvoiceId, invoices.id))
+      .leftJoin(invoices, and(eq(payments.originInvoiceId, invoices.id), eq(invoices.companyId, companyId)))
       .where(
         and(
           eq(payments.companyId, companyId),
@@ -55,14 +62,12 @@ export async function loadEetRecords(
         totalMinor: invoices.totalMinor,
         currency: invoices.currency,
         customerSnapshotJson: invoices.customerSnapshotJson,
-        issuedAt: invoices.issuedAt,
       })
       .from(invoices)
       .where(
         and(
           eq(invoices.companyId, companyId),
-          eq(invoices.docType, "sales_receipt"),
-          eq(invoices.subjectToEet, true),
+          issuedEetReceipt,
           ...(from ? [gte(invoices.issueDate, from)] : []),
           ...(to ? [lte(invoices.issueDate, to)] : []),
         ),
@@ -95,23 +100,20 @@ export async function loadEetRecords(
       cancelled: invoiceStatus === "cancelled",
       note: p.note,
     })),
-    // Koncept prodejky ještě není tržba (`issuedAt` je NULL).
-    ...receipts
-      .filter((r) => r.issuedAt !== null)
-      .map((r) => ({
-        kind: "sales_receipt" as const,
-        id: r.id,
-        date: r.issueDate,
-        documentNumber: r.number,
-        invoiceId: r.id,
-        counterparty: partyName(r.customerSnapshotJson),
-        method: r.paymentMethod,
-        channel: r.paymentChannel,
-        amountMinor: r.totalMinor,
-        currency: r.currency,
-        cancelled: r.status === "cancelled",
-        note: "",
-      })),
+    ...receipts.map((r) => ({
+      kind: "sales_receipt" as const,
+      id: r.id,
+      date: r.issueDate,
+      documentNumber: r.number,
+      invoiceId: r.id,
+      counterparty: partyName(r.customerSnapshotJson),
+      method: r.paymentMethod,
+      channel: r.paymentChannel,
+      amountMinor: r.totalMinor,
+      currency: r.currency,
+      cancelled: r.status === "cancelled",
+      note: "",
+    })),
     ...vouchers.map((v) => ({
       kind: "cash_voucher" as const,
       id: v.id,
@@ -141,7 +143,7 @@ export async function hasEetRecords(companyId: Company["id"]): Promise<boolean> 
     db
       .select({ id: invoices.id })
       .from(invoices)
-      .where(and(eq(invoices.companyId, companyId), eq(invoices.subjectToEet, true)))
+      .where(and(eq(invoices.companyId, companyId), issuedEetReceipt))
       .limit(1),
     db
       .select({ id: cashVouchers.id })

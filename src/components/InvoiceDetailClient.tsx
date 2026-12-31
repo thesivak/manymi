@@ -362,7 +362,12 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
     }
     setBusy(true);
     try {
-      const result = await recordInvoicePaymentWithBankCheck(invoice.id, { amountMinor: minor, paidAt, method, channel, subjectToEet, note }, confirm);
+      // Posílá se jen ruční volba: výchozí příznak určí server podle skutečného data platby,
+      // které se po spárování s bankovním pohybem může od formuláře lišit.
+      const result = await recordInvoicePaymentWithBankCheck(invoice.id, {
+        amountMinor: minor, paidAt, method, channel, note,
+        subjectToEet: isEetInForce(paidAt) ? eetChoice : null,
+      }, confirm);
       if (!result.ok) {
         if (!result.cancelled) toast.error(result.error ?? "Nepodařilo se zapsat úhradu.");
       } else {

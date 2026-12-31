@@ -1,13 +1,19 @@
 import crypto from "node:crypto";
+import type { ReactElement } from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { cashRegisters, cashVouchers, documentAuditEvents, payments, userPreferences, type Company } from "@/db/schema";
+import { bankTransactions, cashRegisters, cashVouchers, documentAuditEvents, invoices, payments, userPreferences, type Company } from "@/db/schema";
+import { POST as bankPost } from "@/app/api/bank/route";
 import { POST as cashPost } from "@/app/api/cash/route";
 import { GET, PATCH } from "@/app/api/eet/route";
 import { DELETE as dismissNotice } from "@/app/api/eet/notice/route";
+import NewInvoicePage from "@/app/(app)/faktury/nova/page";
+import { POST as invoiceAction } from "@/app/api/invoices/[id]/actions/route";
 import { PATCH as invoicePatch } from "@/app/api/invoices/[id]/route";
 import { DELETE as paymentDelete, POST as paymentPost } from "@/app/api/invoices/[id]/payments/route";
+import { ingestBankRows } from "@/lib/bank-service";
+import { recordInvoicePaymentWithBankCheck } from "@/lib/invoice-payment-client";
 import { buildEetCsv, hasEetRecords, loadEetRecords } from "@/lib/eet-records";
 import { localTestDbEnabled } from "./helpers/local-test-db";
 import { invoiceRow, mcp, mcpError, newCompany, OWNER, removeCompanies } from "./helpers/review-fixtures";
@@ -71,6 +77,87 @@ describe.skipIf(!localTestDbEnabled())("EET 2.0 proti izolovanému PostgreSQL", 
     expect(await paymentsOf()).toHaveLength(cases.length);
   });
 
+  /** Bankovní pohyb s VS dokladu, zatím nespárovaný. */
+  const movement = async (inv: Json, bookedAt: string) => {
+    const id = crypto.randomUUID();
+    const { variableSymbol, totalMinor } = await invoiceRow(inv.id);
+    await db.insert(bankTransactions).values({
+      id, companyId: company.id, direction: "credit", bookedAt, amountMinor: totalMinor, currency: "CZK", variableSymbol, createdAt: DAY,
+    });
+    return id;
+  };
+  const pair = (transactionId: string, invoiceId: string, extra: Json = {}) =>
+    read(bankPost(request("POST", { kind: "pair_manual", transactionId, invoiceId, ...extra })));
+
+  it("přijaté spárování s bankou zachová okolnost i volbu EET z formuláře", async () => {
+    // Skutečný klient proti skutečným routám: úhrada → 409 s čekajícím pohybem → pair_manual.
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      const req = new Request(`http://localhost${url}`, init);
+      const id = url.match(/invoices\/([^/]+)\/payments/)?.[1];
+      return id ? paymentPost(req, withId(id)) : bankPost(req);
+    });
+    try {
+      const cases: Array<[Json, string, Json]> = [
+        [{ channel: "on_site", subjectToEet: null }, DAY, { channel: "on_site", subjectToEet: true }],
+        [{ channel: null, subjectToEet: true }, DAY, { channel: null, subjectToEet: true }],
+        [{ channel: "on_site", subjectToEet: false }, DAY, { channel: "on_site", subjectToEet: false }],
+        [{}, DAY, { channel: null, subjectToEet: false }],
+        // Výchozí hodnota se řídí datem pohybu, ne datem z formuláře.
+        [{ channel: "on_site", subjectToEet: null }, "2026-12-31", { channel: "on_site", subjectToEet: false }],
+        [{ channel: "on_site", subjectToEet: null, paidAt: "2026-12-30" }, "2027-01-02", { channel: "on_site", subjectToEet: true }],
+      ];
+      for (const [choice, bookedAt, expected] of cases) {
+        const inv = await invoice();
+        const txId = await movement(inv, bookedAt);
+        const { totalMinor } = await invoiceRow(inv.id);
+        const result = await recordInvoicePaymentWithBankCheck(
+          inv.id, { amountMinor: totalMinor, method: "bank_transfer", paidAt: DAY, note: "", ...choice }, async () => true,
+        );
+        expect(result, JSON.stringify(choice)).toEqual({ ok: true, paired: true });
+        const [tx] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, txId));
+        const saved = (await paymentsOf()).filter((p) => p.originInvoiceId === inv.id);
+        expect(saved).toHaveLength(1);
+        expect(saved[0], JSON.stringify(choice)).toMatchObject({ id: tx.paymentId, method: "bank_transfer", paidAt: bookedAt, ...expected });
+        expect((await loadEetRecords(company.id)).some((r) => r.id === saved[0].id)).toBe(expected.subjectToEet);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ruční párování odmítne neplatnou volbu a nic nezapíše, automatické zůstává běžným převodem", async () => {
+    const inv = await invoice();
+    const old = await movement(inv, "2026-12-31");
+    const early = await pair(old, inv.id, { channel: "on_site", subjectToEet: true });
+    expect(early.status).toBe(400);
+    expect(early.body.error).toMatch(/1\. 1\. 2027/);
+    for (const bad of [{ channel: "terminal" }, { channel: "pigeon" }, { subjectToEet: "ano" }]) {
+      expect((await pair(old, inv.id, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(await paymentsOf()).toHaveLength(0);
+    expect((await db.select().from(bankTransactions).where(eq(bankTransactions.id, old)))[0].matchStatus).toBe("unmatched");
+    expect((await pair(old, inv.id)).status).toBe(200);
+
+    const auto = await invoice();
+    const row = await invoiceRow(auto.id);
+    expect((await ingestBankRows({
+      companyId: company.id, creditedAccount: "CZ2808000000006755816339", source: "csas_email", sourceId: "eet-auto", actor: "test",
+      rows: [{ direction: "credit", bookedAt: DAY, amountMinor: row.totalMinor, currency: "CZK", variableSymbol: row.variableSymbol, counterpartyAccount: "", counterpartyName: "Odběratel", note: "" }],
+    })).matchedCount).toBe(1);
+    expect((await paymentsOf()).map((p) => [p.channel, p.subjectToEet])).toEqual([[null, false], [null, false]]);
+  });
+
+  it("šablona prodejky přenese okolnost platby, rozhodnutí o EET ne", async () => {
+    for (const [paymentMethod, paymentChannel] of [["card", "online"], ["bank_transfer", "on_site"]]) {
+      const src = await mcp(company, "create_invoice", { docType: "sales_receipt", items: ITEMS, ...CUSTOMER, action: "issue", paymentMethod, paymentChannel, subjectToEet: true });
+      const saved = await read(invoiceAction(request("POST", { action: "save_template", name: "Prodejka" }), withId(src.id)));
+      expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+      const page = (await NewInvoicePage({ searchParams: Promise.resolve({ templateId: saved.body.templateId }) })) as ReactElement<{ initialData: Json }>;
+      expect(page.props.initialData).toMatchObject({ docType: "sales_receipt", paymentMethod, paymentChannel });
+      expect(page.props.initialData.subjectToEet ?? null).toBeNull();
+    }
+  });
+
   it("smazaná EET úhrada zůstane v auditní stopě", async () => {
     const inv = await invoice();
     await pay(inv.id, { method: "cash", amountMinor: 1000, paidAt: DAY });
@@ -106,6 +193,11 @@ describe.skipIf(!localTestDbEnabled())("EET 2.0 proti izolovanému PostgreSQL", 
     const draft = await mcp(company, "create_invoice", { docType: "sales_receipt", items: ITEMS, ...CUSTOMER });
     expect(draft).toMatchObject({ paymentMethod: "cash", subjectToEet: null });
     expect(await loadEetRecords(company.id)).toEqual([]);
+    // Koncept s výslovným „ano“ není tržba: nepočítá ho seznam ani banner v Přehledu.
+    await db.update(invoices).set({ subjectToEet: true }).where(eq(invoices.id, draft.id));
+    expect(await loadEetRecords(company.id)).toEqual([]);
+    expect(await hasEetRecords(company.id)).toBe(false);
+    await db.update(invoices).set({ subjectToEet: null }).where(eq(invoices.id, draft.id));
     const issued = await read(invoicePatch(request("PATCH", { action: "issue" }), withId(draft.id)));
     expect(issued.status, JSON.stringify(issued.body)).toBe(200);
     expect(await invoiceRow(draft.id)).toMatchObject({ status: "issued", subjectToEet: true });

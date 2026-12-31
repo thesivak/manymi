@@ -1160,6 +1160,7 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS subject_to_eet BOOLEAN`,
     `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS subject_to_eet BOOLEAN`,
     `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS eet_notice_dismissed_at TEXT`,
+    `ALTER TABLE invoice_templates ADD COLUMN IF NOT EXISTS payment_channel TEXT`,
   ],
 };
 

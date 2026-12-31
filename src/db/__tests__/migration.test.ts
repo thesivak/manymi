@@ -35,6 +35,7 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
     })),
     payments: (dump.payments ?? []).map((row) => ({ ...row, channel: null, subject_to_eet: null })),
     cash_vouchers: (dump.cash_vouchers ?? []).map((row) => ({ ...row, subject_to_eet: null })),
+    invoice_templates: (dump.invoice_templates ?? []).map((row) => ({ ...row, payment_channel: null })),
     user_preferences: (dump.user_preferences ?? []).map((row) => ({ ...row, eet_notice_dismissed_at: null })),
   });
 

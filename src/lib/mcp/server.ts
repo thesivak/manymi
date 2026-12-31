@@ -837,7 +837,7 @@ async function executeMcpTool(
             note: payments.note,
           })
           .from(paymentAllocations)
-          .innerJoin(payments, eq(paymentAllocations.paymentId, payments.id))
+          .innerJoin(payments, and(eq(paymentAllocations.paymentId, payments.id), eq(payments.companyId, company.id)))
           .where(eq(paymentAllocations.invoiceId, inv.id)),
       ]);
 

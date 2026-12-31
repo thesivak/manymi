@@ -713,6 +713,8 @@ export const invoiceTemplates = pgTable(
     description: text("description").notNull().default(""),
     dueDays: integer("due_days").notNull().default(14),
     paymentMethod: text("payment_method").notNull().default("bank_transfer"),
+    /** Okolnost platby prodejky (terminal | online | on_site); volba EET se do šablony neukládá. */
+    paymentChannel: text("payment_channel"),
     currency: text("currency").notNull().default("CZK"),
     vatMode: text("vat_mode").notNull().default("standard"),
     priceType: text("price_type").notNull().default("without_vat"),
