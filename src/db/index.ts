@@ -1153,7 +1153,8 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   // Systémová věta o vyúčtování zálohy odděleně od poznámky uživatele; NULL = starší doklad má text v note_before.
   37: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS settlement_note TEXT`],
   // Členění DPH na položce dokladu a v ceníku, zkratky POHODY podle firmy; NULL = neurčeno (starší doklady).
-  38: [
+  // Verze 38 je vyhrazená pro EET (PR #45). Migrátor doplní každou chybějící verzi, na pořadí sloučení nezáleží.
+  39: [
     `ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
     `ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
     `ALTER TABLE companies ADD COLUMN IF NOT EXISTS pohoda_vat_map_json TEXT`,
@@ -1188,7 +1189,8 @@ async function migrate(sql: Sql): Promise<void> {
     if (safeDbErrorFields(err).code === "42P01") return new Set<number>();
     throw err;
   });
-  if (before.has(SCHEMA_VERSION)) return;
+  // Nestačí nejvyšší verze: nižší číslo se může do kódu dostat později (souběžné větve) a tiše by se přeskočilo.
+  if (hasBaseline(before) && DELTA_VERSIONS.every((version) => before.has(version))) return;
 
   await sql.begin(async (tx) => {
     if (hasBaseline(before)) await limitMigrationTime(tx);

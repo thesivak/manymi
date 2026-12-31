@@ -5,7 +5,7 @@
  * a kategorie řádku (`tax.ts`). `null` = neurčeno; `0U` / `0P` jsou naopak výslovné rozhodnutí
  * „bez vlivu na DPH“. Čistý modul bez databáze, používá ho editor, API, MCP i exporty.
  */
-import { resolveCountryCode } from "./czech";
+import { findCountryCode } from "./czech";
 import type { CompanyVatStatus, LineTaxCategory, VatRegime } from "./tax";
 
 export type VatClassificationDirection = "sale" | "purchase";
@@ -135,11 +135,11 @@ export interface PurchaseClassificationContext {
 /**
  * Návrh členění nákupu. Tuzemský nákup předpokládá plný nárok na odpočet, krácení a majetek volí
  * účetní. Dovoz a plnění ze třetích zemí se neodhaduje. Webový formulář ukládá přenesení vždy jako
- * tuzemské, u zahraničního dodavatele se proto neodvozuje nic.
+ * tuzemské, u zahraničního dodavatele nebo dodavatele bez země i DIČ se proto neodvozuje nic.
  */
 export function defaultPurchaseVatClassification(ctx: PurchaseClassificationContext): string | null {
   if (!usesVatClassification(ctx.vatStatus)) return null;
-  const domesticSupplier = resolveCountryCode(ctx.supplierCountry, ctx.supplierDic) === "CZ";
+  const domesticSupplier = findCountryCode(ctx.supplierCountry, ctx.supplierDic) === "CZ";
   switch (ctx.vatRegime) {
     case "domestic":
       return ctx.vatStatus === "vat_payer" && ctx.vatRate > 0 && domesticSupplier ? "40-41" : null;

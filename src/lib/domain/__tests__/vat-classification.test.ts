@@ -7,6 +7,7 @@ import {
   type ExportableInvoice,
   type ExportablePurchase,
 } from "../exports";
+import { allocateProportionally } from "../money";
 import {
   DEFAULT_POHODA_VAT_IDS,
   defaultPurchaseVatClassification,
@@ -67,6 +68,11 @@ describe("výchozí členění", () => {
     expect(purchase("domestic", 0)).toBeNull();
     expect(purchase("domestic", 21, { supplierDic: "DE123456789" })).toBeNull();
     expect(purchase("domestic_rc_92a", 21, { supplierCountry: "DE" })).toBeNull();
+    // Bez země i DIČ (nebo s neznámou zemí) není jisté, že jde o českého plátce.
+    expect(purchase("domestic", 21)).toBeNull();
+    expect(purchase("domestic_rc_92a", 0, { supplierCountry: "", supplierDic: "" })).toBeNull();
+    expect(purchase("domestic", 21, { supplierCountry: "Atlantida" })).toBeNull();
+    expect(purchase("domestic", 21, { supplierCountry: "Česká republika" })).toBe("40-41");
   });
 
   it("nákup podle režimu", () => {
@@ -188,6 +194,67 @@ describe("POHODA XML", () => {
     expect(sum("priceVAT")).toBe(purchase.vatTotalMinor);
   });
 
+  // Základ a daň každého řádku XML podle zkratky členění (řádek bez zkratky ji dědí z hlavičky).
+  const groups = (purchase: ExportablePurchase, currency = "homeCurrency") => {
+    const xml = detail(buildPohodaXml("08765430", [], { purchases: [purchase], vatMap: { "40-41": "PPlny", "40-41k": "PKrac" } }));
+    return Object.fromEntries(
+      xml.split("<inv:invoiceItem>").slice(1).map((row) => {
+        expect(row).toContain(`<inv:${currency}>`);
+        const value = (tag: string) => row.match(new RegExp(`<typ:${tag}>(-?[\\d.]+)<`))![1];
+        return [row.match(/<typ:ids>(P\w+)</)?.[1] ?? "?", [value("price"), value("priceVAT")]];
+      }),
+    );
+  };
+  const rows = (items: Array<Record<string, unknown>>) =>
+    JSON.stringify(items.map((it) => ({ description: "Nákup", quantityMilli: 1000, unit: "ks", vatRate: 21, ...it })));
+  const totals = (base: number, vat: number) => ({
+    subtotalMinor: base, vatTotalMinor: vat, totalMinor: base + vat,
+    subtotalCzkMinor: base, vatTotalCzkMinor: vat, totalCzkMinor: base + vat,
+  });
+
+  it("skupiny s cenou bez DPH a s DPH mají každá svůj skutečný základ a daň", () => {
+    const itemsJson = rows([
+      { unitPriceMinor: 10000, priceType: "without_vat", vatClassification: "40-41" },
+      { unitPriceMinor: 12100, priceType: "with_vat", vatClassification: "40-41k" },
+    ]);
+    expect(groups(purchaseDoc([], { itemsJson, ...totals(20000, 4200) }))).toEqual({
+      PPlny: ["100.00", "21.00"],
+      PKrac: ["100.00", "21.00"],
+    });
+    // Starší dobropis: záporná hlavička, kladné položky.
+    expect(groups(purchaseDoc([], { itemsJson, ...totals(-20000, -4200) }))).toEqual({
+      PPlny: ["-100.00", "-21.00"],
+      PKrac: ["-100.00", "-21.00"],
+    });
+  });
+
+  it("uložené částky položek se nepřepočítávají ani u cizí měny", () => {
+    const itemsJson = rows([
+      { unitPriceMinor: 10000, subtotalMinor: 10000, vatMinor: 2099, vatClassification: "40-41" },
+      { unitPriceMinor: 5000, subtotalMinor: 4500, vatMinor: 945, vatClassification: "40-41k" },
+    ]);
+    expect(groups(purchaseDoc([], { itemsJson, ...totals(14500, 3044) }))).toEqual({
+      PPlny: ["100.00", "20.99"],
+      PKrac: ["45.00", "9.45"],
+    });
+    const eur = purchaseDoc([], {
+      itemsJson, ...totals(14500, 3044), currency: "EUR", exchangeRate: "24.415", exchangeRateSource: "manual",
+      subtotalCzkMinor: 354018, vatTotalCzkMinor: 74319, totalCzkMinor: 428337,
+    });
+    expect(groups(eur, "foreignCurrency")).toEqual({ PPlny: ["100.00", "20.99"], PKrac: ["45.00", "9.45"] });
+  });
+
+  it("sleva jako záporná položka zůstane ve své skupině", () => {
+    const itemsJson = rows([
+      { unitPriceMinor: 10000, vatClassification: "40-41" },
+      { unitPriceMinor: -9900, vatClassification: "40-41k" },
+    ]);
+    expect(groups(purchaseDoc([], { itemsJson, ...totals(100, 21) }))).toEqual({
+      PPlny: ["100.00", "21.00"],
+      PKrac: ["-99.00", "-20.79"],
+    });
+  });
+
   it("najde kódy bez zkratky, stornované nákupy vynechá", () => {
     const sales = [saleDoc([{ code: "26z" }, { code: "26z" }, { code: "01-02" }])];
     const bought = [purchaseDoc([{ code: "42k" }]), purchaseDoc([{ code: "42m" }], { status: "cancelled" })];
@@ -210,9 +277,30 @@ describe("ostatní exporty", () => {
     expect(lines[3]).toContain("21,00");
   });
 
+  it("řádkové CSV zachová uloženou daň importovaného nákupu", () => {
+    const itemsJson = JSON.stringify([
+      { description: "Import", quantityMilli: 1000, unitPriceMinor: 10000, vatRate: 21, subtotalMinor: 10000, vatMinor: 2099 },
+      { description: "Ručně", quantityMilli: 1000, unitPriceMinor: 12100, priceType: "with_vat", vatRate: 21 },
+    ]);
+    const [, first, second] = buildVatLinesCsv([], [purchaseDoc([], { itemsJson })], {}).trim().split("\n");
+    expect(first).toContain(";100,00;20,99;");
+    expect(second).toContain(";100,00;21,00;");
+  });
+
   it("ISDOC se členěním nemění", () => {
     // UUID dokladu je odvozené od dokladu, výstup je proto porovnatelný.
     const clean = (xml: string) => xml.replace(/<UUID>.*?<\/UUID>/g, "");
     expect(clean(buildIsdocXml(saleDoc([{ code: "01-02p" }])))).toBe(clean(buildIsdocXml(saleDoc([{}]))));
+  });
+});
+
+describe("rozdělení platby podle vah", () => {
+  it("podíly nejsou záporné a dají přesně celek", () => {
+    expect(allocateProportionally(10002, [1, 1, 1, 1])).toEqual([2501, 2500, 2501, 2500]);
+    for (const [total, weights] of [[1, [5, 5, 5, 5, 5]], [3, Array(50).fill(121)], [0, [1, 2]], [100, [0, 7, 0]]] as Array<[number, number[]]>) {
+      const shares = allocateProportionally(total, weights);
+      expect(shares.reduce((s, v) => s + v, 0)).toBe(total);
+      expect(Math.min(...shares)).toBeGreaterThanOrEqual(0);
+    }
   });
 });

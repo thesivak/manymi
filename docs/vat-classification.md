@@ -50,7 +50,7 @@
 - **Položka vydaného dokladu**: editor faktury. Bez ruční volby platí „Podle režimu“.
 - **Ceník**: výchozí kód položky, převezme se do dokladu.
 - **Nákup**: formulář, převod z Inboxu i MCP. Kód se doplní hned při zápisu a ukládá se do `purchases.items_json`.
-- **Oprava po vystavení**: detail faktury (Daňové údaje a audit) a seznam nákupů → Upravit. Změní se jen členění, zapíše se auditní událost `vat_classification_changed`. Uzavřené období, storno a role účetní změnu nedovolí.
+- **Oprava po vystavení**: detail faktury (Daňové údaje a audit) a seznam nákupů → Upravit. Změní se jen členění, zapíše se auditní událost `vat_classification_changed`. Uzavřené období, storno a role účetní změnu nedovolí. Pokud členění mezitím změnil někdo jiný, uložení skončí chybou 409 a nic nepřepíše.
 
 **Neplátce DPH** pole nevidí a kód se mu neukládá. REST API ho ignoruje, MCP vrátí chybu.
 
@@ -71,14 +71,15 @@
 
 - Koncept, nabídka a záloha ukládají jen ruční volbu. Výsledný kód se zafixuje vystavením.
 - Kopie, dobropis, vyúčtování a převod nabídky přebírají jen ruční volbu; ostatní se určí znovu podle režimu nového dokladu.
+- Dodavatel bez země i DIČ se za českého nepovažuje, tuzemský nákup pak zůstane neurčený.
 - Neznámý kód nebo kód opačného směru se odmítne. Neobvyklá kombinace s režimem a neurčené členění jen upozorní.
 - Doklady vzniklé před migrací mají členění neurčené, zpětně se nedopočítává.
 
 ## Exporty
 
-- **POHODA XML**: kód se převede na zkratku z agendy Členění DPH. Zkratky se nastavují pro každou firmu v Nastavení → Export & import (`companies.pohoda_vat_map_json`), běžné mají výchozí hodnotu (`DEFAULT_POHODA_VAT_IDS`). **Výchozí zkratky je potřeba ověřit s účetní.** Stejný kód na všech položkách jde na hlavičku, odchylky na řádky. Nákup s různými kódy se rozepíše podle sazby a kódu, součty zůstávají.
+- **POHODA XML**: kód se převede na zkratku z agendy Členění DPH. Zkratky se nastavují pro každou firmu v Nastavení → Export & import (`companies.pohoda_vat_map_json`), běžné mají výchozí hodnotu (`DEFAULT_POHODA_VAT_IDS`). **Výchozí zkratky je potřeba ověřit s účetní.** Stejný kód na všech položkách jde na hlavičku, odchylky na řádky. Nákup s různými kódy se rozepíše podle sazby a kódu. Každá skupina má základ a daň svých položek (uložené částky mají přednost před přepočtem z ceny), na součet dokladu se dorovnává jen haléřový rozdíl.
 - **Kód bez zkratky**: `GET/POST /api/exports` vrátí 409 `pohoda_vat_unmapped` se seznamem dokladů. Uživatel doplní zkratku, nebo export potvrdí (`allowUnmapped`); kód se pak do XML nezapíše.
-- **CSV po položkách** (`/api/exports?format=vat-lines`): prodej i nákup s kódem, popisem a zkratkou.
+- **CSV po položkách** (`/api/exports?format=vat-lines`): prodej i nákup s kódem, popisem a zkratkou. Částky importovaných nákupů jsou uložené hodnoty, nepřepočítávají se.
 - **ISDOC** pro členění nemá pole, beze změny.
 
 ## MCP
@@ -87,7 +88,7 @@
 
 ## Databáze
 
-Delta migrace 38 přidává tři nullable sloupce: `invoice_items.vat_classification`, `catalog_items.vat_classification`, `companies.pohoda_vat_map_json`.
+Delta migrace 39 přidává tři nullable sloupce: `invoice_items.vat_classification`, `catalog_items.vat_classification`, `companies.pohoda_vat_map_json`. Verze 38 patří EET (PR #45). Migrátor při startu doplní každou verzi, která v databázi chybí, i když už má vyšší; na pořadí sloučení proto nezáleží.
 
 ## Co chybí
 

@@ -5,10 +5,12 @@ import { DocumentDomainError } from "@/lib/domain/documents";
 import { updateVatClassification } from "@/lib/domain/vat-classification-update";
 import { requireWriteAccess } from "@/lib/permissions";
 
+const codeList = z.array(z.string().trim().nullable().transform((v) => v || null)).max(1000);
 const schema = z.object({
   direction: z.enum(["sale", "purchase"]),
   id: z.string().min(1),
-  codes: z.array(z.string().trim().nullable().transform((v) => v || null)).max(1000),
+  codes: codeList,
+  previousCodes: codeList,
 });
 
 /** Oprava členění DPH vystaveného dokladu nebo nákupu. Částky ani daň se nemění. */
@@ -26,6 +28,7 @@ export async function PATCH(req: Request) {
       direction: parsed.data.direction,
       documentId: parsed.data.id,
       codes: parsed.data.codes,
+      previousCodes: parsed.data.previousCodes,
       actorUserId: ctx.userId,
       actorLabel: ctx.userEmail || "web",
     });

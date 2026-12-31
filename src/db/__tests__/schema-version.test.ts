@@ -23,8 +23,14 @@ const RELEASED: Record<number, string> = {
   35: "294da7d165bdf49923a2e988a953920a4ec318085ef0ee0bf72b681de74f518c",
   36: "3079d2d10371093f5c0c99f9da7009ac70e7557784f5039b6bd65241f33a9f23",
   37: "0e49524f8552f0c5954c439e9b431e2a2ea387474a1ec28f0c9fcb7c93e75cfd",
-  38: "3512fb05516623cc7a1391642ff24be8670c8d12079d8a17c89d1af18ada3507",
+  39: "3512fb05516623cc7a1391642ff24be8670c8d12079d8a17c89d1af18ada3507",
 };
+
+/**
+ * Čísla vyhrazená souběžně otevřeným větvím. Verze tu smí chybět; jakmile se sloučí, přibude do
+ * RELEASED a záznam odtud lze odebrat. Jiná mezera v číslování je chyba.
+ */
+const RESERVED: Record<number, string> = { 38: "EET, PR #45" };
 
 /** Seznam superadminů se do bootstrapu vkládá z konfigurace, otisk na něm nezávisí. */
 const emailList = SUPERADMIN_EMAILS.map((e) => `'${e.replace(/'/g, "''")}'`).join(", ");
@@ -48,7 +54,8 @@ describe("verze databázového schématu", () => {
     const numbers = Object.keys(versions).map(Number);
     expect(numbers, "Nové verzi chybí otisk v RELEASED").toEqual(Object.keys(RELEASED).map(Number));
     expect(BASELINE_VERSION).toBe(29);
-    expect(numbers).toEqual(numbers.map((_, i) => BASELINE_VERSION + i));
+    const known = [...new Set([...numbers, ...Object.keys(RESERVED).map(Number)])].sort((a, b) => a - b);
+    expect(known).toEqual(known.map((_, i) => BASELINE_VERSION + i));
     expect(SCHEMA_VERSION).toBe(numbers.at(-1));
   });
 

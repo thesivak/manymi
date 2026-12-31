@@ -10,6 +10,8 @@ import { POST as invoiceAction } from "@/app/api/invoices/[id]/actions/route";
 import { POST as purchasePost } from "@/app/api/purchases/route";
 import { POST as settingsPost } from "@/app/api/settings/route";
 import { PATCH } from "@/app/api/vat-classification/route";
+import { issueAdvanceTaxDocument } from "@/lib/domain/documents";
+import { lockInvoice, recordInvoicePayment } from "@/lib/domain/settlement";
 import { localTestDbEnabled } from "./helpers/local-test-db";
 import { invoiceRow, itemRows, mcp, mcpError, newCompany, OWNER, removeCompanies, YEAR } from "./helpers/review-fixtures";
 
@@ -63,7 +65,13 @@ describe.skipIf(!localTestDbEnabled())("členění DPH proti izolovanému Postgr
     read(purchasePost(request("POST", { supplier: { name: "Dodavatel", dic: "CZ27082440" }, issueDate: DAY, duzp: DAY, ...body })));
   const purchaseItems = async (id: string): Promise<Json[]> =>
     JSON.parse((await db.select().from(purchases).where(eq(purchases.id, id)))[0]!.itemsJson);
-  const fix = (body: Json) => read(PATCH(request("PATCH", body)));
+  const currentCodes = async (body: Json): Promise<Array<string | null>> =>
+    body.direction === "sale"
+      ? codes(body.id)
+      : (await purchaseItems(body.id)).map((it) => it.vatClassification ?? null);
+  // Bez `previousCodes` se chová jako právě načtená stránka.
+  const fix = async (body: Json) =>
+    read(PATCH(request("PATCH", { ...body, previousCodes: body.previousCodes ?? (await currentCodes(body)) })));
   const exported = async (query: string) => {
     const res = await exportGet(request("GET", undefined, `?${query}`));
     return { status: res.status, text: await res.text() };
@@ -160,6 +168,42 @@ describe.skipIf(!localTestDbEnabled())("členění DPH proti izolovanému Postgr
     expect((await fix({ direction: "sale", id: inv.id, codes: [null, null] })).status).toBe(409);
     expect((await fix({ direction: "purchase", id: pur.body.id, codes: [null] })).status).toBe(409);
     expect(await codes(inv.id)).toEqual(["01-02", "26"]);
+  });
+
+  it("souběžná oprava nepřepíše cizí změnu", async () => {
+    const inv = await create(doc([line(), line()]));
+    const opened = await codes(inv.id);
+    expect((await fix({ direction: "sale", id: inv.id, codes: ["26", "01-02"], previousCodes: opened })).status).toBe(200);
+    const late = await fix({ direction: "sale", id: inv.id, codes: ["01-02", "01-02p"], previousCodes: opened });
+    expect(late.status).toBe(409);
+    expect(late.body.error).toMatch(/mezitím změnil/);
+    expect(await codes(inv.id)).toEqual(["26", "01-02"]);
+
+    const pur = await buy({ items: [line()] });
+    expect((await fix({ direction: "purchase", id: pur.body.id, codes: ["40-41k"], previousCodes: ["40-41"] })).status).toBe(200);
+    expect((await fix({ direction: "purchase", id: pur.body.id, codes: ["40-41m"], previousCodes: ["40-41"] })).status).toBe(409);
+    expect((await purchaseItems(pur.body.id))[0].vatClassification).toBe("40-41k");
+  });
+
+  it.each([
+    ["čtyři stejné skupiny", 10_002, ["01-02", "01-02c", "01-02p", "26"]],
+    ["víc skupin než haléřů", 3, ["01-02", "01-02c", "01-02p", "26", "26z"]],
+  ])("daňový doklad k platbě: %s dají přesně přijatou částku", async (_name, amountMinor, chosen) => {
+    const proforma = await create(doc(chosen.map((vatClassification) => line({ vatClassification })), { docType: "proforma" }));
+    await db.transaction(async (tx) => {
+      await recordInvoicePayment(tx, {
+        companyId: company.id, invoice: (await lockInvoice(tx, company.id, proforma.id))!, allocMinor: amountMinor,
+        currency: "CZK", paidAt: DAY, method: "bank_transfer", variableSymbol: "1", note: "",
+      });
+    });
+    const td = await issueAdvanceTaxDocument({ company, proformaId: proforma.id });
+    const row = await invoiceRow(td.id);
+    const items = await itemRows(td.id);
+    expect(row.totalMinor).toBe(amountMinor);
+    expect(row.subtotalMinor + row.vatTotalMinor).toBe(amountMinor);
+    expect(items.reduce((s, it) => s + it.totalMinor, 0)).toBe(amountMinor);
+    expect(items.every((it) => it.totalMinor > 0)).toBe(true);
+    if (amountMinor > 100) expect(items.map((it) => it.totalMinor)).toEqual([2501, 2500, 2501, 2500]);
   });
 
   it("cizí firma doklad neopraví", async () => {

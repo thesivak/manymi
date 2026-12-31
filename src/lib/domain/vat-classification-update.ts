@@ -16,10 +16,12 @@ export async function updateVatClassification(params: {
   documentId: string;
   /** Kód každé položky v pořadí na dokladu; null = neurčeno. */
   codes: Array<string | null>;
+  /** Kódy, ze kterých uživatel vycházel. Pokud je mezitím změnil někdo jiný, uložení se odmítne. */
+  previousCodes: Array<string | null>;
   actorUserId?: string | null;
   actorLabel: string;
 }): Promise<{ changed: number }> {
-  const { company, direction, documentId, codes } = params;
+  const { company, direction, documentId, codes, previousCodes } = params;
   if (!usesVatClassification(normalizeCompanyVatStatus(company.vatStatus, company.vatPayer))) {
     throw new DocumentDomainError("Firma je neplátce DPH, členění DPH se u ní neeviduje.", 400);
   }
@@ -28,7 +30,7 @@ export async function updateVatClassification(params: {
     if (error) throw new DocumentDomainError(error, 400);
   }
   const assertCount = (count: number) => {
-    if (count !== codes.length) {
+    if (count !== codes.length || count !== previousCodes.length) {
       throw new DocumentDomainError("Položky dokladu se mezitím změnily. Obnovte stránku a zkuste to znovu.", 409);
     }
   };
@@ -57,6 +59,9 @@ export async function updateVatClassification(params: {
 
     const changes: Array<{ position: number; from: string | null; to: string | null }> = [];
     const track = (position: number, from: string | null) => {
+      if (from !== previousCodes[position]) {
+        throw new DocumentDomainError("Členění DPH mezitím změnil někdo jiný. Obnovte stránku a zkuste to znovu.", 409);
+      }
       const to = codes[position]!;
       if (from !== to) changes.push({ position, from, to });
       return from !== to;

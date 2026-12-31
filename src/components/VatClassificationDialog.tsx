@@ -35,7 +35,8 @@ export function VatClassificationDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const [codes, setCodes] = useState(items.map((it) => it.vatClassification));
+  const [previousCodes] = useState(() => items.map((it) => it.vatClassification));
+  const [codes, setCodes] = useState(previousCodes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -46,7 +47,7 @@ export function VatClassificationDialog({
       const res = await fetch("/api/vat-classification", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ direction, id: documentId, codes }),
+        body: JSON.stringify({ direction, id: documentId, codes, previousCodes }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {

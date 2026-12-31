@@ -7,8 +7,10 @@
 
 import { extractCzechBankCode, extractVariableSymbol, resolveCountryCode } from "./czech";
 import {
+  allocateProportionally,
   applyAdvanceDeductionsToVatBuckets,
   calculateInvoiceTotals,
+  calculateLineItem,
   convertMinorToCzk,
   parseVatBreakdownSnapshot,
   resolveAdvanceDeductionCzk,
@@ -968,7 +970,12 @@ type PurchaseItemRow = {
   priceType?: "with_vat" | "without_vat";
   vatRate: number;
   vatClassification: string | null;
+  /** Částky uložené při zápisu nebo importu; ručně zapsané nákupy je nemají. */
+  subtotalMinor?: number;
+  vatMinor?: number;
 };
+
+type PurchaseLine = PurchaseItemRow & { subtotalMinor: number; vatMinor: number };
 
 function parsePurchaseItems(itemsJson: string | null | undefined): PurchaseItemRow[] {
   try {
@@ -981,10 +988,30 @@ function parsePurchaseItems(itemsJson: string | null | undefined): PurchaseItemR
       priceType: it.priceType === "with_vat" ? "with_vat" : "without_vat",
       vatRate: it.vatRate ?? 21,
       vatClassification: it.vatClassification ?? null,
+      subtotalMinor: it.subtotalMinor,
+      vatMinor: it.vatMinor,
     }));
   } catch {
     return [];
   }
+}
+
+/** Položky nákupu se základem a daní: uložené částky mají přednost, jinak se dopočítají z ceny. */
+function purchaseLines(
+  p: Pick<ExportablePurchase, "itemsJson" | "vatMode" | "vatRegime" | "subtotalMinor">,
+): PurchaseLine[] {
+  const lines = parsePurchaseItems(p.itemsJson).map((it) => {
+    if (typeof it.subtotalMinor === "number" && typeof it.vatMinor === "number") return it as PurchaseLine;
+    const { subtotalMinor, vatMinor } = calculateLineItem(
+      it, p.vatMode as VatMode, "without_vat", 0, (p.vatRegime as VatRegime) || undefined,
+    );
+    return { ...it, subtotalMinor, vatMinor };
+  });
+  // Starší dobropisy mají zápornou hlavičku, ale kladné položky.
+  if (p.subtotalMinor < 0 && lines.reduce((s, it) => s + it.subtotalMinor, 0) > 0) {
+    return lines.map((it) => ({ ...it, subtotalMinor: -it.subtotalMinor, vatMinor: -it.vatMinor }));
+  }
+  return lines;
 }
 
 /** Zkratka POHODY pro celý doklad, pokud mají všechny položky stejné členění a to má zkratku. */
@@ -1006,37 +1033,46 @@ const pohodaClassXml = (ns: string, c: PohodaVatClass, indent: string) =>
 
 type RateSums = { baseDoc: number; vatDoc: number; baseCzk: number; vatCzk: number };
 
-/** Rozdělí součty jedné sazby podle členění v poměru položek; haléřový zbytek nese poslední část. */
+/**
+ * Upraví součty skupin tak, aby daly přesně `target`. Haléřový rozdíl nese největší skupina; větší
+ * rozdíl znamená, že cílový součet nevznikl z položek, a dělí se v jejich poměru.
+ */
+function reconcileParts(values: number[], target: number, tolerance: number): number[] {
+  const total = values.reduce((s, v) => s + v, 0);
+  const diff = target - total;
+  if (diff === 0) return values;
+  if (Math.abs(diff) > tolerance && (values.every((v) => v >= 0) || values.every((v) => v <= 0))) {
+    const sign = Math.sign(target) || 1;
+    return allocateProportionally(Math.abs(target), values.map(Math.abs)).map((v) => v * sign);
+  }
+  const largest = values.reduce((best, v, i) => (Math.abs(v) > Math.abs(values[best]!) ? i : best), 0);
+  return values.map((v, i) => (i === largest ? v + diff : v));
+}
+
+/** Rozdělí součty jedné sazby podle členění. Každá skupina má základ a daň svých položek. */
 function splitByClassification(
   sums: RateSums,
-  items: PurchaseItemRow[],
+  items: PurchaseLine[],
+  toCzk: (minor: number) => number,
 ): Array<{ sums: RateSums; code: string | null }> {
-  const weights = new Map<string | null, number>();
+  const groups = new Map<string | null, { base: number; vat: number }>();
   for (const it of items) {
-    weights.set(
-      it.vatClassification,
-      (weights.get(it.vatClassification) ?? 0) + it.quantityMilli * it.unitPriceMinor,
-    );
+    const group = groups.get(it.vatClassification) ?? { base: 0, vat: 0 };
+    group.base += it.subtotalMinor;
+    group.vat += it.vatMinor;
+    groups.set(it.vatClassification, group);
   }
-  const parts = [...weights.entries()];
-  const total = parts.reduce((s, [, w]) => s + w, 0);
-  if (parts.length < 2 || total === 0) return [{ sums, code: parts[0]?.[0] ?? null }];
-  const left = { ...sums };
-  return parts.map(([code, weight], i) => {
-    if (i === parts.length - 1) return { sums: left, code };
-    const share = (value: number) => roundMinor((value * weight) / total);
-    const part = {
-      baseDoc: share(sums.baseDoc),
-      vatDoc: share(sums.vatDoc),
-      baseCzk: share(sums.baseCzk),
-      vatCzk: share(sums.vatCzk),
-    };
-    left.baseDoc -= part.baseDoc;
-    left.vatDoc -= part.vatDoc;
-    left.baseCzk -= part.baseCzk;
-    left.vatCzk -= part.vatCzk;
-    return { sums: part, code };
-  });
+  const parts = [...groups.values()];
+  if (parts.length < 2) return [{ sums, code: [...groups.keys()][0] ?? null }];
+  const tolerance = Math.max(2, items.length);
+  const baseDoc = reconcileParts(parts.map((g) => g.base), sums.baseDoc, tolerance);
+  const vatDoc = reconcileParts(parts.map((g) => g.vat), sums.vatDoc, tolerance);
+  const baseCzk = reconcileParts(baseDoc.map(toCzk), sums.baseCzk, tolerance);
+  const vatCzk = reconcileParts(vatDoc.map(toCzk), sums.vatCzk, tolerance);
+  return [...groups.keys()].map((code, i) => ({
+    sums: { baseDoc: baseDoc[i]!, vatDoc: vatDoc[i]!, baseCzk: baseCzk[i]!, vatCzk: vatCzk[i]! },
+    code,
+  }));
 }
 
 /** Řádky, jejichž členění DPH nemá zkratku POHODY (do XML by se nezapsalo). */
@@ -1088,20 +1124,13 @@ export function buildVatLinesCsv(
     );
   const bought = purchases
     .filter((p) => p.status !== "cancelled")
-    .flatMap((p) => {
-      const items = parsePurchaseItems(p.itemsJson);
-      const totals = calculateInvoiceTotals({
-        items,
-        vatMode: p.vatMode as VatMode,
-        vatRegime: (p.vatRegime as VatRegime) || undefined,
-        roundToWhole: false,
-      });
-      return items.map((it, i) => [
+    .flatMap((p) =>
+      purchaseLines(p).map((it, i) => [
         "nákup", p.number, p.externalNumber, i + 1, p.duzp, p.supplier.name, p.supplier.dic ?? "", it.description,
-        money(totals.items[i].subtotalMinor), money(totals.items[i].vatMinor), p.currency || "CZK", it.vatRate,
+        money(it.subtotalMinor), money(it.vatMinor), p.currency || "CZK", it.vatRate,
         p.vatRegime ?? p.vatMode, ...classColumns("purchase", it.vatClassification),
-      ]);
-    });
+      ]),
+    );
   return `\uFEFF${[header, ...sales, ...bought].map((row) => row.map(escCsv).join(";")).join("\n")}\n`;
 }
 
@@ -1590,7 +1619,7 @@ ${pohodaSummaryXml(inv)}
       );
       // Různé členění na jednom dokladu (např. plný a krácený odpočet) nejde vyjádřit hlavičkou,
       // sazby se proto rozepíší i podle členění. Součty sazeb zůstávají stejné.
-      const purItems = parsePurchaseItems(p.itemsJson);
+      const purItems = purchaseLines(p);
       const purHeaderClass = uniformPohodaClass(purItems, vatMap);
       const hasMixedClassification = new Set(purItems.map((it) => it.vatClassification ?? "")).size > 1;
       if (hasMixedClassification && purRateBuckets.size === 0) {
@@ -1611,6 +1640,7 @@ ${pohodaSummaryXml(inv)}
                   sums,
                   // Přenesení a doklad bez DPH má jediný součet bez sazby, dělí se mezi všechny položky.
                   purRateBuckets.size === 1 ? purItems : purItems.filter((it) => it.vatRate === r),
+                  toCzk,
                 ).map((part) => ({ r, ...part }))
               : [{ r, sums, code: null as string | null }],
           );

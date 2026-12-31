@@ -42,7 +42,7 @@ describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z v
     // Nový modul = prázdná paměťová cache kurzů, scénáře na sobě nezávisí.
     vi.resetModules();
     const { callMcpTool } = await import("../server");
-    // Databáze verze 29 ještě nemá sloupce z migrací 36 a 38.
+    // Databáze verze 29 ještě nemá sloupce z migrací 36 a 39.
     const v29Columns = {
       ...getTableColumns(companies),
       registryNoteEn: sql<string | null>`NULL`,

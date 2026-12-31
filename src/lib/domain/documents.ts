@@ -96,6 +96,7 @@ import {
   validateBankAccountInput,
 } from "./czech";
 import {
+  allocateProportionally,
   buildVatBreakdownSnapshot,
   calculateInvoiceTotals,
   convertMinorToCzk,
@@ -106,7 +107,6 @@ import {
   rateToMilli,
   resolveAdvanceDeductionCzk,
   resolveTaxDocHistoricalRate,
-  roundMinor,
   type AdvanceDeductionInput,
   type PriceType,
   type SalesDocType,
@@ -4119,13 +4119,9 @@ export async function issueAdvanceTaxDocument(params: {
       taxCategory: "standard",
     });
   } else {
-    let allocated = 0;
+    const shares = allocateProportionally(receivedGross, rateEntries.map((entry) => entry.gross));
     rateEntries.forEach(({ rate, ...info }, idx) => {
-      const share =
-        idx === rateEntries.length - 1
-          ? receivedGross - allocated
-          : roundMinor((receivedGross * info.gross) / totalProformaGross);
-      allocated += share;
+      const share = shares[idx]!;
       if (share <= 0) return;
       taxDocItems.push({
         description: advancePaymentItemText(printLanguage, proforma.number, rate),
