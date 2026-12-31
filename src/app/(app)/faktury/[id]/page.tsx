@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { withRegistryNoteEn } from "@/lib/domain/document-language";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -185,7 +186,10 @@ export default async function InvoiceDetailPage({
     rawSupplier.vatStatus ?? ctx.activeCompany.vatStatus,
     rawSupplier.vatPayer ?? ctx.activeCompany.vatPayer,
   );
-  const supplier = { ...rawSupplier, vatStatus, vatPayer: vatStatus === "vat_payer" };
+  const supplier = withRegistryNoteEn(
+    { ...rawSupplier, vatStatus, vatPayer: vatStatus === "vat_payer" },
+    ctx.activeCompany,
+  );
   const customer = JSON.parse(inv.customerSnapshotJson);
   const bank = JSON.parse(inv.bankSnapshotJson);
   const resolvedVatRegime: VatRegime =

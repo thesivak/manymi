@@ -202,6 +202,7 @@ export default async function NewInvoicePage({
         email: company.email,
         phone: company.phone,
         registryNote: company.registryNote,
+        registryNoteEn: company.registryNoteEn ?? undefined,
       }}
       contacts={contactRows}
       bankAccounts={bankRows}

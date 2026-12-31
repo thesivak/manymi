@@ -53,6 +53,39 @@ export function formatDocumentQuantity(quantityMilli: number, lang: DocumentLang
   return new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 }).format(quantityMilli / 1000);
 }
 
+/** Běžné jednotky (česky bez tečky a diakritiky) → anglicky [jednotné číslo, jinak]. */
+const UNITS_EN: Record<string, readonly [string, string]> = {};
+const addUnits = (forms: string, one: string, many = one) => {
+  for (const form of forms.split(" ")) UNITS_EN[form] = [one, many];
+};
+addUnits("ks kus kusy kusu", "pcs");
+addUnits("hod hodina hodiny hodin", "hr", "hrs");
+addUnits("min minuta minuty minut", "min");
+addUnits("den dny dni dnu", "day", "days");
+addUnits("clovekoden clovekodny clovekodnu", "man-day", "man-days");
+addUnits("tyden tydny tydnu", "week", "weeks");
+addUnits("mes mesic mesice mesicu", "month", "months");
+addUnits("rok roky roku let", "year", "years");
+addUnits("ctvrtleti", "quarter", "quarters");
+addUnits("bal baleni", "pack", "packs");
+addUnits("kpl komplet sada sady sad", "set", "sets");
+addUnits("par pary paru", "pair", "pairs");
+addUnits("osoba osoby osob os", "person", "persons");
+addUnits("licence licenci", "licence", "licences");
+addUnits("sluzba sluzby sluzeb", "service", "services");
+addUnits("strana strany stran", "page", "pages");
+addUnits("normostrana normostrany normostran", "standard page", "standard pages");
+addUnits("slovo slova slov", "word", "words");
+addUnits("bm", "m");
+
+/** Jednotka v jazyce dokladu: běžné české se překládají, vlastní text uživatele zůstává. */
+export function localizeUnit(unit: string, quantityMilli: number, lang: DocumentLanguage): string {
+  if (lang === "cs") return unit;
+  const key = unit.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\.$/, "");
+  const forms = Object.hasOwn(UNITS_EN, key) ? UNITS_EN[key] : undefined;
+  return forms ? forms[Math.abs(quantityMilli) === 1000 ? 0 : 1] : unit;
+}
+
 /** Popis řádku daňového dokladu k přijaté platbě (generuje aplikace, ne uživatel). */
 export function advancePaymentItemText(lang: DocumentLanguage, proformaNumber: string, vatRate?: number): string {
   const rate = vatRate === undefined ? "" : lang === "en" ? ` (VAT rate ${vatRate} %)` : ` (sazba DPH ${vatRate} %)`;
@@ -92,13 +125,47 @@ const COURT_CITIES: Record<string, string> = {
   "v hradci králové": "Hradec Králové", "v českých budějovicích": "České Budějovice",
 };
 
+/** Rejstříky ve znění, které skládá načtení z ARES (`src/lib/domain/ares.ts`). */
+const REGISTERS_EN: Record<string, string> = {
+  "obchodním rejstříku": "Commercial Register",
+  "spolkovém rejstříku": "Register of Associations",
+  "nadačním rejstříku": "Register of Foundations",
+  "rejstříku obecně prospěšných společností": "Register of Public Benefit Companies",
+  "rejstříku společenství vlastníků jednotek": "Register of Unit Owners' Associations",
+  "rejstříku ústavů": "Register of Institutes",
+  "veřejném rejstříku": "Public Register",
+};
+
+/**
+ * Doplní anglické znění zápisu z nastavení firmy do snapshotu dokladu, který ho ještě nemá. Jen když
+ * je české znění stejné: jde o překlad téhož zápisu, ne o změnu údajů vystaveného dokladu.
+ */
+export function withRegistryNoteEn<T extends { registryNote?: string; registryNoteEn?: string }>(
+  supplier: T,
+  company: { registryNote: string; registryNoteEn: string | null } | null | undefined,
+): T {
+  if (supplier.registryNoteEn?.trim() || !company?.registryNoteEn?.trim()) return supplier;
+  if ((supplier.registryNote ?? "").trim() !== company.registryNote.trim()) return supplier;
+  return { ...supplier, registryNoteEn: company.registryNoteEn };
+}
+
 /**
  * Zápis v rejstříku (§ 435 OZ) v patičce anglického dokladu. Překládají se jen ustálená znění
- * (obchodní rejstřík se soudem, oddílem a vložkou; živnostenský rejstřík), jiný text zůstává.
+ * (obchodní rejstřík se soudem, oddílem a vložkou; znění z ARES; živnostenský rejstřík), jiný text
+ * zůstává. Anglické znění z nastavení firmy má přednost.
  */
-export function localizeRegistryNote(note: string | null | undefined, lang: DocumentLanguage): string {
+export function localizeRegistryNote(
+  note: string | null | undefined,
+  lang: DocumentLanguage,
+  noteEn?: string | null,
+): string {
   const text = (note ?? "").trim();
-  if (lang === "cs" || !text) return text;
+  if (lang === "cs") return text;
+  if (noteEn?.trim()) return noteEn.trim();
+  if (!text) return text;
+  const ares = /^zapsáno v (.+), sp\. zn\. (.+)$/i.exec(text);
+  const register = ares ? REGISTERS_EN[ares[1]!.toLowerCase()] : undefined;
+  if (ares && register) return `Registered in the ${register}, File No. ${ares[2]}`;
   if (/^(fyzická osoba |podnikatel |osoba )?(je )?zaps[aá]n[ýáa]? v (živnostenském rejstříku|žr)\.?$/i.test(text)) {
     return "Registered in the Czech Trade Licensing Register";
   }

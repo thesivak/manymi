@@ -882,6 +882,7 @@ export function buildSupplierSnapshot(company: Company) {
     email: company.email,
     phone: company.phone,
     registryNote: company.registryNote,
+    ...(company.registryNoteEn ? { registryNoteEn: company.registryNoteEn } : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   formatDocumentMoney,
   formatDocumentQuantity,
   localizeRegistryNote,
+  localizeUnit,
 } from "@/lib/domain/document-language";
 import { buildEpcSepaQr, buildSpayd, formatIban } from "@/lib/domain/czech";
 import {
@@ -46,6 +47,8 @@ export interface PartySnapshot {
   email?: string;
   phone?: string;
   registryNote?: string;
+  /** Anglické znění zápisu v rejstříku pro anglické doklady. */
+  registryNoteEn?: string;
 }
 
 export interface BankSnapshot {
@@ -299,6 +302,30 @@ const COUNTRY_EN_MAP: Record<string, string> = {
   "irsko": "Ireland",
   "portugalsko": "Portugal",
 };
+
+/**
+ * Řádky patičky vlevo od čísla strany. Vejde-li se vše, jeden řádek; jinak zápis v rejstříku zvlášť
+ * (zalomený po slovech) a kontakty pod ním, aby se e-mail ani telefon nedělily.
+ */
+export function layoutFooter(registry: string, contacts: string[], fits: (text: string) => boolean): string[] {
+  const sep = "   ·   ";
+  const all = [registry, ...contacts].filter(Boolean).join(sep);
+  if (!all) return [];
+  if (fits(all)) return [all];
+  const lines: string[] = [];
+  for (const word of registry.split(/\s+/).filter(Boolean)) {
+    const last = lines.at(-1);
+    if (last !== undefined && fits(`${last} ${word}`)) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+  }
+  if (lines.length > MAX_REGISTRY_LINES) {
+    lines.length = MAX_REGISTRY_LINES;
+    lines[MAX_REGISTRY_LINES - 1] += "…";
+  }
+  const joined = contacts.join(sep);
+  return [...lines, ...(joined && fits(joined) ? [joined] : contacts)];
+}
+const MAX_REGISTRY_LINES = 2;
 
 let otherCountries: Map<string, string> | null = null;
 
@@ -929,7 +956,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       doc.text(desc, cols.desc.x, startY, { width: cols.desc.w - 8 });
       const rowBottom = Math.max(doc.y, startY + 12);
 
-      doc.text(`${formatDocumentQuantity(item.quantityMilli, lang)} ${item.unit}`, cols.qty.x, startY, {
+      doc.text(`${formatDocumentQuantity(item.quantityMilli, lang)} ${localizeUnit(item.unit, item.quantityMilli, lang)}`, cols.qty.x, startY, {
         width: cols.qty.w,
         align: "right",
         lineBreak: false,
@@ -1318,12 +1345,13 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
     // 9. Footer + page numbers on EVERY buffered page (with bottom margin temporarily 0 to prevent extra pages!)
     const pageRange = doc.bufferedPageRange();
-    const footerParts = [
-      localizeRegistryNote(data.supplier.registryNote, lang),
-      data.supplier.email,
-      data.supplier.phone,
-    ].filter(Boolean);
-    const footerLeftText = footerParts.join("   ·   ") || t.issuedBy;
+    doc.font("Inter").fontSize(7.3);
+    const footerLines = layoutFooter(
+      localizeRegistryNote(data.supplier.registryNote, lang, data.supplier.registryNoteEn),
+      [data.supplier.email, data.supplier.phone].filter((v): v is string => Boolean(v?.trim())),
+      (text) => doc.widthOfString(text) <= contentW - 76,
+    );
+    if (footerLines.length === 0) footerLines.push(t.issuedBy);
 
     for (let i = 0; i < pageRange.count; i++) {
       doc.switchToPage(pageRange.start + i);
@@ -1339,12 +1367,8 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       doc
         .font("Inter")
         .fontSize(7.3)
-        .fillColor(MUTED)
-        .text(footerLeftText, left, footerY, {
-          width: contentW - 76,
-          lineBreak: false,
-          ellipsis: true,
-        });
+        .fillColor(MUTED);
+      footerLines.forEach((line, n) => doc.text(line, left, footerY + n * 9.5, { lineBreak: false }));
       doc.text(`${t.page} ${i + 1} / ${pageRange.count}`, right - 72, footerY, {
         width: 72,
         align: "right",

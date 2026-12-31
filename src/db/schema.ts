@@ -368,6 +368,8 @@ export const companies = pgTable("companies", {
   phone: text("phone").notNull().default(""),
   web: text("web").notNull().default(""),
   registryNote: text("registry_note").notNull().default(""),
+  /** Anglické znění zápisu v rejstříku (patička anglických dokladů). */
+  registryNoteEn: text("registry_note_en"),
   defaultDueDays: integer("default_due_days").notNull().default(14),
   defaultVatRate: integer("default_vat_rate").notNull().default(21),
   defaultCurrency: text("default_currency").notNull().default("CZK"),

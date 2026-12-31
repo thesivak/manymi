@@ -21,6 +21,8 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
   // Delty po verzi 29 jen přidávají sloupce: pattern (30), výchozí měna a účet odběratele (31, NULL).
   const withPattern = (dump: Awaited<ReturnType<typeof dumpTables>>) => ({
     ...dump,
+    // Migrace 36: anglické znění zápisu v rejstříku je u existujících firem NULL.
+    companies: (dump.companies ?? []).map((row) => ({ ...row, registry_note_en: null })),
     number_sequences: dump.number_sequences.map((row) => ({ ...row, pattern: "yyyy-n" })),
     contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null, default_language: null })),
     // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.

@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { invoiceAdvanceDeductions, invoiceItems, invoices } from "@/db/schema";
+import { companies, invoiceAdvanceDeductions, invoiceItems, invoices } from "@/db/schema";
 import {
   parseVatBreakdownSnapshot,
   resolveTaxDocHistoricalRate,
@@ -8,6 +8,7 @@ import {
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
+import { withRegistryNoteEn } from "@/lib/domain/document-language";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { loadCompanyLogo } from "@/lib/company-logo-db";
@@ -50,7 +51,7 @@ export async function buildStoredInvoicePdf(
   inv: StoredInvoiceRow,
   preloaded: StoredInvoicePdfPreloaded = {},
 ): Promise<Buffer> {
-  const [items, deductions, issuedSettlement, logo] = await Promise.all([
+  const [items, deductions, issuedSettlement, logo, [company]] = await Promise.all([
     preloaded.items ??
       db
         .select()
@@ -72,6 +73,10 @@ export async function buildStoredInvoicePdf(
         ? preloaded.proformaSettlement
         : findIssuedSettlementForProforma(db, companyId, inv.id),
     loadCompanyLogo(companyId),
+    db
+      .select({ registryNote: companies.registryNote, registryNoteEn: companies.registryNoteEn })
+      .from(companies)
+      .where(eq(companies.id, companyId)),
   ]);
 
   const taxDocIds = [
@@ -147,7 +152,7 @@ export async function buildStoredInvoicePdf(
     spaydString: inv.spaydString,
     noteBefore: inv.noteBefore,
     noteAfter: inv.noteAfter,
-    supplier: JSON.parse(inv.supplierSnapshotJson),
+    supplier: withRegistryNoteEn(JSON.parse(inv.supplierSnapshotJson), company),
     customer: JSON.parse(inv.customerSnapshotJson),
     bank: JSON.parse(inv.bankSnapshotJson),
     logo,

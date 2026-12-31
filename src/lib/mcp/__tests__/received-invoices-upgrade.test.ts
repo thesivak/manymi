@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, getTableColumns, sql } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import { cnbRates, companies, purchases } from "@/db/schema";
 import { CNB_LIST_2026_11_30, connectionReset, stubCnbFetch } from "@/__tests__/helpers/cnb-fixture";
@@ -42,7 +42,9 @@ describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z v
     // Nový modul = prázdná paměťová cache kurzů, scénáře na sobě nezávisí.
     vi.resetModules();
     const { callMcpTool } = await import("../server");
-    const [company] = await db.select().from(companies).where(eq(companies.id, V29_COMPANY_ID));
+    // Databáze verze 29 ještě nemá sloupec z migrace 36.
+    const v29Columns = { ...getTableColumns(companies), registryNoteEn: sql<string | null>`NULL` };
+    const [company] = await db.select(v29Columns).from(companies).where(eq(companies.id, V29_COMPANY_ID));
     const res = await callMcpTool(company, "create_received_invoice", args);
     const text = res.content[0].text ?? "";
     return res.isError ? { error: text } : { data: JSON.parse(text) };

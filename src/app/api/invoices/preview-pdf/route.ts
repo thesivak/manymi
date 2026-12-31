@@ -24,6 +24,7 @@ const partySchema = z.object({
   email: z.string().max(320).optional(),
   phone: z.string().max(64).optional(),
   registryNote: z.string().max(1000).optional(),
+  registryNoteEn: z.string().max(1000).optional(),
 });
 
 const previewSchema = z.object({

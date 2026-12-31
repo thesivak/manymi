@@ -47,21 +47,23 @@ const ARES: Record<string, Record<string, unknown>> = {
 
 type Sent = { method: string; status: number; body: Record<string, unknown>; response: Record<string, unknown> };
 let sent: Sent[] = [];
-let beforeSubmit: (() => Promise<void>) | null = null;
+/** Nedokončené požadavky editoru; interakce čeká na ně, ne na pevnou dobu (pomalejší CI). */
+let pending = 0;
+/** Odpověď API nepřijde hned, takže test bez skutečného čekání selže i na rychlém stroji. */
+const API_DELAY_MS = 40;
 let root: Root | null = null;
 
 describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", () => {
   beforeEach(() => {
     sent = [];
-    beforeSubmit = null;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const respond = async (input: string, init?: RequestInit) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname.startsWith("/api/ares/")) {
         return Response.json({ data: { country: "Česká republika", verifiedAt: new Date().toISOString(), ...ARES[url.pathname.split("/").pop()!] } });
       }
       if (url.pathname === "/api/cnb") return Response.json({ quote: { rateNumeric: 24.49, amount: 1 }, publishedDate: `${YEAR}-01-02` });
       if (url.pathname.startsWith("/api/invoices")) {
-        await beforeSubmit?.();
+        await new Promise((r) => setTimeout(r, API_DELAY_MS));
         const request = new Request(url, { method: init?.method, headers: init?.headers, body: init?.body });
         const id = url.pathname.split("/")[3];
         const res = id ? await PATCH(request, { params: Promise.resolve({ id }) }) : await POST(request);
@@ -70,9 +72,18 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
         return res;
       }
       throw new Error(`Neočekávaný požadavek ${url.pathname}`);
+    };
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      pending++;
+      try {
+        return await respond(input, init);
+      } finally {
+        pending--;
+      }
     });
   });
   afterEach(async () => {
+    await settle();
     await act(async () => root?.unmount());
     root = null;
     document.body.innerHTML = "";
@@ -80,7 +91,15 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
   });
   afterAll(removeCompanies);
 
-  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  /** Počká, až doběhnou všechny požadavky (i navazující) a React zpracuje jejich odpovědi. */
+  async function settle() {
+    const deadline = Date.now() + 15_000;
+    do {
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      if (Date.now() > deadline) throw new Error("Požadavky editoru nedoběhly do 15 s.");
+    } while (pending > 0);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  }
   async function mount(page: Promise<unknown>) {
     const element = (await page) as ReactElement;
     await act(async () => root?.unmount());
