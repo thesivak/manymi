@@ -30,17 +30,31 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
       ...row, bank_account_source: null, bank_account_source_ref: null, explicit_variable_symbol: null,
       // Migrace 37: věta o vyúčtování zůstává u starších dokladů v note_before.
       settlement_note: null,
+      // Migrace 38: okolnost platby a příznak EET jsou u existujících dokladů a úhrad NULL (neposouzeno).
+      payment_channel: null, subject_to_eet: null,
     })),
+    payments: (dump.payments ?? []).map((row) => ({ ...row, channel: null, subject_to_eet: null })),
+    cash_vouchers: (dump.cash_vouchers ?? []).map((row) => ({ ...row, subject_to_eet: null })),
+    invoice_templates: (dump.invoice_templates ?? []).map((row) => ({ ...row, payment_channel: null })),
+    user_preferences: (dump.user_preferences ?? []).map((row) => ({ ...row, eet_notice_dismissed_at: null })),
   });
 
   it("přidá jen nové sloupce, veškerá obchodní data zůstanou beze změny", async () => {
     // Existující odběratel: po migraci má výchozí měnu, účet a jazyk NULL, ostatní údaje beze změny.
     await v29.sql`INSERT INTO contacts (id, company_id, name, dic, country, default_due_days, created_at, updated_at)
       VALUES ('zapfloor', ${V29_COMPANY_ID}, 'Zapfloor Next generation', 'BE0552588214', 'Belgie', 15, '2026-01-01', '2026-01-01')`;
+    await v29.sql`INSERT INTO payments (id, company_id, amount_minor, paid_at, method, created_at)
+      VALUES ('eet-pay', ${V29_COMPANY_ID}, 1000, '2027-01-02', 'cash', '2027-01-02')`;
+    await v29.sql`INSERT INTO cash_registers (id, company_id, name, created_at) VALUES ('eet-reg', ${V29_COMPANY_ID}, 'Pokladna', '2027-01-02')`;
+    await v29.sql`INSERT INTO cash_vouchers (id, company_id, cash_register_id, number, direction, amount_minor, issued_at, created_at)
+      VALUES ('eet-pd', ${V29_COMPANY_ID}, 'eet-reg', 'PPD-1', 'in', 1000, '2027-01-02', '2027-01-02')`;
     const before = await dumpTables(v29.sql);
     expect(before.contacts).toHaveLength(1);
     expect(before.invoices).toHaveLength(7);
     expect(before.number_sequences[0]).not.toHaveProperty("pattern");
+    // Bez řádku v payments a cash_vouchers by test nepoznal, že migrace starou úhradu sama označí.
+    expect(before.payments).toContainEqual(expect.objectContaining({ id: "eet-pay" }));
+    expect(before.cash_vouchers).toHaveLength(1);
 
     await ensureDatabaseReady();
     expect(await versions()).toEqual([4, 6, 8, 10, 12, 28, 29, ...DELTAS]);

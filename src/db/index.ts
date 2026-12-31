@@ -1152,6 +1152,16 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   36: [`ALTER TABLE companies ADD COLUMN IF NOT EXISTS registry_note_en TEXT`],
   // Systémová věta o vyúčtování zálohy odděleně od poznámky uživatele; NULL = starší doklad má text v note_before.
   37: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS settlement_note TEXT`],
+  // EET 2.0: okolnost platby a příznak „podléhá EET“; NULL u existujících úhrad (neposouzeno). Skrytí upozornění v Přehledu.
+  38: [
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS channel TEXT`,
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS subject_to_eet BOOLEAN`,
+    `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_channel TEXT`,
+    `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS subject_to_eet BOOLEAN`,
+    `ALTER TABLE cash_vouchers ADD COLUMN IF NOT EXISTS subject_to_eet BOOLEAN`,
+    `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS eet_notice_dismissed_at TEXT`,
+    `ALTER TABLE invoice_templates ADD COLUMN IF NOT EXISTS payment_channel TEXT`,
+  ],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

@@ -106,9 +106,9 @@ Manymi
 │   └── Pravidelné faktury a Šablony — záložky Prodeje
 ├── Nákup (/nakup)          přijaté faktury, účtenky, Inbox
 ├── Ceník (/cenik)          položky, skladové pohyby, přehled prodeje
-├── Finance (/finance)      banka, pokladna, úhrady
+├── Finance (/finance)      banka, pokladna, úhrady, EET
 ├── Kontakty (/kontakty)    adresář, ARES, historie e-mailů
-└── Nastavení (/nastaveni)  firma, účty, řady, export/import, uživatelé, MCP & API
+└── Nastavení (/nastaveni)  firma, účty, řady, EET, export/import, uživatelé, MCP & API
 ```
 
 **Navigace:** bílá horní lišta 72 px se spodní linkou `#E5E7EB`. Vlevo značka „ligatura mi“ (přerušený oblouk „m“ přechází v „i“, tečka je zelený čtvereček „Zaplaceno“) a slovní značka `manymi` malými písmeny jako `sivak.ai`, se stejnou tečkou nad „i“. Zdroje jsou v `design/brand`, ikony generuje `scripts/generate-brand-icons.sh`. V běžném textu se píše „Manymi“. Uprostřed položky v jedné řádce (aktivní má podtržení 2 px u spodní hrany lišty). Vpravo tichý odkaz „Nastavení“ a jediné plné CTA **„+ Nová faktura“**.

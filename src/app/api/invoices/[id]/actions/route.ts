@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
+import type { PaymentChannel } from "@/lib/domain/eet";
 import { trustedBankAccountSource } from "@/lib/domain/bank-account-choice";
 import { db } from "@/db";
 import {
@@ -132,6 +133,7 @@ export async function POST(
       description: src.description,
       dueDays: ctx.activeCompany.defaultDueDays,
       paymentMethod: src.paymentMethod,
+      paymentChannel: src.paymentChannel,
       currency: src.currency,
       vatMode: src.vatMode,
       priceType: src.priceType,
@@ -431,6 +433,8 @@ export async function POST(
       duzp: today,
       dueDate,
       paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+      // Příznak EET se u kopie nepřebírá, určí se znovu podle způsobu úhrady a data.
+      paymentChannel: src.paymentChannel as PaymentChannel | null,
       bankAccountSource: trustedBankAccountSource(src),
       bankAccountNumber: bank.accountNumber,
       bankIban: bank.iban,

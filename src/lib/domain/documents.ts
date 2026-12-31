@@ -57,6 +57,7 @@ import {
   samePartyIdentity,
   type ContactIdentity,
 } from "./contact-identity";
+import { defaultSubjectToEet, resolveSubjectToEet, validatePaymentChannel, type PaymentChannel } from "./eet";
 import { isSupportedCurrency, resolveDocumentCurrency, unsupportedCurrencyMessage } from "./currencies";
 import {
   advancePaymentItemText,
@@ -889,6 +890,32 @@ export function buildSupplierSnapshot(company: Company) {
   };
 }
 
+/**
+ * Okolnost platby a příznak EET prodejky. Koncept drží jen výslovnou volbu (NULL = určí se při
+ * vystavení), ostatní typy dokladů mají obojí NULL, protože EET posuzuje až konkrétní úhrada.
+ */
+function resolveReceiptEet(p: {
+  docType: string;
+  status: string;
+  method: string;
+  channel: string | null | undefined;
+  explicit: boolean | null | undefined;
+  date: string;
+}): { paymentChannel: string | null; subjectToEet: boolean | null } {
+  if (p.docType !== "sales_receipt") return { paymentChannel: null, subjectToEet: null };
+  const paymentChannel = p.channel || null;
+  const channelError = validatePaymentChannel(p.method, paymentChannel);
+  if (channelError) throw new DocumentDomainError(channelError, 400);
+  if (p.status !== "issued") return { paymentChannel, subjectToEet: p.explicit ?? null };
+  const eet = resolveSubjectToEet(
+    p.explicit,
+    defaultSubjectToEet({ method: p.method, channel: paymentChannel, date: p.date }),
+    p.date,
+  );
+  if (!eet.ok) throw new DocumentDomainError(eet.error, 400);
+  return { paymentChannel, subjectToEet: eet.value };
+}
+
 export async function recordDocumentAudit(
   tx: DbTransaction,
   params: {
@@ -1309,6 +1336,9 @@ export interface CreateDocumentInput {
   duzp: string;
   dueDate: string;
   paymentMethod: "bank_transfer" | "cash" | "card";
+  /** Okolnost platby a příznak EET prodejky (ostatní doklady je mají na úhradě). Bez příznaku výchozí podle způsobu. */
+  paymentChannel?: PaymentChannel | null;
+  subjectToEet?: boolean | null;
   bankAccountId?: string | null;
   /** Původ volby účtu (explicit | contact | currency | default), viz bank-account-choice.ts. */
   bankAccountSource?: StoredBankAccountSource | null;
@@ -2383,6 +2413,15 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         number,
       });
 
+      const receiptEet = resolveReceiptEet({
+        docType,
+        status,
+        method: input.paymentMethod,
+        channel: input.paymentChannel,
+        explicit: input.subjectToEet,
+        date: input.issueDate,
+      });
+
       const effectiveImmediatePaidMinor =
         (docType === "sales_receipt" || docType === "tax_document") && status === "issued"
           ? effectiveTotals.totalMinor
@@ -2402,6 +2441,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         duzp: input.duzp,
         dueDate: input.dueDate,
         paymentMethod: input.paymentMethod,
+        ...receiptEet,
         variableSymbol,
         explicitVariableSymbol: explicitVs ? variableSymbol : null,
         constantSymbol,
@@ -4516,6 +4556,8 @@ interface DraftAuditState {
   duzp: string;
   dueDate: string;
   paymentMethod: string;
+  paymentChannel: string | null;
+  subjectToEet: boolean | null;
   bank: BankSnapshotInput;
   bankAccountSource: string | null;
   variableSymbol: string;
@@ -4599,6 +4641,8 @@ export function diffDraftForAudit(
   track("duzp", before.duzp, after.duzp, true);
   track("dueDate", before.dueDate, after.dueDate, true);
   track("paymentMethod", before.paymentMethod, after.paymentMethod, true);
+  track("paymentChannel", before.paymentChannel, after.paymentChannel, true);
+  track("subjectToEet", before.subjectToEet, after.subjectToEet, true);
   track("bankAccount", bankView(beforeBank), bankView(after.bank), true);
   track("bankAccountSource", before.bankAccountSource, after.bankAccountSource, true);
   track("variableSymbol", before.variableSymbol, after.variableSymbol, true);
@@ -4697,6 +4741,9 @@ export interface UpdateDraftInput {
   duzp?: string;
   dueDate?: string;
   paymentMethod?: "bank_transfer" | "cash" | "card";
+  /** Prodejka: okolnost platby a příznak EET (null = výchozí podle způsobu, bez uvedení se nemění). */
+  paymentChannel?: PaymentChannel | null;
+  subjectToEet?: boolean | null;
   bankAccountId?: string | null;
   /** Původ volby účtu; bez uvedení zůstane uložený, při změně účtu platí `explicit`. */
   bankAccountSource?: StoredBankAccountSource | null;
@@ -5945,6 +5992,21 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         number: nextNumber,
       });
 
+      const receiptEet = resolveReceiptEet({
+        docType,
+        status: nextStatus,
+        method: nextPaymentMethod,
+        // Okolnost patří ke způsobu úhrady: po jeho změně se uložená nepřebírá.
+        channel:
+          input.paymentChannel !== undefined
+            ? input.paymentChannel
+            : nextPaymentMethod === existing.paymentMethod
+              ? existing.paymentChannel
+              : null,
+        explicit: input.subjectToEet !== undefined ? input.subjectToEet : existing.subjectToEet,
+        date: nextIssueDate,
+      });
+
       const immediatePaidMinor =
         (docType === "sales_receipt" || docType === "tax_document") && nextStatus === "issued"
           ? effectiveTotals.totalMinor
@@ -5962,6 +6024,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           duzp: nextDuzp,
           dueDate: nextDueDate,
           paymentMethod: nextPaymentMethod,
+          ...receiptEet,
           variableSymbol: nextVs,
           explicitVariableSymbol: explicitVs ? nextVs : null,
           constantSymbol: nextKs,
@@ -6139,6 +6202,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           duzp: nextDuzp,
           dueDate: nextDueDate,
           paymentMethod: nextPaymentMethod,
+          ...receiptEet,
           bank: nextBank,
           bankAccountSource: nextBankAccountSource,
           variableSymbol: nextVs,

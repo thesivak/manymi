@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
 import {
   bankAccounts,
@@ -11,7 +12,9 @@ import {
 import { getAuthContext } from "@/lib/auth";
 import { parseBankCsvStatement } from "@/lib/domain/bank-and-inbox";
 import { auditBank } from "@/lib/bank-audit";
+import { PAYMENT_CHANNELS } from "@/lib/domain/eet";
 import {
+  type BankPaymentChoice,
   autoMatchCompany,
   ignoreBankTransaction,
   ingestBankRows,
@@ -123,10 +126,16 @@ async function lockUnmatchedBankTx(tx: DbTx, companyId: string, transactionId: s
   return btx;
 }
 
-async function pairWithInvoice(companyId: string, transactionId: string, invoiceId: string, actor: string) {
+/** Okolnost platby a volba EET k ručnímu spárování; kombinaci a datum ověří zápis úhrady. */
+const pairPaymentSchema = z.object({
+  channel: z.enum(PAYMENT_CHANNELS).nullable().optional(),
+  subjectToEet: z.boolean().nullable().optional(),
+});
+
+async function pairWithInvoice(companyId: string, transactionId: string, invoiceId: string, actor: string, choice: BankPaymentChoice) {
   return db.transaction(async (tx) => {
     await lockCompanyBank(tx, companyId);
-    return pairBankInvoice(tx, companyId, transactionId, actor, invoiceId);
+    return pairBankInvoice(tx, companyId, transactionId, actor, invoiceId, undefined, choice);
   });
 }
 
@@ -286,7 +295,11 @@ export async function POST(req: Request) {
 
     if (body.kind === "pair_manual" && typeof body.transactionId === "string") {
       if (typeof body.invoiceId === "string" && body.invoiceId) {
-        const result = await pairWithInvoice(companyId, body.transactionId, body.invoiceId, ctx.userId);
+        const choice = pairPaymentSchema.safeParse(body);
+        if (!choice.success) {
+          return NextResponse.json({ error: "Neplatná okolnost platby nebo příznak EET." }, { status: 400 });
+        }
+        const result = await pairWithInvoice(companyId, body.transactionId, body.invoiceId, ctx.userId, choice.data);
         return NextResponse.json({ ok: true, ...result });
       }
       if (typeof body.purchaseId === "string" && body.purchaseId) {

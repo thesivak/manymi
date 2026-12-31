@@ -46,6 +46,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { CompanyLogoUploader } from "@/components/CompanyLogoUploader";
 import { IdokladImportWizard } from "@/components/IdokladImportWizard";
+import { EetSettingsInfo } from "@/components/EetSettingsInfo";
 import { McpConnectGuide } from "@/components/McpConnectGuide";
 import type { BankAccount, ClosedPeriod, Company, NumberSequence } from "@/db/schema";
 import type { EmailProviderInfo } from "@/lib/mailer";
@@ -72,7 +73,7 @@ interface InvitationRow {
   createdAt: string;
 }
 
-type SettingsTab = "company" | "bank" | "sequences" | "export" | "companies" | "mcp";
+type SettingsTab = "company" | "bank" | "sequences" | "export" | "companies" | "eet" | "mcp";
 
 interface SettingsClientProps {
   initialTab?: SettingsTab;
@@ -680,6 +681,7 @@ export function SettingsClient({
                 ["sequences", "Číselné řady", sequences.length],
                 ["export", "Export & import", null],
                 ["companies", "Moje firmy", companies.length],
+                ["eet", "EET", null],
                 ["mcp", "MCP & API", apiKeys.length],
               ] as const
             ).map(([key, label, count]) => (
@@ -1994,6 +1996,8 @@ export function SettingsClient({
           </div>
         </div>
       )}
+
+      {tab === "eet" && <EetSettingsInfo />}
 
       {tab === "mcp" && (
         <div className="space-y-8 pt-2">
