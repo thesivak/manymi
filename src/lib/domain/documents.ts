@@ -62,6 +62,7 @@ import {
   asDocumentLanguage,
   resolveDocumentLanguage,
   settlementNote,
+  documentNoteBefore,
   type DocumentLanguage,
 } from "./document-language";
 import {
@@ -1036,10 +1037,13 @@ export async function resolveDocumentFx(params: {
 }
 
 /** Koncept v cizí měně bez kurzu (výpadek ČNB); stejné varování při vytvoření i úpravě. */
-function missingRateWarnings(currency: string, duzp: string, rateNumeric: number): string[] {
+function missingRateWarnings(currency: string, duzp: string, rateNumeric: number, notRequested = false): string[] {
   if (currency === "CZK" || rateNumeric > 0) return [];
+  const later = "kurz se načte při změně částek, měny nebo DUZP a při vystavení.";
   return [
-    `Kurz ČNB pro ${currency} k DUZP ${duzp} se teď nepodařilo načíst (dočasný výpadek ČNB). Koncept je uložený bez kurzu; kurz se načte znovu při další úpravě nebo vystavení.`,
+    notRequested
+      ? `Koncept v měně ${currency} nemá kurz; ${later}`
+      : `Kurz ČNB pro ${currency} k DUZP ${duzp} se teď nepodařilo načíst (dočasný výpadek ČNB). Koncept je uložený bez kurzu; ${later}`,
   ];
 }
 
@@ -2380,7 +2384,13 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         vatClause,
         roundToWhole: effectiveRound,
         showQr: docType !== "tax_document" && docType !== "quote" && docType !== "credit_note" && (input.showQr ?? true),
-        noteBefore: input.noteBefore ?? "",
+        noteBefore: documentNoteBefore(input.noteBefore ?? "", {
+          docType,
+          lang: printLanguage,
+          currency,
+          deductedMinor: effectiveTotals.proformaDeductionMinor,
+          deductions: effectiveDeductions,
+        }),
         noteAfter: input.noteAfter ?? "",
         internalNote: input.internalNote ?? "",
         tagsJson: JSON.stringify(input.tags ?? []),
@@ -4779,7 +4789,7 @@ function keepStoredDraftAmounts(p: {
   const sameRate =
     p.currency === "CZK" ||
     (Number(String(existing.exchangeRate ?? "").replace(",", ".")) === fx.rateNumeric &&
-      (existing.exchangeRateAmount || 1) === fx.amount);
+      (existing.exchangeRateAmount || 1) === (fx.amount || 1));
   if (sameRate) return { totals: kept, vatBreakdownJson: existing.vatBreakdownJson };
 
   // Jiný kurz: přesný rozpis z výpočtu, pokud odpovídá uloženým částkám; jinak přepočet uložených.
@@ -5154,13 +5164,68 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     (input.exchangeRateDate === undefined ||
       (input.exchangeRateDate || null) === (existing.exchangeRateDate || null) ||
       !input.exchangeRateDate);
+  // Vstupy výpočtu bez kurzu: rozhodují, jestli úprava mění částky v měně dokladu.
+  const calculationInputs: DraftCalculation = {
+    items: normalizedItems,
+    vatMode,
+    vatRegime,
+    roundToWhole: effectiveRound,
+    discountPercent: nextDiscount,
+    priceType: headerPriceType,
+    proformaDeductionMinor: existing.proformaDeductionMinor,
+    advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
+    duzp: nextDuzp,
+    currency,
+  };
+  const storedPriceType: PriceType = existing.priceType === "with_vat" ? "with_vat" : "without_vat";
+  const storedRegime = resolveEffectiveRegime(
+    company,
+    (existing.vatRegime as VatRegime) || undefined,
+    existing.vatMode as VatMode,
+    existingCustomer.country,
+    existingCustomer.dic,
+  );
+  const storedCalculation: DraftCalculation = {
+    ...calculationInputs,
+    items: storedItems.map((it) => ({
+      ...it,
+      priceType: it.priceType === "with_vat" || it.priceType === "without_vat" ? it.priceType : storedPriceType,
+      taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
+    })),
+    vatMode: storedRegime.vatMode,
+    vatRegime: storedRegime.vatRegime,
+    roundToWhole:
+      currency === "CZK" && docType !== "tax_document"
+        ? existing.paymentMethod === "cash" || existing.roundToWhole
+        : false,
+    discountPercent: existing.discountPercent,
+    priceType: storedPriceType,
+    advanceDeductions: rawStoredDeductions.length > 0 ? rawStoredDeductions : undefined,
+    duzp: existing.duzp,
+    currency: existing.currency.trim().toUpperCase(),
+  };
+  const calculationUnchanged = sameDraftCalculation(storedCalculation, calculationInputs);
+  // Úprava, která nemění výpočet ani kurz (jazyk, poznámka, účet…), nechá uložený kurz doslova, i když
+  // chybí nebo je to 1:1 z importu: donačtený kurz by jinak přepsal částky v Kč i položky. Kurz se
+  // doplní, až uživatel změní částky, měnu nebo DUZP, a při vystavení.
+  const keepFxVerbatim =
+    input.action === "update" && !duzpOrCurrencyChanged && fxInputsMatchStored && calculationUnchanged;
   const keepStoredFx =
     input.action === "update" &&
     currency !== "CZK" &&
     !duzpOrCurrencyChanged &&
     fxInputsMatchStored &&
     Boolean(storedFx.historicalRate);
-  const fx: ResolvedFx = keepStoredFx
+  const fx: ResolvedFx = keepFxVerbatim
+    ? {
+        rate: existing.exchangeRate,
+        rateNumeric: storedRateNumeric || 0,
+        amount: existing.exchangeRateAmount,
+        date: existing.exchangeRateDate ?? "",
+        source: existing.exchangeRateSource as ResolvedFx["source"],
+        milli: existing.exchangeRateMilli,
+      }
+    : keepStoredFx
     ? {
         rate:
           storedFx.historicalRate === storedRateNumeric
@@ -5199,19 +5264,10 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   });
   // Korunový doklad kurz nemá; úprava bez změny měny a DUZP mu nedoplňuje ani jeho datum (import).
   if (input.action === "update" && currency === "CZK" && !duzpOrCurrencyChanged) fx.date = existing.exchangeRateDate ?? "";
-  const fxWarnings = input.action === "update" ? missingRateWarnings(currency, nextDuzp, fx.rateNumeric) : [];
+  const fxWarnings = input.action === "update" ? missingRateWarnings(currency, nextDuzp, keepFxVerbatim ? (storedFx.historicalRate ?? 0) : fx.rateNumeric, keepFxVerbatim) : [];
 
   const calculation: DraftCalculation = {
-    items: normalizedItems,
-    vatMode,
-    vatRegime,
-    roundToWhole: effectiveRound,
-    discountPercent: nextDiscount,
-    priceType: headerPriceType,
-    proformaDeductionMinor: existing.proformaDeductionMinor,
-    advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
-    duzp: nextDuzp,
-    currency,
+    ...calculationInputs,
     exchangeRate: fx.rateNumeric,
     exchangeRateAmount: fx.amount,
   };
@@ -5220,34 +5276,6 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   // Částky z importu mohou být zaokrouhlené jinak než náš výpočet (100,00 místo 3 × 33,33 = 99,99).
   // Úprava, která nemění výpočet (poznámka, účet, VS…), ponechá uložené částky i položky. Vystavený
   // doklad musí odpovídat položkám a sazbám, proto se přepočítá, ale nikdy potichu.
-  const storedPriceType: PriceType = existing.priceType === "with_vat" ? "with_vat" : "without_vat";
-  const storedRegime = resolveEffectiveRegime(
-    company,
-    (existing.vatRegime as VatRegime) || undefined,
-    existing.vatMode as VatMode,
-    existingCustomer.country,
-    existingCustomer.dic,
-  );
-  const storedCalculation: DraftCalculation = {
-    ...calculation,
-    items: storedItems.map((it) => ({
-      ...it,
-      priceType: it.priceType === "with_vat" || it.priceType === "without_vat" ? it.priceType : storedPriceType,
-      taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
-    })),
-    vatMode: storedRegime.vatMode,
-    vatRegime: storedRegime.vatRegime,
-    roundToWhole:
-      currency === "CZK" && docType !== "tax_document"
-        ? existing.paymentMethod === "cash" || existing.roundToWhole
-        : false,
-    discountPercent: existing.discountPercent,
-    priceType: storedPriceType,
-    advanceDeductions: rawStoredDeductions.length > 0 ? rawStoredDeductions : undefined,
-    duzp: existing.duzp,
-    currency: existing.currency.trim().toUpperCase(),
-  };
-  const calculationUnchanged = sameDraftCalculation(storedCalculation, calculation);
   // Rozdíl při vystavení se posuzuje až proti konečným částkám v transakci (platby zálohy se mohly změnit).
   const storedDifference = calculationUnchanged ? amountsDifference(existing, totals) : null;
   const storedCategories = calculationUnchanged
@@ -5381,6 +5409,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
 
       let effectiveFx = fx;
       let effectiveTotals = keptAmounts?.totals ?? totals;
+      let effectiveDeductions = advanceDeductions;
       let effectiveVatSnapshot = vatSnapshot;
       let effectiveRelatedId = locked.relatedDocumentId;
       let lockedParentProforma: Invoice | null = null;
@@ -5457,6 +5486,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
             input.advanceDeductionTargets,
             storedDeductions,
           );
+          effectiveDeductions = freshDeductions;
           postDuzpAllocs = split.postDuzpAllocs;
           await tx
             .delete(invoiceAdvanceDeductions)
@@ -5775,7 +5805,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
               : "";
         // Koncept, který už číslo řady má (uložené dříve z editoru), si ho nechá a čítač se posune za něj.
         const keepsNumber = !isDraftPlaceholderNumber(locked.number) && requestedNum === locked.number;
-        const claimedSeqId = keepsNumber
+        const kept = keepsNumber
           ? await claimSequenceNumber(tx, {
               companyId: company.id,
               docType,
@@ -5784,9 +5814,9 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
               sequenceId: nextSeqId,
             })
           : null;
-        if (claimedSeqId) {
-          nextSeqId = claimedSeqId;
-        } else if (!keepsNumber || !locked.sequenceId) {
+        if (kept && (kept.claimed || locked.sequenceId)) {
+          nextSeqId = kept.sequenceId;
+        } else {
           const allocated = await allocateDocumentNumber(tx, {
             companyId: company.id,
             docType,
@@ -5833,6 +5863,13 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       if (nextStatus === "issued" && !explicitVs && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
         nextVs = await resolveUniqueAutoVs(tx, company.id, nextNumber, docType, locked.id);
       }
+      const nextNoteBefore = documentNoteBefore(input.noteBefore ?? existing.noteBefore, {
+        docType,
+        lang: nextPrintLang,
+        currency,
+        deductedMinor: effectiveTotals.proformaDeductionMinor,
+        deductions: effectiveDeductions,
+      });
       const nextKs = input.constantSymbol ?? existing.constantSymbol;
       const nextSs = input.specificSymbol ?? existing.specificSymbol;
 
@@ -5894,7 +5931,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           vatClause: nextVatClause,
           roundToWhole: nextRoundToWhole,
           showQr: nextShowQr,
-          noteBefore: input.noteBefore ?? existing.noteBefore,
+          noteBefore: nextNoteBefore,
           noteAfter: input.noteAfter ?? existing.noteAfter,
           internalNote: input.internalNote ?? existing.internalNote,
           originalDocumentNumber,
@@ -6074,7 +6111,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           correctionReason,
           correctionType,
           showQr: nextShowQr,
-          noteBefore: input.noteBefore ?? existing.noteBefore,
+          noteBefore: nextNoteBefore,
           noteAfter: input.noteAfter ?? existing.noteAfter,
           internalNote: input.internalNote ?? existing.internalNote,
           vatTotalMinor: effectiveTotals.taxableVatTotalMinor,

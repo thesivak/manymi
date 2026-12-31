@@ -31,6 +31,10 @@ function nameKey(raw: string | null | undefined): string {
   return v.normalize("NFD").replace(/[^\p{L}\p{N}]+/gu, "") || v;
 }
 
+export function sameName(a: string | null | undefined, b: string | null | undefined): boolean {
+  return nameKey(a) === nameKey(b);
+}
+
 /** Stejné IČO i DIČ (po normalizaci), tj. úprava nezměnila totožnost odběratele. */
 export function sameIdentifiers(a: PartyIdentity, b: PartyIdentity): boolean {
   return icoKey(a.ico) === icoKey(b.ico) && dicKey(a.dic) === dicKey(b.dic);

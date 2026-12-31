@@ -10,7 +10,7 @@ import NewInvoicePage from "@/app/(app)/faktury/nova/page";
 import { POST } from "@/app/api/invoices/route";
 import { PATCH } from "@/app/api/invoices/[id]/route";
 import { localTestDbEnabled } from "@/__tests__/helpers/local-test-db";
-import { addContact, invoiceRow, itemRows, mcp, newCompany, nextNumber, OWNER, removeCompanies, YEAR } from "@/__tests__/helpers/review-fixtures";
+import { addContact, importInvoice, invoiceRow, itemRows, mcp, newCompany, nextNumber, OWNER, removeCompanies, YEAR } from "@/__tests__/helpers/review-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { InvoicePdfData } from "@/lib/pdf/invoice-pdf";
 
@@ -297,6 +297,104 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
     await click("Vystavit fakturu");
     expect(alert()).toContain("Fakturu nelze vystavit");
     expect((await itemRows(draft.id))).toHaveLength(1);
+  }, 60000);
+
+  /** Koncept z MCP bez IČO, DIČ a kontaktu; adresu mění ARES nebo uživatel. */
+  const alfaDraft = (company: Company) => mcp(company, "create_invoice", { customerName: "Alfa", customerEmail: "alfa@example.test", customerStreet: "Alfova 1", customerCity: "Praha", items: [{ description: "Práce", unitPrice: 100 }] });
+  const notice = () => plain(document.body.textContent ?? "").includes("alfa@example.test patřil předchozímu odběrateli");
+  const plain = (text: string) => text.replace(/\s/g, " ");
+
+  it.each(["ARES", "ruční název"])("koncept bez identifikátorů: IČO jiné firmy a %s, e-mail Alfy na vystavené faktuře není", async (way) => {
+    const { company } = await setup();
+    const draft = await alfaDraft(company);
+    await openDraft(draft.id);
+    expect(field("cust-email").value).toBe("alfa@example.test");
+    await type("cust-ico", BETA);
+    if (way === "ARES") await click(/Načíst z ARES/);
+    else await type("cust-name", "Beta s.r.o.");
+    expect(field("cust-email").value).toBe("");
+    expect(notice()).toBe(true);
+    await click("Vystavit fakturu");
+    expect(sent[0], JSON.stringify(sent[0]?.response)).toMatchObject({ status: 200 });
+    const inv = await invoiceRow(draft.id);
+    expect(inv.status).toBe("issued");
+    expect(JSON.parse(inv.customerSnapshotJson)).toMatchObject({ name: "Beta s.r.o.", ico: BETA });
+    expect(inv.customerSnapshotJson).not.toContain("alfa@");
+    expect(JSON.stringify(await db.select().from(contacts).where(eq(contacts.companyId, company.id)))).not.toContain("alfa@");
+  }, 60000);
+
+  it("odebraný e-mail jde výslovně ponechat; e-mail zadaný před firmou se po opuštění pole naváže na ni", async () => {
+    const { company } = await setup();
+    await openDraft((await alfaDraft(company)).id);
+    await type("cust-ico", ALFA);
+    await click(/Načíst z ARES/);
+    expect(field("cust-email").value).toBe("");
+    await click("Ponechat e-mail");
+    expect(field("cust-email").value).toBe("alfa@example.test");
+    expect(notice()).toBe(false);
+
+    await openNew();
+    await type("cust-email", "alfa@example.test");
+    await type("cust-name", "Alfa");
+    await act(async () => { field("cust-name").dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })); });
+    await type("cust-name", "Beta");
+    expect(field("cust-email").value).toBe("");
+  }, 60000);
+
+  it("přelom roku: nové datum nabídne číslo nového roku a doklad se s ním vystaví", async () => {
+    const { company } = await setup();
+    const day = `${YEAR + 1}-01-02`;
+    const draft = await alfaDraft(company);
+    await db.update(invoices).set({ number: `${YEAR}-0002` }).where(eq(invoices.id, draft.id));
+    await openDraft(draft.id);
+    expect(field("inv-num").value).toBe(`${YEAR}-0002`);
+    await type("inv-issue", day);
+    expect(field("inv-num").value).toBe(`${YEAR + 1}-0001`);
+    await type("inv-issue", `${YEAR}-12-30`);
+    expect(field("inv-num").value).toBe(`${YEAR}-0002`);
+    await type("inv-issue", day);
+    await click("Vystavit fakturu");
+    expect(sent[0], JSON.stringify(sent[0]?.response)).toMatchObject({ status: 200 });
+    expect(await invoiceRow(draft.id)).toMatchObject({ status: "issued", number: `${YEAR + 1}-0001`, issueDate: day });
+    expect(await nextNumber(company)).toBe(2);
+  }, 60000);
+
+  it("přepnutí jazyka importovaného konceptu bez kurzu v editoru nezmění kurz ani částky", async () => {
+    const { company } = await setup();
+    const inv = await importInvoice(company, {
+      currency: "EUR", subtotalMinor: 10000, vatTotalMinor: 2100, totalMinor: 12100,
+      items: [{ description: "A", unitPriceMinor: 5000, vatRate: 21, subtotalMinor: 5000, vatMinor: 1049, totalMinor: 6049 }, { description: "B", unitPriceMinor: 5000, vatRate: 21, subtotalMinor: 5000, vatMinor: 1051, totalMinor: 6051 }],
+    });
+    await db.update(invoices).set({ exchangeRate: "1", exchangeRateAmount: 1, exchangeRateMilli: 1000, exchangeRateSource: "import", exchangeRateDate: null }).where(eq(invoices.id, inv.id));
+    const [before, items] = [await invoiceRow(inv.id), await itemRows(inv.id)];
+    await openDraft(inv.id);
+    await choose("inv-lang", /Angličtina/);
+    await click("Uložit koncept");
+    expect(sent[0], JSON.stringify(sent[0]?.response)).toMatchObject({ status: 200 });
+    const money = (r: typeof before) => [r.exchangeRate, r.exchangeRateMilli, r.exchangeRateSource, r.exchangeRateDate, r.subtotalMinor, r.vatTotalMinor, r.totalMinor, r.totalCzkMinor];
+    const after = await invoiceRow(inv.id);
+    expect(after.printLanguage).toBe("en");
+    expect(money(after)).toEqual(money(before));
+    expect((await itemRows(inv.id)).map((i) => i.totalMinor)).toEqual(items.map((i) => i.totalMinor));
+  }, 60000);
+
+  it("vyúčtování v editoru: úvodní text i náhled jsou v jazyce dokladu a vystaví se se skutečným odpočtem", async () => {
+    const { company } = await setup({ vatPayer: false, vatStatus: "non_vat_payer" });
+    const proforma = await mcp(company, "create_invoice", { docType: "proforma", action: "issue", customerName: "Odběratel", customerStreet: "Ulice 1", customerCity: "Praha", items: [{ description: "Práce", unitPrice: 1000 }] });
+    const pay = (amount: number) => mcp(company, "record_payment", { invoiceId: proforma.id, amount });
+    await pay(200);
+    await openNew({ settleProformaId: proforma.id });
+    expect(plain(field("note-before").value)).toContain("odpočet zálohy 200 Kč");
+    await choose("inv-lang", /Angličtina/);
+    expect(plain(field("note-before").value)).toContain("advance payment deducted: 200 CZK");
+    expect(preview().noteBefore).toBe(field("note-before").value);
+    await pay(100);
+    await click("Vystavit fakturu");
+    await click("Vystavit s přepočtem");
+    expect(sent.at(-1), JSON.stringify(sent.at(-1)?.response)).toMatchObject({ status: 201 });
+    const issued = await invoiceRow(sent.at(-1)!.response.id as string);
+    expect(issued.totalMinor).toBe(70000);
+    expect(plain(issued.noteBefore)).toContain("advance payment deducted: 300 CZK");
   }, 60000);
 
   it.each(["koncept", "nová faktura"])("vyúčtování zálohy (%s): platba během dialogu vyžádá nové potvrzení", async (kind) => {

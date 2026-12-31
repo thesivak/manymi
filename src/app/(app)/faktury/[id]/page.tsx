@@ -279,6 +279,10 @@ export default async function InvoiceDetailPage({
           name: s.name,
           isDefault: s.isDefault,
           nextFormatted: formatNextNumber(s, seqRows),
+          prefix: s.prefix,
+          separator: s.separator,
+          padding: s.padding,
+          pattern: s.pattern,
         }))}
         initialData={{
           docType: (inv.docType as SalesDocType) || "invoice",

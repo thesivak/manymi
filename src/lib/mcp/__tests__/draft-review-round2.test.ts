@@ -296,10 +296,12 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, druhé kolo, proti izolov
     });
     const reset = (milli: number) =>
       db.update(invoices).set({ exchangeRate: "1", exchangeRateAmount: 1, exchangeRateMilli: milli, exchangeRateSource: "import", totalCzkMinor: 12100 }).where(eq(invoices.id, inv.id));
+    // Úprava bez změny výpočtu kurz nedoplňuje (5. kolo, MF2), doplní ho až změna částek.
     await reset(25000);
-    expect(await ok(company, "update_invoice_draft", { invoiceId: inv.id, noteAfter: "A" })).toMatchObject({ total: 121, totalCzk: 3025, exchangeRate: "25" });
+    expect(await ok(company, "update_invoice_draft", { invoiceId: inv.id, noteAfter: "A" })).toMatchObject({ total: 121, exchangeRate: "1" });
+    expect(await ok(company, "update_invoice_draft", { invoiceId: inv.id, items: [{ index: 0, quantity: 2 }] })).toMatchObject({ total: 242, totalCzk: 6050, exchangeRate: "25" });
     await reset(1000);
-    expect(await ok(company, "update_invoice_draft", { invoiceId: inv.id, noteAfter: "B" })).toMatchObject({ total: 121, totalCzk: 2963.29, exchangeRate: "24.490" });
+    expect(await ok(company, "update_invoice_draft", { invoiceId: inv.id, items: [{ index: 0, quantity: 1 }] })).toMatchObject({ total: 121, totalCzk: 2963.29, exchangeRate: "24.490" });
   }, 60000);
 
   it("4: kontakt a odběratel na dokladu popisují vždy stejný subjekt", async () => {

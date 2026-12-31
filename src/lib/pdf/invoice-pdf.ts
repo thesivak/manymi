@@ -305,27 +305,47 @@ const COUNTRY_EN_MAP: Record<string, string> = {
 
 /**
  * Řádky patičky vlevo od čísla strany. Vejde-li se vše, jeden řádek; jinak zápis v rejstříku zvlášť
- * (zalomený po slovech) a kontakty pod ním, aby se e-mail ani telefon nedělily.
+ * (zalomený po slovech, delší slovo po znacích) a kontakty pod ním, aby se e-mail ani telefon
+ * nedělily. Víc než `MAX_FOOTER_LINES` řádků se na stránku nevejde, zbytek nahradí „…“.
  */
 export function layoutFooter(registry: string, contacts: string[], fits: (text: string) => boolean): string[] {
   const sep = "   ·   ";
   const all = [registry, ...contacts].filter(Boolean).join(sep);
   if (!all) return [];
   if (fits(all)) return [all];
+  /** Nejdelší začátek textu, který se s příponou vejde (aspoň jeden znak). */
+  const prefix = (text: string, suffix = "") => {
+    const chars = [...text];
+    let n = chars.length;
+    while (n > 1 && !fits(chars.slice(0, n).join("").trimEnd() + suffix)) n--;
+    return chars.slice(0, n).join("");
+  };
+  const shorten = (text: string) => (fits(text) ? text : `${prefix(text, "…").trimEnd()}…`);
+
+  const joined = contacts.join(sep);
+  const contactLines = !joined ? [] : fits(joined) ? [joined] : contacts.map(shorten);
   const lines: string[] = [];
   for (const word of registry.split(/\s+/).filter(Boolean)) {
     const last = lines.at(-1);
-    if (last !== undefined && fits(`${last} ${word}`)) lines[lines.length - 1] = `${last} ${word}`;
-    else lines.push(word);
+    if (last !== undefined && fits(`${last} ${word}`)) {
+      lines[lines.length - 1] = `${last} ${word}`;
+      continue;
+    }
+    for (let rest = word; rest; ) {
+      const part = prefix(rest);
+      lines.push(part);
+      rest = rest.slice(part.length);
+    }
   }
-  if (lines.length > MAX_REGISTRY_LINES) {
-    lines.length = MAX_REGISTRY_LINES;
-    lines[MAX_REGISTRY_LINES - 1] += "…";
+  const maxRegistry = MAX_FOOTER_LINES - contactLines.length;
+  if (lines.length > maxRegistry) {
+    lines.length = maxRegistry;
+    const last = lines[maxRegistry - 1]!;
+    lines[maxRegistry - 1] = `${prefix(last, "…").trimEnd()}…`;
   }
-  const joined = contacts.join(sep);
-  return [...lines, ...(joined && fits(joined) ? [joined] : contacts)];
+  return [...lines, ...contactLines];
 }
-const MAX_REGISTRY_LINES = 2;
+const MAX_FOOTER_LINES = 4;
 
 let otherCountries: Map<string, string> | null = null;
 

@@ -107,6 +107,13 @@ describe("patička PDF", () => {
       for (const it of row.list) if (!it.text.startsWith("Page")) expect(it.right).toBeLessThanOrEqual(page.x + 1);
     }
     expect(long.rows.at(-1)!.text).toBe(PHONE);
+    const unbroken = await footerRows(data({}, { registryNoteEn: "W".repeat(1000), email: `${"m".repeat(200)}@example.test` }));
+    const number = unbroken.rows[0]!.list.find((i) => i.text.startsWith("Page"))!;
+    expect(unbroken.rows).toHaveLength(4);
+    for (const row of unbroken.rows) {
+      expect(row.y).toBeLessThan(unbroken.height - 5);
+      for (const it of row.list) if (!it.text.startsWith("Page")) expect(it.right).toBeLessThanOrEqual(number.x + 1);
+    }
   });
 
   it("rozložení řádků", () => {
@@ -114,6 +121,15 @@ describe("patička PDF", () => {
     expect(layoutFooter("", [], fits)).toEqual([]);
     expect(layoutFooter("Zápis", ["a@b.cz"], fits)).toEqual(["Zápis   ·   a@b.cz"]);
     expect(layoutFooter("Zápis v rejstříku firem", ["a@b.cz", "+420 777"], fits)).toEqual(["Zápis v rejstříku", "firem", "a@b.cz", "+420 777"]);
+    // Slovo delší než řádek se rozdělí, nic nepřesáhne šířku ani čtyři řádky a zkrácení je vidět.
+    expect(layoutFooter("X".repeat(45), [], fits)).toEqual(["X".repeat(20), "X".repeat(20), "XXXXX"]);
+    for (const registry of ["X".repeat(1000), "Zápis ".repeat(160), `Zápis ${"Y".repeat(300)} konec`]) {
+      const lines = layoutFooter(registry, [`${"e".repeat(40)}@b.cz`, "+420 777"], fits);
+      expect(lines).toHaveLength(4);
+      expect(lines.every(fits), lines.join("|")).toBe(true);
+      expect(lines[1]).toMatch(/…$/);
+      expect(lines[2]).toMatch(/^e+…$/);
+    }
   });
 });
 

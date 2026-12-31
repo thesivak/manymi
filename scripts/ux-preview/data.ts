@@ -47,7 +47,7 @@ export const editor: InvoiceEditorProps = {
     { id: "fixture-bank-eur", label: "Eurový účet", accountNumber: "2217426263/0800", bankCode: "0800",
       iban: "CZ3108000000002217426263", swift: "GIBACZPX", currency: "EUR", isDefault: false, createdAt: "2026-02-01T00:00:00.000Z" },
   ],
-  sequences: [{ id: "fixture-sequence", name: "Faktury 2026", nextFormatted: "2026-0006" }],
+  sequences: [{ id: "fixture-sequence", name: "Faktury 2026", prefix: "", year: 2026, padding: 4, separator: "-", pattern: "yyyy-n", nextFormatted: "2026-0006" }],
   initialData: {
     docType: "invoice", sequenceId: "fixture-sequence", number: "2026-0006", contactId: "", customer,
     issueDate: invoice.issueDate, duzp: invoice.duzp, dueDate: "2026-12-15", dueDays: 14,

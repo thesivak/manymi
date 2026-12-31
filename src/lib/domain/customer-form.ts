@@ -1,10 +1,15 @@
 import type { PartySnapshot } from "@/lib/pdf/invoice-pdf";
-import { contactIdentityConflict, resolveContact, type ContactIdentity, type PartyIdentity } from "./contact-identity";
+import { contactIdentityConflict, dicKey, icoKey, resolveContact, sameIdentifiers, sameName, type ContactIdentity, type PartyIdentity } from "./contact-identity";
 import { validateIco } from "./czech";
 
 /**
  * Údaje odběratele ve formuláři dokladu při změně jeho totožnosti (IČO, DIČ, název, ARES). E-mail
  * jedné firmy nesmí zůstat u jiné: posílá se na něj faktura i automatické upomínky. Čisté funkce.
+ *
+ * E-mail je vázaný na odběratele, u kterého byl zadán (`CustomerOwner`). Psaní IČO, DIČ ani názvu
+ * vazbu nikdy nepřenese: neodpovídají-li údaje vlastníkovi, e-mail se vyprázdní, po návratu obnoví.
+ * Nového vlastníka určí jen výběr kontaktu, jednoznačná shoda s kontaktem, ARES nebo ruční zadání
+ * či výslovné ponechání e-mailu.
  */
 export interface CustomerContact extends ContactIdentity {
   ico: string;
@@ -23,6 +28,8 @@ export interface CustomerOwner extends PartyIdentity {
   /** Kontakt, ze kterého údaje pocházejí; chybí u ručního zadání, ARES a uloženého dokladu. */
   contactId?: string;
   email: string;
+  /** E-mail předchozího odběratele odebraný při načtení tohoto; formulář ho nabídne ponechat. */
+  removedEmail?: string;
 }
 
 export interface CustomerForm {
@@ -46,10 +53,35 @@ export function initialCustomerOwner(customer: PartySnapshot, contactId?: string
   return { ...identity(customer), ...(contactId ? { contactId } : {}), email: customer.email ?? "" };
 }
 
-/** Patří údaje ve formuláři stejnému subjektu, jaký je teď zadaný? */
-function belongsTo(owner: CustomerOwner | null, party: PartyIdentity, contacts: CustomerContact[]): boolean {
+/**
+ * Patří údaje ve formuláři stejnému subjektu, jaký je teď zadaný? Dopsané IČO nebo DIČ, které
+ * vlastník nemá, ho s jiným názvem nepotvrzuje, ani když druhý identifikátor zůstal po něm. Z rejstříku
+ * (`verified`) stačí jeden společný identifikátor, tam patří všechny údaje jedné firmě.
+ */
+function belongsTo(owner: CustomerOwner | null, party: PartyIdentity, contacts: CustomerContact[], verified = false): boolean {
   if (!owner) return true;
+  const [ico, dic, ownerIco, ownerDic] = [icoKey(party.ico), dicKey(party.dic), icoKey(owner.ico), dicKey(owner.dic)];
+  const shared = Boolean((ico && ico === ownerIco) || (dic && dic === ownerDic));
+  const added = Boolean((ico && !ownerIco) || (dic && !ownerDic));
+  if (added && owner.name?.trim() && !sameName(party.name, owner.name) && !(verified && shared)) return false;
   return contactIdentityConflict({ id: owner.contactId ?? "", ...identity(owner) }, party, contacts) === null;
+}
+
+/**
+ * E-mail zadaný dřív než odběratel se naváže na první dopsanou totožnost (opuštění pole), aby ho
+ * pozdější změna firmy odebrala. Rozepsané IČO se nepočítá.
+ */
+export function bindCustomerOwner(form: CustomerForm): CustomerForm {
+  if (form.owner || !form.customer.email?.trim()) return form;
+  const { ico } = form.customer;
+  const partial = /^[\d\s]+$/.test(ico) && !validateIco(ico).valid;
+  return { ...form, owner: initialCustomerOwner(partial ? { ...form.customer, ico: "" } : form.customer) };
+}
+
+/** E-mail, který formulář odebral, protože patřil jinému odběrateli; prázdný = nic k ponechání. */
+export function removedCustomerEmail({ customer, owner }: CustomerForm, contacts: CustomerContact[]): string {
+  if (!owner || customer.email?.trim()) return "";
+  return (belongsTo(owner, customer, contacts) ? owner.removedEmail : owner.email) ?? "";
 }
 
 /**
@@ -91,22 +123,20 @@ export function changeCustomerIdentifiers(
       zip: typed?.zip || next.customer.zip,
       email: typed?.email || next.customer.email,
     };
-    return { customer: merged, owner: { ...next.owner!, email: merged.email ?? "" } };
+    return {
+      customer: merged,
+      owner: { ...next.owner!, email: merged.email ?? "", removedEmail: customer.email || removedCustomerEmail(form, contacts) },
+    };
   }
   if (!own) return { customer: { ...current, email: "" }, owner };
-  const result = wasOwn ? current : { ...current, email: owner?.email ?? current.email };
-  // Ručně psaný odběratel dostal platné IČO: údaje od této chvíle patří jemu.
-  const claimed = !owner?.ico && !owner?.contactId && validateIco(current.ico).valid;
-  return { customer: result, owner: claimed ? initialCustomerOwner(result) : owner };
+  return { customer: wasOwn ? current : { ...current, email: owner?.email ?? current.email }, owner };
 }
 
-/** Ruční změna názvu. Kontakt bez IČO a DIČ určuje jen název: jiný název = jiný odběratel. */
+/** Ruční změna názvu. Odběratele bez společného IČO a DIČ určuje jen název: jiný název = jiný odběratel. */
 export function changeCustomerName(form: CustomerForm, name: string, contacts: CustomerContact[]): CustomerForm {
   const { customer, owner } = form;
   const next = { ...customer, name };
   if (!owner) return { customer: next, owner };
-  // U ručně zadaného odběratele jde o opravu názvu téže firmy.
-  if (!owner.contactId) return { customer: next, owner: belongsTo(owner, customer, contacts) ? { ...owner, name } : owner };
   const wasOwn = belongsTo(owner, customer, contacts);
   const own = belongsTo(owner, next, contacts);
   if (wasOwn === own) return { customer: next, owner };
@@ -137,15 +167,22 @@ export interface AresParty {
  * u jiného se nepřevezme nic a e-mail je z jeho kontaktu, jinak prázdný.
  */
 export function applyAresParty(form: CustomerForm, ares: AresParty, contacts: CustomerContact[]): CustomerForm {
-  const { customer, owner } = form;
+  const { customer } = form;
+  // Bez vlastníka rozhoduje napsaný název; e-mail bez jakékoli totožnosti patří právě načítanému.
+  const owner: CustomerOwner | null =
+    form.owner ?? (customer.name.trim() ? { name: customer.name, ico: "", dic: "", email: customer.email ?? "" } : null);
   const party = { name: ares.name || "", ico: ares.ico, dic: ares.dic || "" };
-  const own = belongsTo(owner, party, contacts);
-  const kept = own ? customer : null;
+  const own = belongsTo(owner, party, contacts, true);
+  // Adresa napsaná k témuž odběrateli zůstává, i když e-mail patřil předchozímu.
+  const sameParty = own || (sameIdentifiers({ ico: customer.ico }, { ico: ares.ico }) && sameName(customer.name, party.name));
+  const kept = sameParty ? customer : null;
   const match = resolveContact(contacts, party);
   const contact = match.kind === "match" ? match.contact : undefined;
   // Obnovený e-mail: totožnost se cestou změnila a vrátila (viz changeCustomerIdentifiers).
-  const ownEmail = own ? (owner && !belongsTo(owner, customer, contacts) ? owner.email : (customer.email ?? "")) : "";
-  const email = own && (owner || ownEmail) ? ownEmail : (contact?.email ?? "");
+  const ownEmail = !own ? "" : belongsTo(owner, customer, contacts) ? (customer.email ?? "") : (owner?.email ?? "");
+  const email = ownEmail || (contact && contact.id !== owner?.contactId ? contact.email : "");
+  const contactId = own && owner?.contactId ? owner.contactId : contact?.id;
+  const removedEmail = email ? "" : customer.email || removedCustomerEmail({ customer, owner }, contacts);
   return {
     customer: {
       ico: ares.ico,
@@ -158,6 +195,6 @@ export function applyAresParty(form: CustomerForm, ares: AresParty, contacts: Cu
       country: ares.country || "Česká republika",
       email,
     },
-    owner: { ...party, name: ares.name || kept?.name, ...(own && owner?.contactId ? { contactId: owner.contactId } : contact ? { contactId: contact.id } : {}), email },
+    owner: { ...party, name: ares.name || kept?.name, ...(contactId ? { contactId } : {}), email, ...(removedEmail ? { removedEmail } : {}) },
   };
 }
