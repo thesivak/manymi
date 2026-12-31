@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { trustedBankAccountSource } from "@/lib/domain/bank-account-choice";
 import { db } from "@/db";
 import {
   documentAuditEvents,
@@ -20,6 +21,7 @@ import {
   issueAdvanceTaxDocument,
   type BankSnapshotInput,
   type CustomerSnapshotInput,
+  followUpDocumentLanguage,
 } from "@/lib/domain/documents";
 import {
   DOC_TYPE_LABELS,
@@ -421,6 +423,7 @@ export async function POST(
       action: "draft",
       docType: (src.docType as SalesDocType) || "invoice",
       contactId: src.contactId,
+      copiedFromDocument: true,
       saveContact: false,
       description: src.description,
       customer,
@@ -428,6 +431,7 @@ export async function POST(
       duzp: today,
       dueDate,
       paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+      bankAccountSource: trustedBankAccountSource(src),
       bankAccountNumber: bank.accountNumber,
       bankIban: bank.iban,
       bankSwift: bank.swift,
@@ -437,7 +441,7 @@ export async function POST(
       discountPercent: src.discountPercent,
       currency: src.currency,
       exchangeRateSource: "cnb",
-      printLanguage: src.printLanguage === "en" ? "en" : "cs",
+      printLanguage: await followUpDocumentLanguage(ctx.activeCompany.id, src),
       priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
       vatMode: src.vatMode as VatMode,
       vatRegime: (src.vatRegime as VatRegime) || undefined,

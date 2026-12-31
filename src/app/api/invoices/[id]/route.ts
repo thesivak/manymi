@@ -11,6 +11,7 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
 import {
   cancelIssuedDocument,
   deleteDocument,
@@ -20,6 +21,7 @@ import {
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import type { PriceType, VatMode } from "@/lib/domain/money";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
+import { isOutdatedInvoiceForm, OUTDATED_FORM } from "@/lib/invoice-form-version";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const vatRegimeEnum = z.enum([
@@ -47,6 +49,8 @@ const lineTaxCategoryEnum = z.enum([
 ]);
 
 const itemSchema = z.object({
+  /** ID uložené položky (zachová se); neznámé ID dostane nové. */
+  id: z.string().trim().max(100).optional(),
   description: z.string().trim().min(1),
   quantityMilli: z.number().int().refine((v) => v !== 0, "Množství nesmí být nula."),
   unit: z.string().trim().min(1).default("ks"),
@@ -64,6 +68,12 @@ const patchSchema = z.object({
     .optional()
     .default("update"),
   reason: z.string().trim().optional(),
+  /** `updatedAt` dokladu, ze kterého editor vychází (pro celý formulář povinné); jiná uložená revize = 409. */
+  expectedUpdatedAt: z.string().trim().min(1).optional(),
+  /** Celková částka, se kterou uživatel potvrdil přepočet konceptu při vystavení (viz 409 `amounts_confirmation_required`). */
+  confirmRecalculatedTotalMinor: z.number().int().optional(),
+  /** DPH k témuž potvrzení (stejná celková částka může mít po změně záloh jinou daň). */
+  confirmRecalculatedVatTotalMinor: z.number().int().optional(),
   sequenceId: z.string().nullable().optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   printLanguage: z.enum(["cs", "en"]).optional(),
@@ -86,15 +96,21 @@ const patchSchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).optional(),
   bankAccountId: z.string().nullable().optional(),
+  bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).nullable().optional(),
+  contactId: z.string().trim().max(100).nullable().optional(),
+  /** Při vystavení založit nenavázaného odběratele do adresáře (koncept ho nezakládá). */
+  saveContact: z.boolean().optional(),
   bankAccountNumber: z.string().trim().optional(),
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
   variableSymbol: z.string().trim().optional(),
+  variableSymbolSource: z.enum(["explicit", "auto"]).optional(),
   constantSymbol: z.string().trim().optional(),
   specificSymbol: z.string().trim().optional(),
   orderNumber: z.string().trim().optional(),
   discountPercent: z.number().int().min(0).max(100).optional(),
-  currency: z.string().trim().optional(),
+  // Podporu měny posuzuje doména, a jen při změně: starší koncept v jiné měně (ruční kurz) jde dál upravit.
+  currency: z.string().trim().min(1).max(8).optional(),
   exchangeRateMilli: z.number().int().positive().optional(),
   exchangeRate: z.union([z.string(), z.number()]).optional(),
   exchangeRateAmount: z.number().int().positive().optional(),
@@ -221,6 +237,7 @@ export async function PATCH(
   }
 
   const body = await req.json().catch(() => null);
+  if (isOutdatedInvoiceForm(body, "update")) return NextResponse.json(OUTDATED_FORM, { status: 409 });
   const parsed = patchSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -278,21 +295,28 @@ export async function PATCH(
     const updated = await updateOrIssueDraft({
       company: ctx.activeCompany,
       existing,
+      expectedUpdatedAt: input.expectedUpdatedAt,
       actorUserId: ctx.userId,
       actorLabel: ctx.userEmail || "web",
       action: input.action === "issue" ? "issue" : "update",
+      confirmRecalculatedTotalMinor: input.confirmRecalculatedTotalMinor,
+      confirmRecalculatedVatTotalMinor: input.confirmRecalculatedVatTotalMinor,
       sequenceId: input.sequenceId,
       number: input.number,
+      contactId: input.contactId,
+      saveContact: input.saveContact,
       customer: input.customer,
       issueDate: input.issueDate,
       duzp: input.duzp,
       dueDate: input.dueDate,
       paymentMethod: input.paymentMethod,
       bankAccountId: input.bankAccountId,
+      bankAccountSource: input.bankAccountSource,
       bankAccountNumber: input.bankAccountNumber,
       bankIban: input.bankIban,
       bankSwift: input.bankSwift,
       variableSymbol: input.variableSymbol,
+      variableSymbolSource: input.variableSymbolSource,
       constantSymbol: input.constantSymbol,
       specificSymbol: input.specificSymbol,
       orderNumber: input.orderNumber,
@@ -334,7 +358,7 @@ export async function PATCH(
   } catch (err) {
     if (err instanceof DocumentDomainError) {
       return NextResponse.json(
-        { error: err.message, warnings: err.warnings },
+        { error: err.message, warnings: err.warnings, ...err.details },
         { status: err.status },
       );
     }

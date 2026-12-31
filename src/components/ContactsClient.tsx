@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
+import { currencyOptions } from "@/lib/domain/currencies";
 import { validateIco } from "@/lib/domain/czech";
 import { formatCzk, formatDateCz } from "@/lib/domain/money";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +14,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -37,6 +45,9 @@ export interface ContactListItem {
   email: string;
   phone: string;
   defaultDueDays: number | null;
+  defaultCurrency: string | null;
+  defaultBankAccountId: string | null;
+  defaultLanguage: string | null;
   note: string;
   aresVerifiedAt: string | null;
   stats: {
@@ -77,6 +88,17 @@ const EU_DIC_TO_COUNTRY: Record<string, string> = {
   SK: "Slovensko",
 };
 
+/** Účet firmy pro výběr výchozího účtu odběratele. */
+export interface ContactBankOption {
+  id: string;
+  label: string;
+  accountNumber: string;
+  currency: string;
+}
+
+/** Radix Select nepovoluje prázdnou hodnotu — „bez výchozí hodnoty“ mapujeme na sentinel. */
+const NONE = "__none__";
+
 const EMPTY_FORM = {
   id: "",
   name: "",
@@ -90,6 +112,9 @@ const EMPTY_FORM = {
   email: "",
   phone: "",
   defaultDueDays: "",
+  defaultCurrency: "",
+  defaultBankAccountId: "",
+  defaultLanguage: "",
   note: "",
   aresVerifiedAt: null as string | null,
 };
@@ -97,9 +122,11 @@ const EMPTY_FORM = {
 export function ContactsClient({
   initialContacts,
   emailLogs = [],
+  bankAccounts = [],
 }: {
   initialContacts: ContactListItem[];
   emailLogs?: EmailLog[];
+  bankAccounts?: ContactBankOption[];
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -149,6 +176,9 @@ export function ContactsClient({
       email: c.email,
       phone: c.phone,
       defaultDueDays: c.defaultDueDays != null ? String(c.defaultDueDays) : "",
+      defaultCurrency: c.defaultCurrency ?? "",
+      defaultBankAccountId: c.defaultBankAccountId ?? "",
+      defaultLanguage: c.defaultLanguage ?? "",
       note: c.note,
       aresVerifiedAt: c.aresVerifiedAt,
     });
@@ -217,6 +247,9 @@ export function ContactsClient({
         email: form.email,
         phone: form.phone,
         defaultDueDays: form.defaultDueDays ? Number(form.defaultDueDays) : null,
+        defaultCurrency: form.defaultCurrency || null,
+        defaultBankAccountId: form.defaultBankAccountId || null,
+        defaultLanguage: form.defaultLanguage || null,
         note: form.note,
         aresVerifiedAt: form.aresVerifiedAt,
       };
@@ -438,6 +471,79 @@ export function ContactsClient({
                   />
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-currency">Výchozí měna dokladů</Label>
+                  <Select
+                    value={form.defaultCurrency || NONE}
+                    onValueChange={(v) => {
+                      const cur = v === NONE ? "" : v;
+                      setForm((p) => {
+                        const acc = bankAccounts.find((b) => b.id === p.defaultBankAccountId);
+                        // Účet musí být ve výchozí měně odběratele (hlídá i server) — jiný zrušíme.
+                        const keepAcc = !cur || !acc || acc.currency.toUpperCase() === cur;
+                        return { ...p, defaultCurrency: cur, defaultBankAccountId: keepAcc ? p.defaultBankAccountId : "" };
+                      });
+                    }}
+                  >
+                    <SelectTrigger id="c-currency" className="num">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Podle účtu, jinak podle firmy</SelectItem>
+                      {currencyOptions(form.defaultCurrency).map((c) => (
+                        <SelectItem key={c.code} value={c.code}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-bank">Účet, na který odběratel platí</Label>
+                  <Select
+                    value={form.defaultBankAccountId || NONE}
+                    onValueChange={(v) => setForm((p) => ({ ...p, defaultBankAccountId: v === NONE ? "" : v }))}
+                    disabled={bankAccounts.length === 0}
+                  >
+                    <SelectTrigger id="c-bank" className="num">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Podle měny dokladu (výchozí účet)</SelectItem>
+                      {bankAccounts
+                        .filter((b) => !form.defaultCurrency || b.currency.toUpperCase() === form.defaultCurrency)
+                        .map((b) => (
+                          <SelectItem key={b.id} value={b.id}>
+                            {b.label} ({b.accountNumber}) · {b.currency.toUpperCase()}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-lang">Jazyk dokladů</Label>
+                  <Select
+                    value={form.defaultLanguage || NONE}
+                    onValueChange={(v) => setForm((p) => ({ ...p, defaultLanguage: v === NONE ? "" : v }))}
+                  >
+                    <SelectTrigger id="c-lang">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Výchozí (čeština)</SelectItem>
+                      <SelectItem value="cs">Čeština</SelectItem>
+                      <SelectItem value="en">Angličtina</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Nový doklad pro tohoto odběratele převezme výchozí měnu, účet a jazyk. Bez výchozí měny se použije měna účtu. Na dokladu je lze vždy ručně změnit.
+              </p>
 
               <div className="flex items-center gap-3 pt-2">
                 <Button type="submit" disabled={saving}>

@@ -33,12 +33,25 @@ export const invoice: ComponentProps<typeof InvoiceDetailClient>["invoice"] = {
   payments: [], attachments: [], emails: [],
 };
 export const editor: InvoiceEditorProps = {
-  mode: "create", supplier, contacts: [], bankAccounts: [],
-  sequences: [{ id: "fixture-sequence", name: "Faktury 2026", nextFormatted: "2026-0006" }],
+  mode: "create", supplier,
+  contacts: [
+    { id: "fixture-contact-cz", name: "Ateliér Novák", ico: "87654321", dic: "CZ87654321", vatPayer: true,
+      street: "Dlouhá 1", city: "Brno", zip: "60200", country: "CZ", email: "novak@example.test", defaultDueDays: 14 },
+    { id: "fixture-contact-eur", name: "Zahraniční odběratel B.V.", ico: "", dic: "NL123456789B01", vatPayer: true,
+      street: "Keizersgracht 1", city: "Amsterdam", zip: "1015", country: "NL", email: "billing@example.test",
+      defaultDueDays: 30, defaultCurrency: "EUR", defaultBankAccountId: "fixture-bank-eur" },
+  ],
+  bankAccounts: [
+    { id: "fixture-bank-czk", label: "Hlavní účet", accountNumber: bank.accountNumber, bankCode: "0100",
+      iban: bank.iban, swift: bank.swift, currency: "CZK", isDefault: true, createdAt: "2026-01-01T00:00:00.000Z" },
+    { id: "fixture-bank-eur", label: "Eurový účet", accountNumber: "2217426263/0800", bankCode: "0800",
+      iban: "CZ3108000000002217426263", swift: "GIBACZPX", currency: "EUR", isDefault: false, createdAt: "2026-02-01T00:00:00.000Z" },
+  ],
+  sequences: [{ id: "fixture-sequence", name: "Faktury 2026", prefix: "", year: 2026, padding: 4, separator: "-", pattern: "yyyy-n", nextFormatted: "2026-0006" }],
   initialData: {
     docType: "invoice", sequenceId: "fixture-sequence", number: "2026-0006", contactId: "", customer,
     issueDate: invoice.issueDate, duzp: invoice.duzp, dueDate: "2026-12-15", dueDays: 14,
-    paymentMethod: "bank_transfer", bankAccountId: "", bankAccountNumber: bank.accountNumber,
+    paymentMethod: "bank_transfer", bankAccountId: "fixture-bank-czk", bankAccountNumber: bank.accountNumber,
     bankIban: bank.iban, bankSwift: bank.swift, variableSymbol: "20260006", constantSymbol: "0308", orderNumber: "",
     discountPercent: 0, currency: "CZK", vatMode: "standard", roundToWhole: false, showQr: false,
     noteBefore: "", noteAfter: invoice.noteAfter,

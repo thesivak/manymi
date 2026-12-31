@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { invoiceAdvanceDeductions, invoiceItems, invoices } from "@/db/schema";
+import { companies, invoiceAdvanceDeductions, invoiceItems, invoices } from "@/db/schema";
 import {
   parseVatBreakdownSnapshot,
   resolveTaxDocHistoricalRate,
@@ -8,7 +8,9 @@ import {
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
+import { withRegistryNoteEn } from "@/lib/domain/document-language";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
+import { loadSettlementNote } from "@/lib/domain/settlement-note";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { loadCompanyLogo } from "@/lib/company-logo-db";
 import { generateInvoicePdfBuffer } from "./invoice-pdf";
@@ -50,7 +52,7 @@ export async function buildStoredInvoicePdf(
   inv: StoredInvoiceRow,
   preloaded: StoredInvoicePdfPreloaded = {},
 ): Promise<Buffer> {
-  const [items, deductions, issuedSettlement, logo] = await Promise.all([
+  const [items, deductions, issuedSettlement, logo, [company]] = await Promise.all([
     preloaded.items ??
       db
         .select()
@@ -72,6 +74,10 @@ export async function buildStoredInvoicePdf(
         ? preloaded.proformaSettlement
         : findIssuedSettlementForProforma(db, companyId, inv.id),
     loadCompanyLogo(companyId),
+    db
+      .select({ registryNote: companies.registryNote, registryNoteEn: companies.registryNoteEn })
+      .from(companies)
+      .where(eq(companies.id, companyId)),
   ]);
 
   const taxDocIds = [
@@ -94,6 +100,8 @@ export async function buildStoredInvoicePdf(
       : [];
   const taxDocById = new Map(taxDocRows.map((r) => [r.id, r]));
 
+  const settlementNote = await loadSettlementNote(db, inv, deductions);
+
   return generateInvoicePdfBuffer({
     number: inv.number,
     status: inv.status,
@@ -114,6 +122,12 @@ export async function buildStoredInvoicePdf(
       };
     }),
     storedBreakdown: parseVatBreakdownSnapshot(inv.vatBreakdownJson),
+    storedAmounts: {
+      subtotalMinor: inv.subtotalMinor,
+      vatTotalMinor: inv.vatTotalMinor,
+      roundingMinor: inv.roundingMinor,
+      totalMinor: inv.totalMinor,
+    },
     issueDate: inv.issueDate,
     duzp: inv.duzp,
     dueDate: inv.dueDate,
@@ -140,8 +154,9 @@ export async function buildStoredInvoicePdf(
     showQr: inv.showQr,
     spaydString: inv.spaydString,
     noteBefore: inv.noteBefore,
+    settlementNote,
     noteAfter: inv.noteAfter,
-    supplier: JSON.parse(inv.supplierSnapshotJson),
+    supplier: withRegistryNoteEn(JSON.parse(inv.supplierSnapshotJson), company),
     customer: JSON.parse(inv.customerSnapshotJson),
     bank: JSON.parse(inv.bankSnapshotJson),
     logo,

@@ -146,6 +146,7 @@ export function InvoicesClient({
     city?: string;
     zip?: string;
     email: string;
+    defaultLanguage?: string | null;
   }>;
   sequences?: NumberSequence[];
   bankAccounts?: BankAccount[];

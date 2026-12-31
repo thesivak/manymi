@@ -36,7 +36,23 @@ const PUBLIC_PATHS = [
   "/api/bank/inbound",
   // Vercel Cron endpoints authenticate exclusively with Bearer CRON_SECRET (no user session cookie).
   "/api/cron",
+  // Stažení PDF přes podepsaný odkaz z MCP: token je ve fragmentu URL, stránka sama nic nečte.
+  "/stazeni-pdf",
 ];
+
+// PDF dokladu s podepsaným tokenem (MCP get_invoice_pdf) funguje bez cookie. Token chodí jen
+// v hlavičce Authorization (ne v URL, ta končí v logách); ověřuje ho až route handler,
+// middleware jen nepřesměruje na přihlášení. Edge runtime: jen kontrola tvaru, žádné node:crypto.
+const SIGNED_PDF_PATH = /^\/api\/invoices\/[^/]+\/pdf$/;
+const PDF_TOKEN_HEADER = /^Bearer\s+mpdf1\./i;
+
+function isSignedPdfRequest(request: NextRequest): boolean {
+  return (
+    SAFE_METHODS.has(request.method) &&
+    SIGNED_PDF_PATH.test(request.nextUrl.pathname) &&
+    PDF_TOKEN_HEADER.test(request.headers.get("authorization") ?? "")
+  );
+}
 
 function isPublicPath(pathname: string): boolean {
   // Discovery sondy (i vložené za cestu, např. /mcp/.well-known/…) končí 404, ne přihlášením.
@@ -136,7 +152,7 @@ export default function middleware(request: NextRequest) {
     return NextResponse.rewrite(url, { request: { headers: forwarded } });
   }
 
-  if (isPublicPath(pathname)) {
+  if (isPublicPath(pathname) || isSignedPdfRequest(request)) {
     return next();
   }
 

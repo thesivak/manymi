@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { splitSettlementNote, withRegistryNoteEn } from "@/lib/domain/document-language";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -34,6 +35,11 @@ import {
   type LineTaxCategory,
   type VatRegime,
 } from "@/lib/domain/tax";
+import {
+  effectiveBankAccountSource,
+  findAccountForSnapshot,
+  trustedBankAccountSource,
+} from "@/lib/domain/bank-account-choice";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 import { effectiveQuoteStatus } from "@/lib/pdf/invoice-pdf-loader";
@@ -109,7 +115,8 @@ export default async function InvoiceDetailPage({
     db
       .select({
         id: invoiceAdvanceDeductions.id,
-        sourceTaxDocumentId: invoiceAdvanceDeductions.sourceTaxDocumentId,
+        sourceProformaId: invoiceAdvanceDeductions.sourceProformaId,
+      sourceTaxDocumentId: invoiceAdvanceDeductions.sourceTaxDocumentId,
         sourceNumber: invoiceAdvanceDeductions.sourceNumber,
         sourceDate: invoiceAdvanceDeductions.sourceDate,
         taxRate: invoiceAdvanceDeductions.taxRate,
@@ -180,7 +187,10 @@ export default async function InvoiceDetailPage({
     rawSupplier.vatStatus ?? ctx.activeCompany.vatStatus,
     rawSupplier.vatPayer ?? ctx.activeCompany.vatPayer,
   );
-  const supplier = { ...rawSupplier, vatStatus, vatPayer: vatStatus === "vat_payer" };
+  const supplier = withRegistryNoteEn(
+    { ...rawSupplier, vatStatus, vatPayer: vatStatus === "vat_payer" },
+    ctx.activeCompany,
+  );
   const customer = JSON.parse(inv.customerSnapshotJson);
   const bank = JSON.parse(inv.bankSnapshotJson);
   const resolvedVatRegime: VatRegime =
@@ -195,7 +205,8 @@ export default async function InvoiceDetailPage({
           .filter((v): v is string => Boolean(v)),
       ),
     ];
-    const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows] = await Promise.all([
+    const relatedId = inv.relatedDocumentId ?? advanceDeductions.find((d) => d.sourceProformaId)?.sourceProformaId ?? null;
+    const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows, relatedDocs] = await Promise.all([
       db
         .select()
         .from(contacts)
@@ -230,13 +241,43 @@ export default async function InvoiceDetailPage({
               and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
             )
         : Promise.resolve([]),
+      relatedId
+        ? db
+            .select({ docType: invoices.docType, number: invoices.number })
+            .from(invoices)
+            .where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.id, relatedId)))
+        : Promise.resolve([]),
     ]);
+    const settledProforma = inv.docType === "invoice" ? relatedDocs.find((d) => d.docType === "proforma") : undefined;
+    const settlement = splitSettlementNote({
+      settlementNote: inv.settlementNote,
+      noteBefore: inv.noteBefore,
+      currency: inv.currency,
+      proformaNumber: settledProforma?.number ?? null,
+      deductions: advanceDeductions,
+    });
+    // Stejné pravidlo jako updateOrIssueDraft: vazba na nabídku měnu nezamyká.
+    const currencyLocked =
+      advanceDeductions.length > 0 ||
+      inv.proformaDeductionMinor > 0 ||
+      relatedDocs.some((d) => d.docType !== "quote");
     const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
+    const currentBankAccount = findAccountForSnapshot(bankRows, bank);
+    const linkedContact = inv.contactId ? contactRows.find((c) => c.id === inv.contactId) : undefined;
+    const bankSource = effectiveBankAccountSource(bankRows, {
+      stored: trustedBankAccountSource(inv),
+      currentAccountId: currentBankAccount?.id,
+      currency: inv.currency,
+      contactDefaultBankAccountId: linkedContact?.defaultBankAccountId,
+    });
 
     return (
       <InvoiceEditorClient
         mode="edit"
+        companyDefaultCurrency={ctx.activeCompany.defaultCurrency || "CZK"}
         invoiceId={inv.id}
+        updatedAt={inv.updatedAt}
+        currencyLocked={currencyLocked}
         supplier={supplier}
         contacts={contactRows}
         bankAccounts={bankRows}
@@ -248,6 +289,10 @@ export default async function InvoiceDetailPage({
           name: s.name,
           isDefault: s.isDefault,
           nextFormatted: formatNextNumber(s, seqRows),
+          prefix: s.prefix,
+          separator: s.separator,
+          padding: s.padding,
+          pattern: s.pattern,
         }))}
         initialData={{
           docType: (inv.docType as SalesDocType) || "invoice",
@@ -273,12 +318,29 @@ export default async function InvoiceDetailPage({
           dueDays: Math.max(0, daysBetweenIso(inv.issueDate, inv.dueDate)),
           dueDate: inv.dueDate,
           paymentMethod: inv.paymentMethod as "bank_transfer" | "cash" | "card",
-          bankAccountId:
-            bankRows.find((b) => b.accountNumber === bank.accountNumber)?.id ?? "",
+          bankAccountId: currentBankAccount?.id ?? "",
+          // Účet zvolený automaticky se po změně měny / odběratele vybere znovu, výslovný zůstane.
+          bankExplicit: bankSource === "explicit",
+          bankAccountSource: bankSource,
           bankAccountNumber: bank.accountNumber ?? "",
           bankIban: bank.iban ?? "",
           bankSwift: bank.swift ?? "",
           variableSymbol: inv.variableSymbol,
+          explicitVariableSymbol: inv.explicitVariableSymbol,
+          storedAmounts: {
+            header: {
+              subtotalMinor: inv.subtotalMinor,
+              vatTotalMinor: inv.vatTotalMinor,
+              roundingMinor: inv.roundingMinor,
+              totalMinor: inv.totalMinor,
+            },
+            lines: items.map((it) => ({
+              vatRate: it.vatRate,
+              subtotalMinor: it.subtotalMinor,
+              vatMinor: it.vatMinor,
+              totalMinor: it.totalMinor,
+            })),
+          },
           constantSymbol: inv.constantSymbol,
           specificSymbol: inv.specificSymbol ?? "",
           orderNumber: inv.orderNumber,
@@ -313,7 +375,8 @@ export default async function InvoiceDetailPage({
           correctionType: inv.correctionType ?? "",
           roundToWhole: inv.roundToWhole,
           showQr: inv.showQr,
-          noteBefore: inv.noteBefore,
+          noteBefore: settlement.noteBefore,
+          settlementSourceNumber: settlement.managed ? settledProforma?.number : undefined,
           noteAfter: inv.noteAfter,
           items: items.map((it) => ({
             id: it.id,

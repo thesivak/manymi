@@ -368,6 +368,8 @@ export const companies = pgTable("companies", {
   phone: text("phone").notNull().default(""),
   web: text("web").notNull().default(""),
   registryNote: text("registry_note").notNull().default(""),
+  /** Anglické znění zápisu v rejstříku (patička anglických dokladů). */
+  registryNoteEn: text("registry_note_en"),
   defaultDueDays: integer("default_due_days").notNull().default(14),
   defaultVatRate: integer("default_vat_rate").notNull().default(21),
   defaultCurrency: text("default_currency").notNull().default("CZK"),
@@ -506,6 +508,14 @@ export const contacts = pgTable(
     deliveryAddress: text("delivery_address").notNull().default(""),
     defaultDueDays: integer("default_due_days"),
     defaultDiscountPercent: integer("default_discount_percent").notNull().default(0),
+    /** Výchozí měna dokladů pro odběratele (ISO 4217); null = měna firmy / CZK. */
+    defaultCurrency: text("default_currency"),
+    /** Výchozí účet firmy, na který odběratel platí; null = podle měny dokladu / výchozí účet. */
+    defaultBankAccountId: text("default_bank_account_id").references(() => bankAccounts.id, {
+      onDelete: "set null",
+    }),
+    /** Výchozí jazyk dokladů pro odběratele (cs | en); null = čeština. */
+    defaultLanguage: text("default_language"),
     note: text("note").notNull().default(""),
     aresVerifiedAt: text("ares_verified_at"),
     adisVerifiedAt: text("adis_verified_at"),
@@ -573,6 +583,8 @@ export const invoices = pgTable(
     roundToWhole: boolean("round_to_whole").notNull().default(false),
     showQr: boolean("show_qr").notNull().default(true),
     noteBefore: text("note_before").notNull().default(""),
+    /** Příznak: větu o vyúčtování zálohy skládá aplikace při tisku z odpočtů (`loadSettlementNote`), obsah se netiskne; NULL = nejde o vyúčtování, nebo starší doklad. */
+    settlementNote: text("settlement_note"),
     noteAfter: text("note_after").notNull().default(""),
     internalNote: text("internal_note").notNull().default(""),
     tagsJson: text("tags_json").notNull().default("[]"),
@@ -595,6 +607,12 @@ export const invoices = pgTable(
     supplierSnapshotJson: text("supplier_snapshot_json").notNull(),
     customerSnapshotJson: text("customer_snapshot_json").notNull(),
     bankSnapshotJson: text("bank_snapshot_json").notNull(),
+    /** Původ účtu na dokladu: explicit | contact | currency | default (null = starší doklad). */
+    bankAccountSource: text("bank_account_source"),
+    /** Otisk účtu (IBAN / číslo), ke kterému se `bank_account_source` zapsal; viz trustedBankAccountSource. */
+    bankAccountSourceRef: text("bank_account_source_ref"),
+    /** VS zadaný výslovně; platí jen při shodě s `variableSymbol` (jinak VS mezitím změnila starší verze aplikace). */
+    explicitVariableSymbol: text("explicit_variable_symbol"),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatTotalMinor: bigint("vat_total_minor", { mode: "number" }).notNull().default(0),
     roundingMinor: bigint("rounding_minor", { mode: "number" }).notNull().default(0),

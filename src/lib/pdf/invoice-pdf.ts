@@ -1,12 +1,19 @@
 import path from "node:path";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
+import { storedAmountsBreakdown, type StoredHeaderAmounts } from "@/lib/domain/stored-amounts";
+import {
+  DEFAULT_NOTE_AFTER,
+  formatDocumentDate,
+  formatDocumentMoney,
+  formatDocumentQuantity,
+  localizeRegistryNote,
+  localizeUnit,
+} from "@/lib/domain/document-language";
 import { buildEpcSepaQr, buildSpayd, formatIban } from "@/lib/domain/czech";
 import {
   calculateInvoiceTotals,
-  formatCzk,
-  formatDateCz,
-  formatQuantity,
+  convertMinorToCzk,
   roundMinor,
   type AdvanceDeductionInput,
   type PriceType,
@@ -40,6 +47,8 @@ export interface PartySnapshot {
   email?: string;
   phone?: string;
   registryNote?: string;
+  /** Anglické znění zápisu v rejstříku pro anglické doklady. */
+  registryNoteEn?: string;
 }
 
 export interface BankSnapshot {
@@ -73,6 +82,11 @@ export interface InvoicePdfData {
   proformaDeductionMinor?: number;
   advanceDeductions?: AdvanceDeductionInput[];
   storedBreakdown?: StoredVatBreakdownSnapshot | null;
+  /**
+   * Uložené částky dokladu bez zmrazeného rozpisu (import, koncept). Liší-li se od výpočtu z položek,
+   * vytisknou se uložené, stejně jako v seznamu, QR a MCP; vyžaduje uložené částky i u položek.
+   */
+  storedAmounts?: StoredHeaderAmounts | null;
   issueDate: string;
   duzp: string;
   dueDate: string;
@@ -99,6 +113,8 @@ export interface InvoicePdfData {
   showQr: boolean;
   spaydString: string;
   noteBefore: string;
+  /** Věta o vyúčtování zálohy; tiskne se nad úvodním textem uživatele. */
+  settlementNote?: string | null;
   noteAfter: string;
   supplier: PartySnapshot;
   customer: PartySnapshot;
@@ -134,6 +150,7 @@ const PAYMENT_METHOD_LABEL: Record<"cs" | "en", Record<string, string>> = {
 const PDF_LABELS = {
   cs: {
     supplier: "DODAVATEL",
+    supplierFallback: "Dodavatel",
     customer: "ODBĚRATEL",
     ico: "IČO",
     dic: "DIČ",
@@ -167,6 +184,8 @@ const PDF_LABELS = {
     advanceDeduction: "Odpočet zaplacené zálohy",
     alreadyTaxedAdvance: "Zdaněná záloha",
     vatDifference: "Rozdíl k zdanění (§ 37a ZDPH)",
+    breakdownUnavailable:
+      "Rozpis podle sazeb DPH nelze z uložených částek dokladu spolehlivě určit, uvedeny jsou jen celkové částky.",
     czkVatRecap: "Rekapitulace DPH v Kč (§ 29 odst. 1 písm. k) ZDPH)",
     exchangeRateCnb: "Kurz ČNB",
     exchangeRateGeneric: "Směnný kurz",
@@ -191,6 +210,7 @@ const PDF_LABELS = {
   },
   en: {
     supplier: "SUPPLIER",
+    supplierFallback: "Supplier",
     customer: "CUSTOMER",
     ico: "Company ID",
     dic: "VAT ID",
@@ -224,6 +244,8 @@ const PDF_LABELS = {
     advanceDeduction: "Advance payment deduction",
     alreadyTaxedAdvance: "Taxed advance",
     vatDifference: "Taxable difference (§ 37a)",
+    breakdownUnavailable:
+      "The breakdown by VAT rate cannot be reliably determined from the stored amounts; only totals are shown.",
     czkVatRecap: "VAT Summary in CZK (§ 29(1)(k) Czech VAT Act)",
     exchangeRateCnb: "CNB exchange rate",
     exchangeRateGeneric: "Exchange rate",
@@ -283,11 +305,89 @@ const COUNTRY_EN_MAP: Record<string, string> = {
   "portugalsko": "Portugal",
 };
 
+/**
+ * Řádky patičky vlevo od čísla strany. Vejde-li se vše, jeden řádek; jinak zápis v rejstříku zvlášť
+ * (zalomený po slovech, delší slovo po znacích) a kontakty pod ním, aby se e-mail ani telefon
+ * nedělily. Víc než `MAX_FOOTER_LINES` řádků se na stránku nevejde, zbytek nahradí „…“.
+ */
+export function layoutFooter(registry: string, contacts: string[], fits: (text: string) => boolean): string[] {
+  const sep = "   ·   ";
+  const all = [registry, ...contacts].filter(Boolean).join(sep);
+  if (!all) return [];
+  if (fits(all)) return [all];
+  /** Nejdelší začátek textu, který se s příponou vejde (aspoň jeden znak). */
+  const prefix = (text: string, suffix = "") => {
+    const chars = [...text];
+    const fitsFirst = (n: number) => fits(chars.slice(0, n).join("").trimEnd() + suffix);
+    // Měření šířky je drahé a roste s délkou textu: horní mez se hledá zdvojováním, pak půlením.
+    let low = 1;
+    let high = 2;
+    while (high <= chars.length && fitsFirst(high)) {
+      low = high;
+      high *= 2;
+    }
+    high = Math.min(high, chars.length + 1);
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (fitsFirst(mid)) low = mid;
+      else high = mid;
+    }
+    return chars.slice(0, low).join("");
+  };
+  const shorten = (text: string) => (fits(text) ? text : `${prefix(text, "…").trimEnd()}…`);
+
+  const joined = contacts.join(sep);
+  const contactLines = !joined ? [] : fits(joined) ? [joined] : contacts.map(shorten);
+  const maxRegistry = MAX_FOOTER_LINES - contactLines.length;
+  const lines: string[] = [];
+  for (const word of registry.split(/\s+/).filter(Boolean)) {
+    // Řádek navíc stačí k poznání, že se text nevejde; zbytek už se neměří.
+    if (lines.length > maxRegistry) break;
+    const last = lines.at(-1);
+    if (last !== undefined && fits(`${last} ${word}`)) {
+      lines[lines.length - 1] = `${last} ${word}`;
+      continue;
+    }
+    for (let rest = word; rest && lines.length <= maxRegistry; ) {
+      const part = prefix(rest);
+      lines.push(part);
+      rest = rest.slice(part.length);
+    }
+  }
+  if (lines.length > maxRegistry) {
+    lines.length = maxRegistry;
+    const last = lines[maxRegistry - 1]!;
+    lines[maxRegistry - 1] = `${prefix(last, "…").trimEnd()}…`;
+  }
+  return [...lines, ...contactLines];
+}
+const MAX_FOOTER_LINES = 4;
+
+let otherCountries: Map<string, string> | null = null;
+
+/** Ostatní státy (česky → anglicky) podle CLDR; ruční mapa výše má přednost. */
+function otherCountriesEn(): Map<string, string> {
+  if (otherCountries) return otherCountries;
+  const cs = new Intl.DisplayNames("cs", { type: "region", fallback: "none" });
+  const en = new Intl.DisplayNames("en", { type: "region", fallback: "none" });
+  const map = new Map<string, string>();
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (const a of letters) {
+    for (const b of letters) {
+      const from = cs.of(a + b);
+      const to = en.of(a + b);
+      if (from && to) map.set(from.toLowerCase(), to);
+    }
+  }
+  return (otherCountries = map);
+}
+
 function localizeCountryForPdf(country: string | undefined, lang: "cs" | "en"): string {
   const clean = (country ?? "").trim();
   if (!clean) return "";
   if (lang === "cs") return clean;
-  return COUNTRY_EN_MAP[clean.toLowerCase()] ?? clean;
+  const key = clean.toLowerCase();
+  return COUNTRY_EN_MAP[key] ?? otherCountriesEn().get(key) ?? clean;
 }
 
 const INK = "#0B1220";
@@ -307,6 +407,8 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
   const lang = data.printLanguage === "en" ? "en" : "cs";
   const t = PDF_LABELS[lang];
+  // Koncept bez čísla má pracovní označení KONCEPT-…; na anglickém tisku je DRAFT-….
+  const displayNumber = lang === "en" ? data.number.replace(/^KONCEPT-/i, "DRAFT-") : data.number;
   const docType: SalesDocType = data.docType ?? "invoice";
   const currency = (data.currency || "CZK").trim().toUpperCase();
   const vatStatus = normalizeCompanyVatStatus(data.supplier.vatStatus, data.supplier.vatPayer);
@@ -354,19 +456,46 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     exchangeRateMilli: data.exchangeRateMilli,
   });
 
-  // Pro uložený vystavený doklad vykreslíme přímo zamražený rozpis DPH (nulový rozpor s DB/XML).
-  const stored =
+  // Uložený doklad vykreslíme přímo ze zmrazeného rozpisu DPH (nulový rozpor s DB/XML), bez něj
+  // z uložených částek; jinak (rozepsaný doklad) z výpočtu.
+  const frozen =
     data.storedBreakdown && data.storedBreakdown.vatBreakdown.length > 0
       ? data.storedBreakdown
       : null;
-  const vatBreakdown = stored ? stored.vatBreakdown : computedTotals.vatBreakdown;
+  const fromAmounts =
+    !frozen && data.storedAmounts
+      ? storedAmountsBreakdown({
+          stored: data.storedAmounts,
+          lines: data.items.map((it) => ({
+            vatRate: it.vatRate,
+            subtotalMinor: it.subtotalMinor ?? 0,
+            vatMinor: it.vatMinor ?? 0,
+            totalMinor: it.totalMinor ?? 0,
+          })),
+          totals: computedTotals,
+          vatMode: data.vatMode,
+          advanceDeductions: data.advanceDeductions,
+          duzp: data.duzp || data.issueDate,
+          currency,
+          rateNumeric: Number(exchangeRateStr) || 0,
+          rateAmount: exchangeRateAmount,
+        })
+      : null;
+  const stored = frozen ?? fromAmounts?.breakdown ?? null;
+  // Uložené částky, ze kterých nejde určit rozpis podle sazeb: tisknou se jen součty z hlavičky.
+  const headerOnly = fromAmounts && !fromAmounts.breakdown ? data.storedAmounts! : null;
+  const vatBreakdown = headerOnly ? [] : stored ? stored.vatBreakdown : computedTotals.vatBreakdown;
   const rawSubtotalMinor = stored ? stored.rawSubtotalMinor : computedTotals.rawSubtotalMinor;
   const discountMinor = stored ? stored.discountMinor : computedTotals.discountMinor;
   const proformaDeductionMinor = stored
     ? stored.proformaDeductionMinor
     : computedTotals.proformaDeductionMinor;
-  const roundingMinor = stored ? stored.roundingMinor : computedTotals.roundingMinor;
-  const totalMinor = stored ? stored.totalMinor : computedTotals.totalMinor;
+  const roundingMinor = (headerOnly ?? stored ?? computedTotals).roundingMinor;
+  const totalMinor = (headerOnly ?? stored ?? computedTotals).totalMinor;
+  const money = (minor: number, alwaysDecimals = false) =>
+    formatDocumentMoney(minor, lang, { currency, alwaysDecimals });
+  const czk = (minor: number) => formatDocumentMoney(minor, lang, { currency: "CZK", alwaysDecimals: true });
+  const date = (iso: string) => formatDocumentDate(iso, lang);
 
   const isSettledProforma = docType === "proforma" && data.quoteStatus === "converted";
   const creditedPaidMinor =
@@ -445,8 +574,9 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       size: "A4",
       margins: { top: 44, bottom: 68, left: 44, right: 44 },
       bufferPages: true,
+      lang: lang === "en" ? "en-GB" : "cs-CZ",
       info: {
-        Title: `${getDocumentPdfTitle(docType, vatStatus, vatRegime, lang)} ${data.number}`,
+        Title: `${getDocumentPdfTitle(docType, vatStatus, vatRegime, lang)} ${displayNumber}`,
         Author: data.supplier.name || "Manymi",
         Creator: "Manymi",
       },
@@ -516,7 +646,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         .font("Archivo")
         .fontSize(15)
         .fillColor(INK)
-        .text(data.supplier.name || "Dodavatel", left, y, { width: contentW * 0.5 });
+        .text(data.supplier.name || t.supplierFallback, left, y, { width: contentW * 0.5 });
       brandBottomY = doc.y;
     }
 
@@ -534,7 +664,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       .font("Archivo")
       .fontSize(20)
       .fillColor(INK)
-      .text(data.number, left + contentW * 0.48, y + 12, {
+      .text(displayNumber, left + contentW * 0.48, y + 12, {
         width: contentW * 0.52,
         align: "right",
       });
@@ -630,12 +760,12 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
     const showDuzp = shouldDisplayDuzp(docType, vatStatus, vatRegime);
     const metaCells: Array<{ label: string; value: string; bold?: boolean }> = [
-      { label: t.issueDate, value: formatDateCz(data.issueDate) },
+      { label: t.issueDate, value: date(data.issueDate) },
       ...(showDuzp
         ? [
             {
               label: docType === "tax_document" ? t.paymentReceiptDate : t.duzp,
-              value: formatDateCz(data.duzp),
+              value: date(data.duzp),
             },
           ]
         : []),
@@ -643,7 +773,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         ? [
             {
               label: docType === "credit_note" ? t.refundDueDate : t.dueDate,
-              value: formatDateCz(data.dueDate),
+              value: date(data.dueDate),
               bold: true,
             },
           ]
@@ -752,7 +882,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         refParts.push(`${t.originalDoc}: ${data.originalDocumentNumber}`);
       }
       if (data.originalDuzp) {
-        refParts.push(`${t.originalDuzp}: ${formatDateCz(data.originalDuzp)}`);
+        refParts.push(`${t.originalDuzp}: ${date(data.originalDuzp)}`);
       }
       const reasonLine = data.correctionReason
         ? `${t.correctionReason}: ${data.correctionReason}`
@@ -768,12 +898,13 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       y += boxH + 10;
     }
 
-    if (data.noteBefore) {
+    const intro = [data.settlementNote, data.noteBefore].filter((v) => v?.trim()).join("\n");
+    if (intro) {
       doc
         .font("Inter")
         .fontSize(8.6)
         .fillColor(TEXT2)
-        .text(data.noteBefore, left, y, { width: contentW });
+        .text(intro, left, y, { width: contentW });
       y = doc.y + 10;
     }
 
@@ -824,7 +955,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         .font("Inter-Semi")
         .fontSize(8)
         .fillColor(MUTED)
-        .text(`${docLabel}  ${data.number}  (${t.continuation})`, left, y, {
+        .text(`${docLabel}  ${displayNumber}  (${t.continuation})`, left, y, {
           width: contentW,
           align: "right",
         });
@@ -840,7 +971,8 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       const calc = computedTotals.items[idx];
       const desc = item.description || "—";
       const lineNet =
-        stored && typeof item.subtotalMinor === "number" ? item.subtotalMinor : calc.subtotalMinor;
+        fromAmounts?.lineNets[idx] ??
+        (frozen && typeof item.subtotalMinor === "number" ? item.subtotalMinor : calc.subtotalMinor);
       // § 29 odst. 1 písm. j) ZDPH: jednotková cena bez daně!
       const effectiveMode = item.priceType ?? data.priceType ?? "without_vat";
       const displayUnitPrice =
@@ -861,12 +993,12 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       doc.text(desc, cols.desc.x, startY, { width: cols.desc.w - 8 });
       const rowBottom = Math.max(doc.y, startY + 12);
 
-      doc.text(`${formatQuantity(item.quantityMilli)} ${item.unit}`, cols.qty.x, startY, {
+      doc.text(`${formatDocumentQuantity(item.quantityMilli, lang)} ${localizeUnit(item.unit, item.quantityMilli, lang)}`, cols.qty.x, startY, {
         width: cols.qty.w,
         align: "right",
         lineBreak: false,
       });
-      doc.text(formatCzk(displayUnitPrice, { currency }), cols.unit.x, startY, {
+      doc.text(money(displayUnitPrice), cols.unit.x, startY, {
         width: cols.unit.w,
         align: "right",
         lineBreak: false,
@@ -878,7 +1010,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
           lineBreak: false,
         });
       }
-      doc.font("Inter-Semi").text(formatCzk(lineNet, { currency }), cols.total.x, startY, {
+      doc.font("Inter-Semi").text(money(lineNet), cols.total.x, startY, {
         width: cols.total.w,
         align: "right",
         lineBreak: false,
@@ -918,7 +1050,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     // Odhadem spočítat výšku souhrnného bloku, aby se neroztrhl přes stránku
     const estRightH =
       (discountMinor !== 0 ? 32 : 0) +
-      (showVatCol ? 24 + vatBreakdown.length * 14 : 0) +
+      (showVatCol ? 24 + (headerOnly ? 46 : vatBreakdown.length * 14) : 0) +
       (hasTaxedAdvances
         ? 28 + vatBreakdown.reduce((h, b) => h + (b.alreadyClaimedTotalMinor !== 0 ? 32 : 16), 0)
         : 0) +
@@ -972,21 +1104,36 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     if ((data.discountPercent ?? 0) > 0 && discountMinor !== 0) {
       doc.font("Inter").fontSize(8.3).fillColor(MUTED);
       doc.text(t.subtotalBeforeDiscount, sumX, sy, { width: sumW * 0.62 });
-      doc.text(formatCzk(rawSubtotalMinor, { currency }), sumX + sumW * 0.62, sy, {
+      doc.text(money(rawSubtotalMinor), sumX + sumW * 0.62, sy, {
         width: sumW * 0.38,
         align: "right",
       });
       sy += 13;
       doc.text(`${t.discount} (${data.discountPercent} %)`, sumX, sy, { width: sumW * 0.62 });
-      doc.text(formatCzk(-discountMinor, { currency }), sumX + sumW * 0.62, sy, {
+      doc.text(money(-discountMinor), sumX + sumW * 0.62, sy, {
         width: sumW * 0.38,
         align: "right",
       });
       sy += 15;
     }
 
+    // Rozpis podle sazeb nelze z uložených částek určit: jen součty hlavičky a výslovné upozornění.
+    if (showVatCol && headerOnly) {
+      for (const [label, minor] of [
+        [t.exclVat, headerOnly.subtotalMinor],
+        [t.vat, headerOnly.vatTotalMinor],
+      ] as const) {
+        doc.font("Inter").fontSize(8.3).fillColor(TEXT2);
+        doc.text(label, sumX, sy, { width: sumW * 0.55 });
+        doc.text(money(minor), sumX + sumW * 0.55, sy, { width: sumW * 0.45, align: "right" });
+        sy += 13;
+      }
+      doc.font("Inter-Semi").fontSize(7.5).fillColor(INK).text(t.breakdownUnavailable, sumX, sy, { width: sumW });
+      sy = doc.y + 6;
+    }
+
     // Rekapitulace DPH v měně dokladu
-    if (showVatCol) {
+    if (showVatCol && !headerOnly) {
       const colLabelW = sumW * 0.31;
       const colBaseX = sumX + colLabelW;
       const colBaseW = sumW * 0.24;
@@ -1007,15 +1154,15 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       for (const bucket of vatBreakdown) {
         doc.font("Inter").fontSize(8.3).fillColor(TEXT2);
         doc.text(`${bucket.rate} %`, sumX, sy, { width: colLabelW });
-        doc.text(formatCzk(bucket.baseMinor, { currency }), colBaseX, sy, {
+        doc.text(money(bucket.baseMinor), colBaseX, sy, {
           width: colBaseW,
           align: "right",
         });
-        doc.text(formatCzk(bucket.vatMinor, { currency }), colVatX, sy, {
+        doc.text(money(bucket.vatMinor), colVatX, sy, {
           width: colVatW,
           align: "right",
         });
-        doc.text(formatCzk(bucket.totalMinor, { currency }), colTotX, sy, {
+        doc.text(money(bucket.totalMinor), colTotX, sy, {
           width: colTotW,
           align: "right",
         });
@@ -1040,15 +1187,15 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
             doc.font("Inter").fontSize(7.5).fillColor(MUTED);
             const advLabelH = doc.heightOfString(advLabel, { width: colLabelW - 4 });
             doc.text(advLabel, sumX, sy, { width: colLabelW - 4 });
-            doc.text(formatCzk(-bucket.alreadyClaimedBaseMinor, { currency }), colBaseX, sy, {
+            doc.text(money(-bucket.alreadyClaimedBaseMinor), colBaseX, sy, {
               width: colBaseW,
               align: "right",
             });
-            doc.text(formatCzk(-bucket.alreadyClaimedVatMinor, { currency }), colVatX, sy, {
+            doc.text(money(-bucket.alreadyClaimedVatMinor), colVatX, sy, {
               width: colVatW,
               align: "right",
             });
-            doc.text(formatCzk(-bucket.alreadyClaimedTotalMinor, { currency }), colTotX, sy, {
+            doc.text(money(-bucket.alreadyClaimedTotalMinor), colTotX, sy, {
               width: colTotW,
               align: "right",
             });
@@ -1057,15 +1204,15 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
           doc.font("Inter-Semi").fontSize(8.1).fillColor(INK);
           doc.text(`${bucket.rate} %`, sumX, sy, { width: colLabelW });
-          doc.text(formatCzk(bucket.differenceBaseMinor, { currency }), colBaseX, sy, {
+          doc.text(money(bucket.differenceBaseMinor), colBaseX, sy, {
             width: colBaseW,
             align: "right",
           });
-          doc.text(formatCzk(bucket.differenceVatMinor, { currency }), colVatX, sy, {
+          doc.text(money(bucket.differenceVatMinor), colVatX, sy, {
             width: colVatW,
             align: "right",
           });
-          doc.text(formatCzk(bucket.differenceTotalMinor, { currency }), colTotX, sy, {
+          doc.text(money(bucket.differenceTotalMinor), colTotX, sy, {
             width: colTotW,
             align: "right",
           });
@@ -1079,7 +1226,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       sy += 2;
       doc.font("Inter-Semi").fontSize(8.3).fillColor(TEXT2);
       doc.text(t.advanceDeduction, sumX, sy, { width: sumW * 0.62 });
-      doc.text(formatCzk(-proformaDeductionMinor, { currency }), sumX + sumW * 0.62, sy, {
+      doc.text(money(-proformaDeductionMinor), sumX + sumW * 0.62, sy, {
         width: sumW * 0.38,
         align: "right",
       });
@@ -1089,7 +1236,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     if (roundingMinor !== 0) {
       doc.font("Inter").fontSize(8.3).fillColor(MUTED);
       doc.text(t.rounding, sumX, sy, { width: sumW * 0.55 });
-      doc.text(formatCzk(roundingMinor, { alwaysDecimals: true, currency }), sumX + sumW * 0.55, sy, {
+      doc.text(money(roundingMinor, true), sumX + sumW * 0.55, sy, {
         width: sumW * 0.45,
         align: "right",
       });
@@ -1099,13 +1246,13 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     if (creditedPaidMinor > 0) {
       doc.font("Inter-Semi").fontSize(8.3).fillColor(TEXT2);
       doc.text(t.invoiceTotal, sumX, sy, { width: sumW * 0.62 });
-      doc.text(formatCzk(totalMinor, { currency }), sumX + sumW * 0.62, sy, {
+      doc.text(money(totalMinor), sumX + sumW * 0.62, sy, {
         width: sumW * 0.38,
         align: "right",
       });
       sy += 13;
       doc.text(t.creditedPaid, sumX, sy, { width: sumW * 0.62 });
-      doc.text(formatCzk(-creditedPaidMinor, { currency }), sumX + sumW * 0.62, sy, {
+      doc.text(money(-creditedPaidMinor), sumX + sumW * 0.62, sy, {
         width: sumW * 0.38,
         align: "right",
       });
@@ -1137,7 +1284,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       .font("Archivo")
       .fontSize(19)
       .fillColor(INK)
-      .text(formatCzk(displayedFinalMinor, { currency }), sumX, sy, {
+      .text(money(displayedFinalMinor), sumX, sy, {
         width: sumW,
         align: "right",
       });
@@ -1153,7 +1300,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         width: sumW,
       });
       sy += 11;
-      const rateDatePart = data.exchangeRateDate ? ` (${formatDateCz(data.exchangeRateDate)})` : "";
+      const rateDatePart = data.exchangeRateDate ? ` (${date(data.exchangeRateDate)})` : "";
       const rateLabel =
         !data.exchangeRateSource || data.exchangeRateSource === "cnb"
           ? t.exchangeRateCnb
@@ -1163,7 +1310,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
         .fontSize(7.5)
         .fillColor(MUTED)
         .text(
-          `${rateLabel}: ${exchangeRateAmount} ${currency} = ${exchangeRateStr} Kč${rateDatePart}`,
+          `${rateLabel}: ${exchangeRateAmount} ${currency} = ${exchangeRateStr} ${lang === "en" ? "CZK" : "Kč"}${rateDatePart}`,
           sumX,
           sy,
           { width: sumW },
@@ -1180,25 +1327,31 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       for (const bucket of vatBreakdown) {
         doc.font("Inter").fontSize(8).fillColor(TEXT2);
         doc.text(`${bucket.rate} %`, sumX, sy, { width: sumW * 0.22 });
-        doc.text(formatCzk(bucket.differenceBaseCzkMinor, { alwaysDecimals: true }), sumX + sumW * 0.22, sy, {
+        doc.text(czk(bucket.differenceBaseCzkMinor), sumX + sumW * 0.22, sy, {
           width: sumW * 0.39,
           align: "right",
         });
-        doc.text(formatCzk(bucket.differenceVatCzkMinor, { alwaysDecimals: true }), sumX + sumW * 0.61, sy, {
+        doc.text(czk(bucket.differenceVatCzkMinor), sumX + sumW * 0.61, sy, {
           width: sumW * 0.39,
           align: "right",
         });
         sy += 12;
       }
-      const czkDiffBaseTotal = vatBreakdown.reduce((a, b) => a + b.differenceBaseCzkMinor, 0);
-      const czkDiffVatTotal = vatBreakdown.reduce((a, b) => a + b.differenceVatCzkMinor, 0);
+      const headerCzk = (minor: number) =>
+        convertMinorToCzk(minor, currency, Number(exchangeRateStr) || 0, exchangeRateAmount);
+      const czkDiffBaseTotal = headerOnly
+        ? headerCzk(headerOnly.subtotalMinor)
+        : vatBreakdown.reduce((a, b) => a + b.differenceBaseCzkMinor, 0);
+      const czkDiffVatTotal = headerOnly
+        ? headerCzk(headerOnly.vatTotalMinor)
+        : vatBreakdown.reduce((a, b) => a + b.differenceVatCzkMinor, 0);
       doc.font("Inter-Semi").fontSize(8.2).fillColor(INK);
       doc.text(`${t.total} (CZK)`, sumX, sy, { width: sumW * 0.22 });
-      doc.text(formatCzk(czkDiffBaseTotal, { alwaysDecimals: true }), sumX + sumW * 0.22, sy, {
+      doc.text(czk(czkDiffBaseTotal), sumX + sumW * 0.22, sy, {
         width: sumW * 0.39,
         align: "right",
       });
-      doc.text(formatCzk(czkDiffVatTotal, { alwaysDecimals: true }), sumX + sumW * 0.61, sy, {
+      doc.text(czk(czkDiffVatTotal), sumX + sumW * 0.61, sy, {
         width: sumW * 0.39,
         align: "right",
       });
@@ -1209,9 +1362,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
     // 8. Note after with left editorial ink bar
     const effectiveNoteAfter =
-      lang === "en" && data.noteAfter.trim() === "Děkujeme za spolupráci."
-        ? "Thank you for your business."
-        : data.noteAfter;
+      lang === "en" && data.noteAfter.trim() === DEFAULT_NOTE_AFTER.cs ? DEFAULT_NOTE_AFTER.en : data.noteAfter;
     if (effectiveNoteAfter) {
       doc.font("Inter").fontSize(8.8);
       const noteH = doc.heightOfString(effectiveNoteAfter, { width: contentW - 12 }) + 8;
@@ -1231,12 +1382,13 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
 
     // 9. Footer + page numbers on EVERY buffered page (with bottom margin temporarily 0 to prevent extra pages!)
     const pageRange = doc.bufferedPageRange();
-    const footerParts = [
-      data.supplier.registryNote,
-      data.supplier.email,
-      data.supplier.phone,
-    ].filter(Boolean);
-    const footerLeftText = footerParts.join("   ·   ") || t.issuedBy;
+    doc.font("Inter").fontSize(7.3);
+    const footerLines = layoutFooter(
+      localizeRegistryNote(data.supplier.registryNote, lang, data.supplier.registryNoteEn),
+      [data.supplier.email, data.supplier.phone].filter((v): v is string => Boolean(v?.trim())),
+      (text) => doc.widthOfString(text) <= contentW - 76,
+    );
+    if (footerLines.length === 0) footerLines.push(t.issuedBy);
 
     for (let i = 0; i < pageRange.count; i++) {
       doc.switchToPage(pageRange.start + i);
@@ -1252,12 +1404,8 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       doc
         .font("Inter")
         .fontSize(7.3)
-        .fillColor(MUTED)
-        .text(footerLeftText, left, footerY, {
-          width: contentW - 76,
-          lineBreak: false,
-          ellipsis: true,
-        });
+        .fillColor(MUTED);
+      footerLines.forEach((line, n) => doc.text(line, left, footerY + n * 9.5, { lineBreak: false }));
       doc.text(`${t.page} ${i + 1} / ${pageRange.count}`, right - 72, footerY, {
         width: 72,
         align: "right",

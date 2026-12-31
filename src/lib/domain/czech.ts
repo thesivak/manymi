@@ -702,6 +702,23 @@ export function extractVariableSymbol(invoiceNumber: string, docType?: string): 
   return digits.slice(0, 10);
 }
 
+/**
+ * Je uložený variabilní symbol automatický? Prázdný, nebo odvozený z čísla téhož dokladu. Výslovně
+ * zadaný VS (`explicitVariableSymbol`) automatický není, ani když se s číslicemi čísla náhodou
+ * shoduje (`KONCEPT-43C6AAF0` a VS 4360). Jiný VS někdo zadal a změna čísla ho nesmí přepsat.
+ */
+export function isAutomaticVariableSymbol(
+  variableSymbol: string,
+  number: string,
+  docType?: string,
+  explicitVariableSymbol?: string | null,
+): boolean {
+  const vs = variableSymbol.trim();
+  if (!vs) return true;
+  if (explicitVariableSymbol === vs) return false;
+  return vs === extractVariableSymbol(number, docType) || vs === extractVariableSymbol(number);
+}
+
 const PRAGUE_DATE = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Prague",
   year: "numeric",

@@ -24,6 +24,7 @@ const partySchema = z.object({
   email: z.string().max(320).optional(),
   phone: z.string().max(64).optional(),
   registryNote: z.string().max(1000).optional(),
+  registryNoteEn: z.string().max(1000).optional(),
 });
 
 const previewSchema = z.object({
@@ -63,6 +64,15 @@ const previewSchema = z.object({
     )
     .max(50)
     .optional(),
+  storedAmounts: z
+    .object({
+      subtotalMinor: z.number().int(),
+      vatTotalMinor: z.number().int(),
+      roundingMinor: z.number().int(),
+      totalMinor: z.number().int(),
+    })
+    .nullable()
+    .optional(),
   issueDate: str(32),
   duzp: str(32),
   dueDate: str(32),
@@ -100,6 +110,7 @@ const previewSchema = z.object({
   showQr: z.boolean().optional().default(false),
   spaydString: str(2000),
   noteBefore: str(5000),
+  settlementNote: str(2000),
   noteAfter: str(5000),
   supplier: partySchema,
   customer: partySchema,
@@ -118,6 +129,9 @@ const previewSchema = z.object({
         unitPriceMinor: z.number().int(),
         priceType: z.enum(["without_vat", "with_vat"]).optional(),
         vatRate: z.number().int().min(0).max(100),
+        subtotalMinor: z.number().int().optional(),
+        vatMinor: z.number().int().optional(),
+        totalMinor: z.number().int().optional(),
         taxCategory: z
           .enum([
             "standard",

@@ -154,6 +154,20 @@ const INVITATION_STATUS: Record<
   invalid: { label: "Neplatná", variant: "destructive" },
 };
 
+/** Kolik znaků zápisu v rejstříku se do patičky PDF vejde vždy (i s dlouhým e-mailem na vlastním řádku). */
+const REGISTRY_NOTE_SAFE_LENGTH = 200;
+
+function RegistryNoteLength({ note }: { note: string }) {
+  const length = note.trim().length;
+  if (length <= REGISTRY_NOTE_SAFE_LENGTH) return null;
+  return (
+    <p role="status" className="text-xs text-destructive">
+      Zápis má {length} znaků. Do patičky PDF se spolehlivě vejde {REGISTRY_NOTE_SAFE_LENGTH}, delší text může být
+      zkrácený („…“).
+    </p>
+  );
+}
+
 function OwnerOnlyNote() {
   return <p className="text-sm text-muted-foreground">{OWNER_ONLY_NOTE}</p>;
 }
@@ -202,6 +216,7 @@ export function SettingsClient({
     phone: company.phone,
     web: company.web,
     registryNote: company.registryNote,
+    registryNoteEn: company.registryNoteEn ?? "",
     accountantEmail: company.accountantEmail || "",
     defaultDueDays: company.defaultDueDays,
     defaultVatRate: company.defaultVatRate,
@@ -413,6 +428,7 @@ export function SettingsClient({
           phone: comp.phone,
           web: comp.web,
           registryNote: comp.registryNote,
+          registryNoteEn: comp.registryNoteEn,
           accountantEmail: comp.accountantEmail,
           defaultDueDays: Number(comp.defaultDueDays) || 14,
           defaultVatRate: Number(comp.defaultVatRate),
@@ -793,6 +809,20 @@ export function SettingsClient({
                 onChange={(e) => setComp((p) => ({ ...p, registryNote: e.target.value }))}
                 placeholder="Zapsána v OR u MS v Praze, oddíl C, vložka …"
               />
+              <RegistryNoteLength note={comp.registryNote} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="s-reg-en">Zápis v rejstříku anglicky (volitelné)</Label>
+              <Input
+                id="s-reg-en"
+                value={comp.registryNoteEn}
+                onChange={(e) => setComp((p) => ({ ...p, registryNoteEn: e.target.value }))}
+                placeholder="Registered in the Commercial Register kept by …"
+              />
+              <RegistryNoteLength note={comp.registryNoteEn} />
+              <p className="text-xs text-muted-foreground">
+                Pro patičku anglických dokladů. Bez vyplnění se přeloží běžná znění zápisu, jiný text zůstane česky.
+              </p>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

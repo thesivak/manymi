@@ -15,8 +15,9 @@ import crypto from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import { cashVouchers, invoices, numberSequences, purchases, type NumberSequence } from "@/db/schema";
-import { DEFAULT_NUMBER_PATTERN, formatInvoiceNumber, isRealIsoDate } from "./czech";
+import { DEFAULT_NUMBER_PATTERN, isRealIsoDate } from "./czech";
 import { DOC_TYPE_LABELS, type SalesDocType } from "./money";
+import { formatSequenceNumber, parseSeriesNumber, type SequenceFormat } from "./sequence-format";
 
 export type SequenceDocType =
   | SalesDocType
@@ -139,42 +140,7 @@ export function checkRequestedSequence(
   return null;
 }
 
-export type SequenceFormat = Pick<
-  SequenceLike,
-  "prefix" | "year" | "padding" | "separator" | "pattern"
->;
-
-/** Číslo dokladu s pořadím `n` ve formátu řady. */
-export function formatSequenceNumber(seq: SequenceFormat, n: number): string {
-  return formatInvoiceNumber(seq.prefix, seq.year, n, seq.padding, seq.separator, seq.pattern);
-}
-
-const MAX_SERIES_NUMBER = 999_999_999;
-
-/**
- * Pokud `number` přesně odpovídá formátu dané řady, vrátí jeho pořadové číslo, jinak null
- * (pak jde o ručně zadané číslo mimo řadu).
- */
-export function parseSeriesNumber(seq: SequenceFormat, number: string): number | null {
-  if (!number.startsWith(seq.prefix)) return null;
-  let rest = number.slice(seq.prefix.length);
-  if (seq.pattern !== "n") {
-    const year = seq.pattern.includes("yyyy") ? String(seq.year) : String(seq.year).slice(-2);
-    if (seq.pattern.startsWith("n-")) {
-      const tail = `${seq.separator}${year}`;
-      if (!rest.endsWith(tail)) return null;
-      rest = rest.slice(0, rest.length - tail.length);
-    } else {
-      const head = `${year}${seq.separator}`;
-      if (!rest.startsWith(head)) return null;
-      rest = rest.slice(head.length);
-    }
-  }
-  if (!/^\d+$/.test(rest)) return null;
-  const n = Number(rest);
-  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_SERIES_NUMBER) return null;
-  return formatSequenceNumber(seq, n) === number ? n : null;
-}
+export { formatSequenceNumber, parseSeriesNumber, type SequenceFormat };
 
 /**
  * Další pořadové číslo řady. Řady bez roku v čísle ("FV-0029") sdílejí čítač napříč roky,
@@ -380,7 +346,9 @@ export interface AllocatedNumber {
  *
  * Číslo ve formátu řady:
  * - n >= next → použije se n a čítač skočí na n + 1 (záměrný posun),
- * - n <  next → zastaralý náhled (číslo už někdo vzal) → přidělí se další volné.
+ * - n <  next → zastaralý náhled (číslo už někdo vzal) → přidělí se další volné,
+ * - n == next, ale číslo už má jiný doklad (např. koncept s předvyplněným číslem) → aplikace ho jen
+ *   nabídla, přidělí se další volné. Obsazené číslo za čítačem zadal uživatel, to hlásí volající.
  */
 export async function allocateDocumentNumber(
   tx: DbTransaction,
@@ -393,6 +361,10 @@ export async function allocateDocumentNumber(
   const requested = input.requestedNumber?.trim() ?? "";
   const requestedN = requested ? parseSeriesNumber(seq, requested) : null;
   if (requested && requestedN === null) {
+    // Číslo řady jiného roku není vlastní číslo: v novém roce by porušilo obě řady. Přijaté a pokladní
+    // doklady se běžně evidují v jiném roce, než mají datum, tam číslo určuje uživatel.
+    const foreign = input.docType in DOC_TYPE_LABELS && seriesOfOtherYear(await loadSequencesForType(tx, input.companyId, input.docType), requested, year);
+    if (foreign) throw new NumberingError(checkRequestedSequence(foreign, scope)!, 400);
     return { sequenceId: seq.id, number: requested, fromSequence: false };
   }
 
@@ -403,9 +375,10 @@ export async function allocateDocumentNumber(
       ? effectiveNextNumber(seq, await loadSequencesForType(tx, input.companyId, input.docType))
       : 0;
   const floor = Math.max(requestedN ?? 0, sharedNext);
+  const chosenByUser = requestedN !== null && requestedN > Math.max(seq.nextNumber, sharedNext);
   for (let attempt = 0; attempt < MAX_OCCUPIED_SKIPS; attempt += 1) {
     const allocated = await bumpSequence(tx, input.companyId, seq.id, floor);
-    if (requestedN !== null) return allocated;
+    if (chosenByUser) return allocated;
     const occupied = await isNumberOccupied(tx, input.companyId, input.docType, allocated.number);
     if (!occupied) return allocated;
   }
@@ -413,6 +386,58 @@ export async function allocateDocumentNumber(
 }
 
 const MAX_OCCUPIED_SKIPS = 50;
+
+/** Řada jiného roku (s rokem v čísle), do které číslo patří; do řady roku `year` nesmí patřit. */
+function seriesOfOtherYear(rows: readonly NumberSequence[], number: string, year: number): NumberSequence | undefined {
+  const matches = rows.filter((s) => parseSeriesNumber(s, number) !== null);
+  if (matches.some((s) => s.year === year)) return undefined;
+  return matches.filter((s) => s.pattern !== "n").sort(compareSequencesForDefault)[0];
+}
+
+/**
+ * Vystavení konceptu, který už číslo řady má (předvyplněné při dřívějším uložení). Číslo zůstane,
+ * jen se čítač posune za něj, aby ho řada nepřidělila znovu; nikdy se nevrací zpět.
+ *
+ * Řada musí odpovídat typu dokladu a roku data vystavení stejně jako v `resolveSequence`: číslo
+ * z řady jiného roku nebo typu se odmítne (400). Číslo mimo formát všech řad je vlastní, zůstane
+ * a žádný čítač nemění. Volejte uvnitř `db.transaction` spolu s vystavením dokladu.
+ */
+export async function claimSequenceNumber(
+  tx: DbTransaction,
+  input: { companyId: string; docType: SequenceDocType; issueDate: string; number: string; sequenceId?: string | null },
+): Promise<{ claimed: boolean; sequenceId: string | null }> {
+  const year = issueYearFromDate(input.issueDate);
+  const scope: SequenceScope = { companyId: input.companyId, docType: input.docType, year };
+  const rows = await loadSequencesForType(tx, input.companyId, input.docType);
+  const [requested] = input.sequenceId
+    ? await tx
+        .select()
+        .from(numberSequences)
+        .where(and(eq(numberSequences.id, input.sequenceId), eq(numberSequences.companyId, input.companyId)))
+    : [];
+  const problem = requested ? checkRequestedSequence(requested, scope) : null;
+  if (requested && problem && parseSeriesNumber(requested, input.number) !== null) throw new NumberingError(problem, 400);
+
+  let seq = rows
+    .filter((s) => s.year === year && parseSeriesNumber(s, input.number) !== null)
+    .sort((a, b) => Number(b.id === input.sequenceId) - Number(a.id === input.sequenceId) || compareSequencesForDefault(a, b))[0];
+  if (!seq) {
+    const foreign = seriesOfOtherYear(rows, input.number, year);
+    if (foreign) throw new NumberingError(checkRequestedSequence(foreign, scope)!, 400);
+    // Řada bez roku v čísle pokračuje i v novém roce, jen se pro něj založí.
+    if (!input.sequenceId && rows.some((s) => parseSeriesNumber(s, input.number) !== null)) {
+      const created = await resolveSequence(tx, scope);
+      if (parseSeriesNumber(created, input.number) !== null) seq = created;
+    }
+  }
+  if (!seq) return { claimed: false, sequenceId: requested && !problem ? requested.id : null };
+  const claimed = parseSeriesNumber(seq, input.number)!;
+  await tx
+    .update(numberSequences)
+    .set({ nextNumber: sql`GREATEST(${numberSequences.nextNumber}, ${claimed + 1}::integer)` })
+    .where(and(eq(numberSequences.id, seq.id), eq(numberSequences.companyId, input.companyId)));
+  return { claimed: true, sequenceId: seq.id };
+}
 
 async function bumpSequence(
   tx: DbTransaction,

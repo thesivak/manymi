@@ -1135,6 +1135,23 @@ export const BOOTSTRAP_STATEMENTS = [
  */
 export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   30: [`ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS pattern TEXT NOT NULL DEFAULT 'yyyy-n'`],
+  // Výchozí měna a účet odběratele; nullable, existující kontakty se nemění. Bez nové tabulky (RLS beze změny).
+  31: [
+    `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_currency TEXT`,
+    `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_bank_account_id TEXT REFERENCES bank_accounts(id) ON DELETE SET NULL`,
+  ],
+  // Původ volby bankovního účtu na dokladu (explicit | contact | currency | default); NULL u starších dokladů.
+  32: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source TEXT`],
+  // Otisk účtu k původu volby: pozná změnu účtu verzí aplikace, která původ neukládá. NULL u starších dokladů.
+  33: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source_ref TEXT`],
+  // VS zadaný výslovně (platí, jen pokud se rovná variable_symbol); NULL = odvozený nebo starší doklad.
+  34: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS explicit_variable_symbol TEXT`],
+  // Výchozí jazyk dokladů odběratele (cs | en); NULL = čeština. Existující kontakty se nemění.
+  35: [`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_language TEXT`],
+  // Anglické znění zápisu v rejstříku pro anglické doklady; NULL = přeloží se jen ustálené znění.
+  36: [`ALTER TABLE companies ADD COLUMN IF NOT EXISTS registry_note_en TEXT`],
+  // Systémová věta o vyúčtování zálohy odděleně od poznámky uživatele; NULL = starší doklad má text v note_before.
+  37: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS settlement_note TEXT`],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

@@ -124,6 +124,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   credited: "Vystaven opravný doklad",
   settled: "Vyúčtováno",
   tax_doc_created: "Vystaven daňový doklad k platbě",
+  draft_updated: "Upraven koncept",
 };
 
 interface InvoiceDetailProps {

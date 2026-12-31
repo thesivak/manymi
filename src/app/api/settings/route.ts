@@ -24,6 +24,8 @@ const companyPatchSchema = z.object({
   phone: z.string().trim().default(""),
   web: z.string().trim().default(""),
   registryNote: z.string().trim().default(""),
+  /** Prázdné = NULL; chybějící pole (starší klient) hodnotu nemění. */
+  registryNoteEn: z.string().trim().max(1000).nullable().transform((v) => v || null).optional(),
   defaultDueDays: z.number().int().min(0).max(365).default(14),
   defaultVatRate: z.number().int().refine((v) => v === 0 || v === 12 || v === 21).default(21),
   defaultRounding: z.boolean().default(false),

@@ -15,6 +15,14 @@ import {
   extractVariableSymbol,
   todayIso,
 } from "@/lib/domain/czech";
+import {
+  chooseDocumentBankAccount,
+  contactAccountCurrency,
+  findAccountForSnapshot,
+} from "@/lib/domain/bank-account-choice";
+import { resolveContact } from "@/lib/domain/contact-identity";
+import { resolveDocumentCurrency } from "@/lib/domain/currencies";
+import { resolveDocumentLanguage } from "@/lib/domain/document-language";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, formatNextNumber, previewNextNumber } from "@/lib/domain/numbering";
@@ -96,7 +104,6 @@ export default async function NewInvoicePage({
       ? ((tpl.docType as SalesDocType) || "invoice")
       : requestedDocType;
 
-  const defaultBank = bankRows.find((b) => b.isDefault) ?? bankRows[0];
   const today = todayIso();
   const year = Number(today.slice(0, 4));
   // Stejný výběr jako při vystavení: řada pro firmu + typ + rok data vystavení.
@@ -110,24 +117,44 @@ export default async function NewInvoicePage({
     a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b),
   );
 
+  // Šablona bez vazby na kontakt: odběratel se dohledá podle IČO / DIČ stejně jako v editoru a na serveru.
+  const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
+  const tplCustomerMatch = tplCustomer?.name ? resolveContact(contactRows, tplCustomer) : null;
   const preselectedContact = settle?.contactId
     ? contactRows.find((c) => c.id === settle.contactId)
     : sp.contactId
       ? contactRows.find((c) => c.id === sp.contactId)
       : tpl?.contactId
         ? contactRows.find((c) => c.id === tpl.contactId)
-        : undefined;
+        : tplCustomerMatch?.kind === "match"
+          ? tplCustomerMatch.contact
+          : undefined;
 
   const matchedSettleBank = settle
-    ? bankRows.find(
-        (b) =>
-          (settle.bankIban &&
-            b.iban &&
-            b.iban.replace(/\s+/g, "").toUpperCase() ===
-              settle.bankIban.replace(/\s+/g, "").toUpperCase()) ||
-          (settle.bankAccountNumber && b.accountNumber === settle.bankAccountNumber),
-      )
-    : undefined;
+    ? findAccountForSnapshot(bankRows, { accountNumber: settle.bankAccountNumber, iban: settle.bankIban })
+    : null;
+
+  // Měna: vyúčtování / šablona > výchozí měna odběratele (jinak jeho účtu) > firmy > CZK
+  // (stejné pravidlo jako MCP create_invoice a editor po změně odběratele).
+  const initialCurrency =
+    settle?.currency ||
+    tpl?.currency ||
+    resolveDocumentCurrency({
+      contactDefault: preselectedContact?.defaultCurrency,
+      contactAccountCurrency: contactAccountCurrency(bankRows, preselectedContact?.defaultBankAccountId),
+      companyDefault: company.defaultCurrency,
+    }).currency;
+  // Účet: výchozí účet odběratele > účet v měně dokladu > výchozí účet firmy.
+  const { account: defaultBank, selection: defaultBankSelection } = chooseDocumentBankAccount(bankRows, {
+    currency: initialCurrency,
+    contactDefaultBankAccountId: preselectedContact?.defaultBankAccountId,
+  });
+
+  // Jazyk: vyúčtování zálohy > výchozí jazyk odběratele > čeština (stejně jako MCP a editor).
+  const initialLanguage = resolveDocumentLanguage({
+    explicit: settle?.printLanguage,
+    contactDefault: preselectedContact?.defaultLanguage,
+  }).language;
 
   const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
   const initialVatMode: VatMode = settle
@@ -144,7 +171,6 @@ export default async function NewInvoicePage({
         preselectedContact?.dic,
       );
 
-  const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
   const tplItems = tpl
     ? (JSON.parse(tpl.itemsJson) as Array<{
         description: string;
@@ -161,6 +187,8 @@ export default async function NewInvoicePage({
   return (
     <InvoiceEditorClient
       mode="create"
+      companyDefaultCurrency={company.defaultCurrency || "CZK"}
+      companyDefaultDueDays={company.defaultDueDays ?? 14}
       supplier={{
         name: company.name,
         ico: company.ico,
@@ -174,6 +202,7 @@ export default async function NewInvoicePage({
         email: company.email,
         phone: company.phone,
         registryNote: company.registryNote,
+        registryNoteEn: company.registryNoteEn ?? undefined,
       }}
       contacts={contactRows}
       bankAccounts={bankRows}
@@ -185,6 +214,10 @@ export default async function NewInvoicePage({
         name: s.name,
         isDefault: s.isDefault,
         nextFormatted: formatNextNumber(s, seqRows),
+        prefix: s.prefix,
+        separator: s.separator,
+        padding: s.padding,
+        pattern: s.pattern,
       }))}
       initialData={{
         docType,
@@ -194,7 +227,7 @@ export default async function NewInvoicePage({
         priceType:
           (settle?.priceType ?? (tpl?.priceType as PriceType | undefined) ?? (company.defaultPriceType as PriceType)) ||
           "without_vat",
-        printLanguage: settle?.printLanguage ?? (company.defaultPrintLang === "en" ? "en" : "cs"),
+        printLanguage: initialLanguage,
         sequenceId: matchingSeq?.id ?? "",
         number: nextNumber,
         contactId: settle?.contactId ?? preselectedContact?.id ?? "",
@@ -263,13 +296,19 @@ export default async function NewInvoicePage({
           0,
         proformaDeductionMinor: settle?.proformaDeductionMinor ?? 0,
         advanceDeductions: settle?.advanceDeductions,
-        currency: settle?.currency || tpl?.currency || company.defaultCurrency || "CZK",
+        currency: initialCurrency,
+        currencyExplicit: Boolean(settle?.currency || tpl?.currency),
+        bankExplicit: Boolean(settle),
+        bankAccountSource:
+          settle || defaultBankSelection === "none" || defaultBankSelection === "explicit"
+            ? null
+            : defaultBankSelection,
         vatMode: initialVatMode,
         vatRegime: initialVatRegime,
         pdpCode: settle?.pdpCode ?? "",
         roundToWhole: settle
           ? settle.roundToWhole
-          : (tpl?.currency || company.defaultCurrency || "CZK") === "CZK"
+          : initialCurrency === "CZK"
             ? company.defaultRounding
             : false,
         showQr: docType !== "quote" && docType !== "credit_note" && docType !== "tax_document",
@@ -303,7 +342,7 @@ export default async function NewInvoicePage({
                     id: "row-1",
                     description: "",
                     quantityStr: "1",
-                    unit: "ks",
+                    unit: initialLanguage === "en" ? "pcs" : "ks",
                     unitPriceStr: "",
                     vatRate: company.vatPayer ? company.defaultVatRate : 0,
                   },

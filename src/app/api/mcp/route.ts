@@ -96,7 +96,7 @@ export async function POST(req: Request) {
   if (!isValidJsonRpcId(body.id)) {
     return jsonRpcError(400, -32600, "Neplatné id požadavku (číslo, null, nebo text nejvýše 128 znaků).");
   }
-  const response = await handleMcpJsonRpc(apiKey.company, body);
+  const response = await handleMcpJsonRpc(apiKey.company, body, { context: { apiKeyId: apiKey.apiKeyId } });
   if (response === null) {
     return new NextResponse(null, { status: 202 });
   }

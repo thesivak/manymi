@@ -16,6 +16,13 @@ import { SUPERADMIN_EMAILS } from "@/lib/superadmin-config";
 const RELEASED: Record<number, string> = {
   29: "8d38366541bc80b4394dc6258e1ea8d718bf09f5ff2284643d804b31e8b39afa",
   30: "f535b6ff32f5c1d9dba408b8ba587261e1ea0137ddf3a3785df33aa05da02c2e",
+  31: "211d24265bca7d9d81f1a0b9e7cb98ab3cdcd3f27aea63c191b87a87374f4260",
+  32: "04f969b62c21d495513c75870392b8159f6f5dfe86feff1de602c1b0c72b9f59",
+  33: "08dd10e0ea72b9f84d49b366dda7c19302b0f3bd5a3592fd4eb53c68691e7699",
+  34: "00452af4c9c96fa0fcff6d4b0e692a37012011c45058bd94ad2e64fe45b2a4fc",
+  35: "294da7d165bdf49923a2e988a953920a4ec318085ef0ee0bf72b681de74f518c",
+  36: "3079d2d10371093f5c0c99f9da7009ac70e7557784f5039b6bd65241f33a9f23",
+  37: "0e49524f8552f0c5954c439e9b431e2a2ea387474a1ec28f0c9fcb7c93e75cfd",
 };
 
 /** Seznam superadminů se do bootstrapu vkládá z konfigurace, otisk na něm nezávisí. */
