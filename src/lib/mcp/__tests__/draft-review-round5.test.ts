@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { documentAuditEvents, invoices, numberSequences, type Company } from "@/db/schema";
+import { documentAuditEvents, invoiceAdvanceDeductions, invoices, numberSequences, type Company } from "@/db/schema";
 import { POST } from "@/app/api/invoices/route";
 import { PATCH } from "@/app/api/invoices/[id]/route";
 import { POST as ACTION } from "@/app/api/invoices/[id]/actions/route";
@@ -11,7 +11,8 @@ import {
   addContact, importInvoice, invoiceRow, itemRows, mcp, mcpError, newCompany, nextNumber, OWNER, removeCompanies, storedPdf, YEAR,
 } from "@/__tests__/helpers/review-fixtures";
 import { todayIso } from "@/lib/domain/czech";
-import { documentSettlementNote, settlementNote, splitSettlementNote } from "@/lib/domain/document-language";
+import { documentSettlementNote, incomingSettlementNote, settlementNote, splitSettlementNote } from "@/lib/domain/document-language";
+import { loadSettlementNote } from "@/lib/domain/settlement-note";
 import { suggestSequenceNumber, type SequenceOption } from "@/lib/domain/sequence-format";
 
 /** Regresní testy k pátému kolu review PR #44. */
@@ -120,7 +121,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, páté kolo, proti izolov
       return { proforma, id: draft.body.id as string };
     };
     const { proforma, id } = await settle(200);
-    const system = async (invoiceId: string) => plain((await invoiceRow(invoiceId)).settlementNote ?? "NULL");
+    const system = async (invoiceId: string) => plain(await loadSettlementNote(db, await invoiceRow(invoiceId)));
     expect(await system(id)).toContain("(odpočet zálohy 200 Kč)");
     expect((await invoiceRow(id)).noteBefore).toBe("");
     await mcp(company, "update_invoice_draft", { invoiceId: id, language: "en", noteBefore: "Dear client," });
@@ -139,7 +140,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, páté kolo, proti izolov
     // Starší koncept (text v poznámce): nezměněná věta se převezme, upravenou aplikace nechá být.
     for (const edited of [false, true]) {
       const other = await settle(200);
-      const sentence = (await invoiceRow(other.id)).settlementNote!;
+      const sentence = await loadSettlementNote(db, await invoiceRow(other.id));
       const text = edited ? `Dobrý den. ${sentence}` : sentence;
       await db.update(invoices).set({ settlementNote: null, noteBefore: text }).where(eq(invoices.id, other.id));
       await mcp(company, "update_invoice_draft", { invoiceId: other.id, language: "en" });
@@ -173,7 +174,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, páté kolo, proti izolov
     const draft = await action(company, proforma.id, { action: "convert_to_invoice" });
     expect(draft.status, JSON.stringify(draft.body)).toBe(201);
     const id = draft.body.id as string;
-    expect((await invoiceRow(id)).settlementNote).toContain("DD(P)-");
+    expect(await loadSettlementNote(db, await invoiceRow(id))).toContain("DD(P)-");
     await mcp(company, "update_invoice_draft", { invoiceId: id, language: "en" });
     await payAndTax(100);
     const refused = await patch(company, id, { action: "issue" });
@@ -201,6 +202,105 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, páté kolo, proti izolov
       expect((await invoiceRow(id)).noteBefore).toBe(text);
     }
     expect((await invoiceRow(plainInvoice.id)).settlementNote).toBeNull();
+  }, 60000);
+
+  describe("MF2 (7. kolo): souběh starší a nové verze aplikace", () => {
+    const day = todayIso();
+    const paidProforma = async (company: Company) => {
+      const proforma = await mcp(company, "create_invoice", { ...CUSTOMER, docType: "proforma", action: "issue", items: [{ description: "Work", unitPrice: 1000 }] });
+      await mcp(company, "record_payment", { invoiceId: proforma.id, amount: 200 });
+      return proforma as { id: string; number: string };
+    };
+    const sentence = (number: string, amount = 20000) => settlementNote("cs", { proformaNumber: number, currency: "CZK", deductedMinor: amount, taxDocumentNumbers: [] });
+    const count = (pdf: string) => pdf.match(/Vyúčtování zálohové faktury č\./g)?.length ?? 0;
+
+    it.each(["draft", "issue"])("POST vyúčtování ze starého editoru (%s) skončí výzvou k obnovení a nic nezaloží", async (kind) => {
+      const { company } = await newCompany({ vatPayer: false, vatStatus: "non_vat_payer" });
+      const proforma = await paidProforma(company);
+      await mcp(company, "record_payment", { invoiceId: proforma.id, amount: 100 });
+      const body = {
+        action: kind, customer: { name: "Odběratel", street: "Ulice 1", city: "Praha" }, issueDate: day, duzp: day, dueDate: day, saveContact: true,
+        relatedDocumentId: proforma.id, noteBefore: sentence(proforma.number), items: [{ description: "Work", quantityMilli: 1000, unitPriceMinor: 100000, vatRate: 0 }],
+      };
+      const res = await create(company, body);
+      expect(res).toMatchObject({ status: 409, body: { error: expect.stringContaining("Obnovte stránku") } });
+      expect(await db.select().from(invoices).where(and(eq(invoices.companyId, company.id), eq(invoices.docType, "invoice")))).toHaveLength(0);
+      expect(await nextNumber(company)).toBe(2);
+    }, 60000);
+
+    it("koncept nové verze vystavený starou: PDF má jen konečný odpočet, i když sloupec drží starší větu", async () => {
+      const { company } = await newCompany({ vatPayer: false, vatStatus: "non_vat_payer" });
+      const proforma = await paidProforma(company);
+      const { body } = await action(company, proforma.id, { action: "convert_to_invoice" });
+      const id = body.id as string;
+      for (const stored of [(await invoiceRow(id)).settlementNote!, sentence(proforma.number)]) {
+        // Stará verze při vystavení přepíše odpočty a částky, sloupec settlement_note nezná.
+        await db.update(invoiceAdvanceDeductions).set({ baseMinor: 30000, totalMinor: 30000 }).where(eq(invoiceAdvanceDeductions.invoiceId, id));
+        await db.update(invoices).set({ status: "issued", number: `${YEAR}-0002`, proformaDeductionMinor: 30000, totalMinor: 70000, settlementNote: stored }).where(eq(invoices.id, id));
+        const pdf = await storedPdf(company, id);
+        expect(pdf).toContain(plain(sentence(proforma.number, 30000)));
+        expect(count(pdf)).toBe(1);
+        expect(pdf).not.toMatch(/zálohy 200/);
+      }
+    }, 60000);
+
+    it("uložení ze starého editoru větu nezdvojí, vlastní text za ní zůstane a po další platbě platí nová částka", async () => {
+      const { company } = await newCompany({ vatPayer: false, vatStatus: "non_vat_payer" });
+      for (const legacy of [false, true]) {
+        const proforma = await paidProforma(company);
+        const { body } = await action(company, proforma.id, { action: "convert_to_invoice" });
+        const id = body.id as string;
+        const old = sentence(proforma.number);
+        if (legacy) await db.update(invoices).set({ settlementNote: null, noteBefore: old }).where(eq(invoices.id, id));
+        const saved = await patch(company, id, { action: "update", noteBefore: `${old}\nDěkujeme za platbu.` });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+        expect((await invoiceRow(id)).noteBefore).toBe("Děkujeme za platbu.");
+        expect((await patch(company, id, { action: "update", noteBefore: old })).status).toBe(200);
+        expect((await invoiceRow(id)).noteBefore).toBe("");
+        await mcp(company, "record_payment", { invoiceId: proforma.id, amount: 100 });
+        const issued = await patch(company, id, { action: "issue", noteBefore: `${old}\nDěkujeme za platbu.`, confirmRecalculatedTotalMinor: 70000, confirmRecalculatedVatTotalMinor: 0 });
+        expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+        const pdf = await storedPdf(company, id);
+        expect(count(pdf)).toBe(1);
+        expect(pdf).toContain(`${plain(sentence(proforma.number, 30000))} Děkujeme za platbu.`);
+        expect(pdf).not.toMatch(/zálohy 200/);
+      }
+    }, 60000);
+
+    it("větu staršího konceptu obalenou vlastním textem nechá celou uživateli a druhou nepřidá", async () => {
+      const { company } = await newCompany({ vatPayer: false, vatStatus: "non_vat_payer" });
+      const proforma = await paidProforma(company);
+      const { body } = await action(company, proforma.id, { action: "convert_to_invoice" });
+      const old = sentence(proforma.number);
+      await db.update(invoices).set({ settlementNote: null, noteBefore: old }).where(eq(invoices.id, body.id));
+      const text = `Dobrý den.\n${old}`;
+      expect((await patch(company, body.id, { action: "issue", noteBefore: text })).status).toBe(200);
+      expect(await invoiceRow(body.id)).toMatchObject({ noteBefore: text, settlementNote: null });
+      expect(count(await storedPdf(company, body.id))).toBe(1);
+    }, 60000);
+
+    it("z úvodního textu odebírá jen přesné znění na začátku", () => {
+      const base = { proformaNumber: "Z-1", currency: "CZK", deductions: [{ wasTaxed: false, totalMinor: 20000 }] };
+      const own = sentence("Z-1");
+      expect(incomingSettlementNote(`${own} Text`, base)).toBe("Text");
+      for (const text of [`Text ${own}`, sentence("Z-1", 50000), sentence("Z-2"), "", "Text"]) expect(incomingSettlementNote(text, base)).toBe(text);
+    });
+  });
+
+  it("MF1 (7. kolo): MCP bere e-mail kontaktu jen pro stejný název a výslovně prázdný nechá prázdný", async () => {
+    const { company } = await newCompany();
+    const contactId = await addContact(company, { name: "Alfa", ico: "25063677", email: "alfa@example.test" });
+    const beta = { customerName: "Beta s.r.o.", customerIco: "25063677" };
+    const email = async (args: Record<string, unknown>) => {
+      const res = await mcp(company, "create_invoice", { contactId, items: [{ description: "Work", unitPrice: 100 }], ...args });
+      return { email: JSON.parse((await invoiceRow(res.id)).customerSnapshotJson).email, warned: res.warnings.some((w: string) => w.includes("e-mail nepřevzal")) };
+    };
+    expect(await email({})).toEqual({ email: "alfa@example.test", warned: false });
+    expect(await email({ customerName: "ALFA" })).toEqual({ email: "alfa@example.test", warned: false });
+    expect(await email({ customerEmail: "" })).toEqual({ email: "", warned: false });
+    expect(await email({ ...beta, customerEmail: "" })).toEqual({ email: "", warned: false });
+    expect(await email({ ...beta })).toEqual({ email: "", warned: true });
+    expect(await email({ ...beta, customerEmail: "beta@example.test" })).toEqual({ email: "beta@example.test", warned: false });
   }, 60000);
 
   it("NB1, NB2: dobropis přebírá jazyk odběratele, jinak zdroje; přes MCP se zakládat nedá, jeho jazyk změnit ano", async () => {

@@ -13,6 +13,7 @@ import {
   trustedBankAccountSource,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
+import { loadSettlementNote } from "@/lib/domain/settlement-note";
 import { asDocumentLanguage, DOCUMENT_LANGUAGES } from "@/lib/domain/document-language";
 import { normalizeCurrencyCode, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import {
@@ -482,7 +483,7 @@ export async function updateInvoiceDraft(
     .where(eq(invoiceItems.invoiceId, updated.id))
     .orderBy(asc(invoiceItems.position));
   return {
-    ...draftSummary(inv!, rows, changed, chosenBank, [...warnings, ...updated.warnings]),
+    ...draftSummary(inv!, rows, changed, chosenBank, [...warnings, ...updated.warnings], await loadSettlementNote(db, inv!)),
     ...(bankAccountSelection ? { bankAccountSelection } : {}),
   };
 }
@@ -493,6 +494,7 @@ function draftSummary(
   changed: readonly string[],
   chosenBank: ReturnType<typeof bankAccountSummary> | undefined,
   warnings: string[],
+  settlementNote: string,
 ) {
   const fx = {
     currency: inv.currency,
@@ -520,7 +522,7 @@ function draftSummary(
     discountPercent: inv.discountPercent,
     showQr: inv.showQr,
     noteBefore: inv.noteBefore,
-    ...(inv.settlementNote ? { settlementNote: inv.settlementNote } : {}),
+    ...(settlementNote ? { settlementNote } : {}),
     noteAfter: inv.noteAfter,
     internalNote: inv.internalNote,
     currency: inv.currency,

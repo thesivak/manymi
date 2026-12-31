@@ -40,6 +40,7 @@ import { normalizeVs } from "./bank-matching";
 import { checkDailyCashLimit } from "./cash-limit";
 import { CnbRateError, resolveCnbQuoteForDate } from "./cnb";
 import { insertContact } from "./contacts";
+import { SETTLEMENT_NOTE_AUTO } from "./settlement-note";
 import {
   bankSnapshotRef,
   chooseDocumentBankAccount,
@@ -52,6 +53,7 @@ import {
 import {
   identifiersConflict,
   resolveContact,
+  sameName,
   samePartyIdentity,
   type ContactIdentity,
 } from "./contact-identity";
@@ -61,7 +63,7 @@ import {
   advanceTaxDocumentNote,
   asDocumentLanguage,
   resolveDocumentLanguage,
-  documentSettlementNote,
+  incomingSettlementNote,
   splitSettlementNote,
   type DocumentLanguage,
 } from "./document-language";
@@ -1550,7 +1552,10 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
     linkedContactId = contactMatch.contact.id;
   }
   // Kontakt se stejným IČO, ale jiným DIČ: doklad zůstane bez vazby (ručně změněné údaje).
-  const createsContact = !linkedContactId && Boolean(input.saveContact) && contactMatch.kind === "none";
+  // Koncept kontakt nezakládá: rozepsané údaje (název jedné firmy, IČO jiné před načtením z ARES) by
+  // v adresáři zůstaly i po opravě dokladu. Založí se při vystavení, tedy z konečných údajů.
+  const createsContact =
+    input.action === "issue" && !linkedContactId && Boolean(input.saveContact) && contactMatch.kind === "none";
   if (
     linkedContactId &&
     contactMatch.kind === "match" &&
@@ -2252,7 +2257,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         }
       }
 
-      // Kontakt: při uložení/vystavení volitelně založit do adresáře
+      // Kontakt: při vystavení volitelně založit do adresáře
       const contactId =
         createsContact && customerSnapshot.name
           ? await insertContact(tx, { companyId: company.id, party: customerSnapshot, now })
@@ -2385,15 +2390,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         roundToWhole: effectiveRound,
         showQr: docType !== "tax_document" && docType !== "quote" && docType !== "credit_note" && (input.showQr ?? true),
         noteBefore: input.noteBefore ?? "",
-        settlementNote:
-          docType === "invoice" && lockedParentProforma
-            ? documentSettlementNote(printLanguage, {
-                proformaNumber: lockedParentProforma.number,
-                currency,
-                deductedMinor: effectiveTotals.proformaDeductionMinor,
-                deductions: effectiveDeductions,
-              })
-            : null,
+        settlementNote: docType === "invoice" && lockedParentProforma ? SETTLEMENT_NOTE_AUTO : null,
         noteAfter: input.noteAfter ?? "",
         internalNote: input.internalNote ?? "",
         tagsJson: JSON.stringify(input.tags ?? []),
@@ -4511,7 +4508,6 @@ interface DraftAuditState {
   correctionType: string;
   showQr: boolean;
   noteBefore: string;
-  settlementNote: string | null;
   noteAfter: string;
   internalNote: string;
   vatTotalMinor: number;
@@ -4602,7 +4598,6 @@ export function diffDraftForAudit(
   track("correctionType", before.correctionType, after.correctionType, true);
   track("showQr", before.showQr, after.showQr, false);
   track("noteBefore", before.noteBefore, after.noteBefore, false);
-  track("settlementNote", before.settlementNote, after.settlementNote, true);
   track("noteAfter", before.noteAfter, after.noteAfter, false);
   track("internalNote", before.internalNote, after.internalNote, false);
   const itemFields = [
@@ -4660,6 +4655,8 @@ export interface UpdateDraftInput {
   confirmRecalculatedVatTotalMinor?: number;
   /** Vazba na kontakt z adresáře (null = bez vazby); ověří se proti firmě a uloží se se snapshotem odběratele. */
   contactId?: string | null;
+  /** Při vystavení založit nenavázaného odběratele do adresáře, pokud v něm jeho IČO ani DIČ není. */
+  saveContact?: boolean;
   sequenceId?: string | null;
   number?: string;
   customer?: CustomerSnapshotInput;
@@ -4972,6 +4969,16 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         400,
       );
     }
+  }
+
+  // Nový odběratel se do adresáře zakládá až při vystavení (viz createOrIssueDocument). Bez IČO a DIČ
+  // jen když v něm není nikdo stejného názvu.
+  let createsContact = false;
+  if (input.action === "issue" && input.saveContact && !nextContactId && nextCustomer.name) {
+    const directory = await loadContactDirectory(company.id);
+    createsContact =
+      resolveContact(directory, nextCustomer).kind === "none" &&
+      (Boolean(nextCustomer.ico || nextCustomer.dic) || !directory.some((c) => sameName(c.name, nextCustomer.name)));
   }
 
   const { vatStatus, vatRegime, vatMode } = resolveEffectiveRegime(
@@ -5396,7 +5403,6 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
 
       let effectiveFx = fx;
       let effectiveTotals = keptAmounts?.totals ?? totals;
-      let effectiveDeductions = advanceDeductions;
       let effectiveVatSnapshot = vatSnapshot;
       let effectiveRelatedId = locked.relatedDocumentId;
       let lockedParentProforma: Invoice | null = null;
@@ -5473,7 +5479,6 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
             input.advanceDeductionTargets,
             storedDeductions,
           );
-          effectiveDeductions = freshDeductions;
           postDuzpAllocs = split.postDuzpAllocs;
           await tx
             .delete(invoiceAdvanceDeductions)
@@ -5864,17 +5869,35 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         proformaNumber: settledProforma?.number ?? null,
         deductions: rawStoredDeductions,
       });
-      const nextNoteBefore =
-        input.noteBefore === undefined || input.noteBefore === locked.noteBefore ? settlement.noteBefore : input.noteBefore;
-      const nextSettlementNote =
-        settlement.managed && settledProforma
-          ? documentSettlementNote(nextPrintLang, {
-              proformaNumber: settledProforma.number,
-              currency,
-              deductedMinor: effectiveTotals.proformaDeductionMinor,
-              deductions: effectiveDeductions,
-            })
-          : locked.settlementNote;
+      let nextNoteBefore =
+        input.noteBefore === undefined || input.noteBefore === locked.noteBefore
+          ? settlement.noteBefore
+          : settlement.managed && settledProforma
+            ? incomingSettlementNote(input.noteBefore, {
+                proformaNumber: settledProforma.number,
+                currency: locked.currency,
+                deductions: rawStoredDeductions,
+              })
+            : input.noteBefore;
+      let nextSettlementNote = settlement.managed ? SETTLEMENT_NOTE_AUTO : locked.settlementNote;
+      // Větu staršího konceptu uživatel v editoru starší verze obalil vlastním textem: celé je to jeho text.
+      if (locked.settlementNote === null && settlement.managed && nextNoteBefore.includes(locked.noteBefore)) {
+        nextNoteBefore = input.noteBefore ?? locked.noteBefore;
+        nextSettlementNote = null;
+      }
+      const savedContactId = createsContact
+        ? await insertContact(tx, { companyId: company.id, party: {
+              name: nextCustomer.name,
+              ico: nextCustomer.ico ?? "",
+              dic: nextCustomer.dic ?? "",
+              vatPayer: Boolean(nextCustomer.vatPayer),
+              street: nextCustomer.street ?? "",
+              city: nextCustomer.city ?? "",
+              zip: nextCustomer.zip ?? "",
+              country: nextCustomer.country || "Česká republika",
+              email: nextCustomer.email ?? "",
+            }, now })
+        : nextContactId;
       const nextKs = input.constantSymbol ?? existing.constantSymbol;
       const nextSs = input.specificSymbol ?? existing.specificSymbol;
 
@@ -5947,7 +5970,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           proformaDeductionMinor: effectiveTotals.proformaDeductionMinor,
           supplierSnapshotJson:
             nextStatus === "issued" ? JSON.stringify(supplierSnapshot) : existing.supplierSnapshotJson,
-          contactId: nextContactId,
+          contactId: savedContactId,
           customerSnapshotJson: JSON.stringify(nextCustomer),
           bankSnapshotJson: JSON.stringify(nextBank),
           bankAccountSource: nextBankAccountSource,
@@ -6087,7 +6110,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         const draftDiff = diffDraftForAudit(locked, storedItems, {
           number: nextNumber,
           sequenceId: nextSeqId,
-          contactId: nextContactId,
+          contactId: savedContactId,
           customerSnapshotJson: JSON.stringify(nextCustomer),
           issueDate: nextIssueDate,
           duzp: nextDuzp,
@@ -6118,7 +6141,6 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           correctionType,
           showQr: nextShowQr,
           noteBefore: nextNoteBefore,
-          settlementNote: nextSettlementNote,
           noteAfter: input.noteAfter ?? existing.noteAfter,
           internalNote: input.internalNote ?? existing.internalNote,
           vatTotalMinor: effectiveTotals.taxableVatTotalMinor,

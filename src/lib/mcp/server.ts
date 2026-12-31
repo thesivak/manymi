@@ -48,6 +48,7 @@ import {
 } from "./bank-accounts";
 import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
 import { contactToolHandler, CONTACT_TOOLS, parseLanguageArg, resolveInvoiceContact } from "./contacts";
+import { sameName } from "@/lib/domain/contact-identity";
 import { contactAccountCurrency } from "@/lib/domain/bank-account-choice";
 import {
   asDocumentLanguage,
@@ -261,7 +262,10 @@ export const MCP_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Země odběratele (výchozí Česká republika; např. Německo / DE pro EU B2B).",
         },
-        customerEmail: { type: "string" },
+        customerEmail: {
+          type: "string",
+          description: "Prázdný text = doklad bez e-mailu. Vynechané = e-mail kontaktu z contactId, jen pokud má stejný název jako odběratel.",
+        },
         duzp: {
           type: "string",
           description: "Datum uskutečnění zdanitelného plnění YYYY-MM-DD (výchozí dnes).",
@@ -990,6 +994,11 @@ async function executeMcpTool(
         typeof args.customerCountry === "string" && args.customerCountry.trim()
           ? args.customerCountry.trim()
           : "Česká republika";
+      const contactEmailSkipped =
+        contactMatch === "explicit" &&
+        Boolean(contact?.email) &&
+        args.customerEmail === undefined &&
+        !sameName(argText("customerName") || contact?.name, contact?.name);
       let customer =
         contactMatch === "explicit" && contact
           ? {
@@ -1002,7 +1011,8 @@ async function executeMcpTool(
               city: argText("customerCity") || contact.city,
               zip: argText("customerZip") || contact.zip,
               country: argText("customerCountry") || contact.country || "Česká republika",
-              email: argText("customerEmail") || contact.email,
+              // E-mail z adresáře patří jen odběrateli stejného názvu; výslovně prázdný zůstane prázdný.
+              email: args.customerEmail !== undefined ? argText("customerEmail") : contactEmailSkipped ? "" : contact.email,
             }
           : {
               name: argText("customerName"),
@@ -1108,7 +1118,13 @@ async function executeMcpTool(
         bankAccount: bank ? bankAccountSummary(bank) : null,
         bankAccountSelection,
         spaydString: result.spaydString,
-        warnings: [...bankWarnings, ...result.warnings],
+        warnings: [
+          ...bankWarnings,
+          ...(contactEmailSkipped
+            ? [`Kontakt se jmenuje „${contact!.name}“, ne „${customer.name}“, proto se jeho e-mail nepřevzal. Zadejte customerEmail, pokud na doklad patří.`]
+            : []),
+          ...result.warnings,
+        ],
         pdfPath: `/api/invoices/${result.id}/pdf`,
       };
     }

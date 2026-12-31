@@ -10,6 +10,7 @@ import {
 } from "@/lib/domain/money";
 import { withRegistryNoteEn } from "@/lib/domain/document-language";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
+import { loadSettlementNote } from "@/lib/domain/settlement-note";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { loadCompanyLogo } from "@/lib/company-logo-db";
 import { generateInvoicePdfBuffer } from "./invoice-pdf";
@@ -99,6 +100,8 @@ export async function buildStoredInvoicePdf(
       : [];
   const taxDocById = new Map(taxDocRows.map((r) => [r.id, r]));
 
+  const settlementNote = await loadSettlementNote(db, inv, deductions);
+
   return generateInvoicePdfBuffer({
     number: inv.number,
     status: inv.status,
@@ -151,7 +154,7 @@ export async function buildStoredInvoicePdf(
     showQr: inv.showQr,
     spaydString: inv.spaydString,
     noteBefore: inv.noteBefore,
-    settlementNote: inv.settlementNote,
+    settlementNote,
     noteAfter: inv.noteAfter,
     supplier: withRegistryNoteEn(JSON.parse(inv.supplierSnapshotJson), company),
     customer: JSON.parse(inv.customerSnapshotJson),

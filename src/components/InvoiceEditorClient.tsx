@@ -58,7 +58,7 @@ import {
   contactAccountCurrency,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
-import { resolveContact, sameIdentifiers, samePartyIdentity, type PartyIdentity } from "@/lib/domain/contact-identity";
+import { resolveContact, sameIdentifiers, sameName, samePartyIdentity, type PartyIdentity } from "@/lib/domain/contact-identity";
 import { currencyOptions, resolveDocumentCurrency } from "@/lib/domain/currencies";
 import {
   applyAresParty,
@@ -634,7 +634,7 @@ export function InvoiceEditorClient({
       totalMinor: header.totalMinor,
     };
   }, [keepsStoredAmounts, storedAmounts, calculatedTotals]);
-  // Větu o vyúčtování zálohy skládá aplikace z jazyka a odpočtu, stejně ji uloží server; od textu uživatele je oddělená.
+  // Větu o vyúčtování zálohy skládá aplikace z jazyka a odpočtu, stejně ji vytiskne PDF; od textu uživatele je oddělená.
   const settlementNote =
     docType === "invoice" && initialData.settlementSourceNumber
       ? documentSettlementNote(printLanguage, {
@@ -1089,7 +1089,7 @@ export function InvoiceEditorClient({
             }
           : {}),
         // Vyúčtování zálohy: server vystaví jen částky, které jsou právě vidět (platby se mohly změnit).
-        ...(mode === "create" && action === "issue" && initialData.relatedDocumentId
+        ...(mode === "create" && initialData.relatedDocumentId
           ? { expectedAmounts: confirmed ?? headerAmounts(totals) }
           : {}),
         ...(mode === "edit" && loadedUpdatedAt ? { expectedUpdatedAt: loadedUpdatedAt } : {}),
@@ -1098,7 +1098,8 @@ export function InvoiceEditorClient({
         sequenceId: sequenceId || null,
         number: keepsPlaceholder ? initialData.number : number.trim(),
         contactId: linkedContactId || null,
-        // Výslovně nenavázaný odběratel, který v adresáři je, se nezakládá podruhé ani nenaváže.
+        // Nový odběratel se do adresáře založí při vystavení. Výslovně nenavázaný, který v něm je, se
+        // nezakládá podruhé ani nenaváže.
         saveContact: !(contactDetached && byIdentifiers.kind !== "none"),
         customer,
         issueDate,
@@ -1384,6 +1385,20 @@ export function InvoiceEditorClient({
                   {!linkedContact && !contactDetached && byIdentifiers.kind === "ambiguous" && (
                     <p className="text-xs text-destructive">
                       {byIdentifiers.message} Vyberte správný kontakt z adresáře, nebo{" "}
+                      <button
+                        type="button"
+                        className="font-medium underline underline-offset-4"
+                        onClick={() => handleSelectContact("")}
+                      >
+                        pokračujte bez vazby na kontakt
+                      </button>
+                      .
+                    </p>
+                  )}
+                  {linkedContact && !initialData.relatedDocumentId && customer.name.trim() && !sameName(linkedContact.name, customer.name) && (
+                    <p id="contact-name-differs" className="text-xs text-muted-foreground">
+                      Navázaný kontakt se v adresáři jmenuje „{linkedContact.name}“, jeho e-mail se proto na doklad
+                      nepřebírá. Pokud jde o jinou firmu,{" "}
                       <button
                         type="button"
                         className="font-medium underline underline-offset-4"

@@ -97,6 +97,8 @@ const patchSchema = z.object({
   bankAccountId: z.string().nullable().optional(),
   bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).nullable().optional(),
   contactId: z.string().trim().max(100).nullable().optional(),
+  /** Při vystavení založit nenavázaného odběratele do adresáře (koncept ho nezakládá). */
+  saveContact: z.boolean().optional(),
   bankAccountNumber: z.string().trim().optional(),
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
@@ -300,6 +302,7 @@ export async function PATCH(
       sequenceId: input.sequenceId,
       number: input.number,
       contactId: input.contactId,
+      saveContact: input.saveContact,
       customer: input.customer,
       issueDate: input.issueDate,
       duzp: input.duzp,

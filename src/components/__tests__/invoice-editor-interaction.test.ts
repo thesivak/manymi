@@ -11,6 +11,7 @@ import { POST } from "@/app/api/invoices/route";
 import { PATCH } from "@/app/api/invoices/[id]/route";
 import { localTestDbEnabled } from "@/__tests__/helpers/local-test-db";
 import { addContact, importInvoice, invoiceRow, itemRows, mcp, newCompany, nextNumber, OWNER, removeCompanies, YEAR } from "@/__tests__/helpers/review-fixtures";
+import { loadSettlementNote } from "@/lib/domain/settlement-note";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { InvoicePdfData } from "@/lib/pdf/invoice-pdf";
 
@@ -352,6 +353,76 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
     expect(inv.status, JSON.stringify(sent.at(-1)?.response)).toBe("issued");
     expect(JSON.parse(inv.customerSnapshotJson)).toMatchObject({ name: "Beta s.r.o.", ico: BETA });
     expect(inv.customerSnapshotJson).not.toContain("alfa@");
+
+    // Adresář: koncept nezaložil smíšený kontakt, vystavení založilo Betu bez e-mailu a doklad na ni navázalo.
+    const directory = await db.select().from(contacts).where(eq(contacts.companyId, company.id));
+    expect(directory).toHaveLength(1);
+    expect(directory[0]).toMatchObject({ id: inv.contactId, name: "Beta s.r.o.", ico: BETA, email: "" });
+
+    // Další faktura přes MCP z údajů vystavené.
+    const read = await mcp(company, "get_invoice", { invoiceId: id });
+    const { name, ico, dic, street, city, zip } = read.customer;
+    const beta = { contactId: read.contactId ?? inv.contactId, customerName: name, customerIco: ico, customerDic: dic, customerStreet: street, customerCity: city, customerZip: zip, items: [{ description: "Práce", unitPrice: 100 }] };
+    for (const args of [{ ...beta, customerEmail: "" }, beta]) {
+      const next = await invoiceRow((await mcp(company, "create_invoice", args)).id);
+      expect(next.contactId).toBe(inv.contactId);
+      expect(JSON.parse(next.customerSnapshotJson)).toMatchObject({ name: "Beta s.r.o.", ico: BETA, email: "" });
+    }
+  }, 60000);
+
+  it("starší smíšený kontakt (Alfa s IČO Bety): ARES na rozdíl názvů upozorní, e-mail nepřevezme a vazbu jde zrušit", async () => {
+    const { company } = await setup();
+    const mixed = await addContact(company, { name: "Alfa", ico: BETA, email: "alfa@example.test" });
+    const differs = () => document.getElementById("contact-name-differs");
+    for (const detach of [false, true]) {
+      await openNew();
+      await choose("contact-picker", /Alfa/);
+      expect(differs()).toBeNull();
+      await click(/Načíst z ARES/);
+      expect(field("cust-email").value).toBe("");
+      expect(differs()?.textContent).toContain("jmenuje „Alfa“");
+      if (detach) {
+        await click(/pokračujte bez vazby/);
+        expect(differs()).toBeNull();
+      }
+      await fillItem("100");
+      await click("Vystavit fakturu");
+      expect(sent.at(-1), JSON.stringify(sent.at(-1)?.response)).toMatchObject({ status: 201 });
+      const inv = await invoiceRow(sent.at(-1)!.response.id as string);
+      expect(inv.contactId).toBe(detach ? null : mixed);
+      expect(JSON.parse(inv.customerSnapshotJson)).toMatchObject({ name: "Beta s.r.o.", email: "" });
+    }
+    expect(await db.select().from(contacts).where(eq(contacts.companyId, company.id))).toHaveLength(1);
+  }, 60000);
+
+  it("nový odběratel: koncept kontakt nezakládá, vystavení ano i z konceptu, a podruhé ho nezdvojí", async () => {
+    const { company } = await setup();
+    const directory = () => db.select().from(contacts).where(eq(contacts.companyId, company.id));
+    const fill = async (name: string) => {
+      await openNew();
+      await type("cust-name", name);
+      await type("cust-email", "novy@example.test");
+      await type("cust-street", "Ulice 1");
+      await type("cust-city", "Praha");
+      await fillItem("100");
+    };
+    await fill("Nový odběratel");
+    await click("Uložit koncept");
+    const id = sent[0]!.response.id as string;
+    expect(await directory()).toHaveLength(0);
+    await openDraft(id);
+    await click("Vystavit fakturu");
+    expect(sent[1], JSON.stringify(sent[1]?.response)).toMatchObject({ status: 200 });
+    expect(await directory()).toMatchObject([{ id: (await invoiceRow(id)).contactId, name: "Nový odběratel", email: "novy@example.test" }]);
+    await fill("Nový odběratel");
+    await click("Uložit koncept");
+    await openDraft(sent[2]!.response.id as string);
+    await click("Vystavit fakturu");
+    expect(await directory()).toHaveLength(1);
+
+    await fill("Přímo vystavený");
+    await click("Vystavit fakturu");
+    expect((await directory()).map((c) => c.name).sort()).toEqual(["Nový odběratel", "Přímo vystavený"]);
   }, 60000);
 
   it("odebraný e-mail jde výslovně ponechat; e-mail zadaný před firmou se po opuštění pole naváže na ni", async () => {
@@ -429,7 +500,7 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
     expect(sent.at(-1), JSON.stringify(sent.at(-1)?.response)).toMatchObject({ status: 201 });
     const issued = await invoiceRow(sent.at(-1)!.response.id as string);
     expect(issued.totalMinor).toBe(70000);
-    expect(plain(issued.settlementNote!)).toContain("advance payment deducted: 300 CZK");
+    expect(plain(await loadSettlementNote(db, issued))).toContain("advance payment deducted: 300 CZK");
     expect(issued.noteBefore).toBe("Vlastní text");
   }, 60000);
 

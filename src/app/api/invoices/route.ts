@@ -134,7 +134,7 @@ const createInvoiceSchema = z.object({
     .max(50)
     .optional(),
   relatedDocumentId: z.string().nullable().optional(),
-  /** Částky zobrazené při vystavení vyúčtování; jiný konečný výpočet = 409 `amounts_confirmation_required`. */
+  /** Částky zobrazené v editoru, u vyúčtování zálohy povinné; jiný konečný výpočet při vystavení = 409 `amounts_confirmation_required`. */
   expectedAmounts: z
     .object({
       subtotalMinor: z.number().int(),
@@ -203,6 +203,26 @@ export async function POST(req: Request) {
   const input = parsed.data;
   const headerIdemKey = req.headers.get("idempotency-key")?.trim().slice(0, 128) || null;
   const effectiveIdempotencyKey = input.idempotencyKey?.trim() || headerIdemKey;
+  // Editor starší verze (otevřený přes nasazení) zobrazené částky neposílá a větu o vyúčtování má v úvodním
+  // textu: doklad by nesl dvě různé částky zálohy.
+  if (input.docType === "invoice" && input.relatedDocumentId && !input.expectedAmounts) {
+    const [settled] = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.id, input.relatedDocumentId),
+          eq(invoices.companyId, ctx.activeCompany.id),
+          eq(invoices.docType, "proforma"),
+        ),
+      );
+    if (settled) {
+      return NextResponse.json(
+        { error: "Aplikace se mezitím aktualizovala. Obnovte stránku a vyúčtování zálohy zadejte znovu, aby souhlasila odečtená záloha." },
+        { status: 409 },
+      );
+    }
+  }
   try {
     const created = await createOrIssueDocument({
       company: ctx.activeCompany,

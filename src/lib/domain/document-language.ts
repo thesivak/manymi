@@ -132,9 +132,9 @@ export function documentSettlementNote(
 }
 
 /**
- * Věta o vyúčtování zálohy má vlastní pole (`settlementNote`), poznámka uživatele se nikdy neprohledává
- * ani nepřepisuje. Starší koncept (pole NULL) měl větu jako celý úvodní text: převezme se, jen když se
- * text rovná znění, které aplikace složila z jeho uložených odpočtů. Jinak je to text uživatele.
+ * Větu o vyúčtování zálohy skládá aplikace při tisku (příznak `settlementNote`), poznámka uživatele se
+ * nikdy neprohledává ani nepřepisuje. Starší koncept (pole NULL) měl větu jako celý úvodní text: převezme
+ * se, jen když se text rovná znění, které aplikace složila z jeho uložených odpočtů. Jinak je to text uživatele.
  */
 export function splitSettlementNote(p: {
   settlementNote: string | null;
@@ -146,9 +146,27 @@ export function splitSettlementNote(p: {
 }): { managed: boolean; noteBefore: string } {
   if (p.proformaNumber === null) return { managed: false, noteBefore: p.noteBefore };
   if (p.settlementNote !== null) return { managed: true, noteBefore: p.noteBefore };
-  const generated = { ...p, proformaNumber: p.proformaNumber, deductedMinor: p.deductions.reduce((a, d) => a + Math.max(0, d.totalMinor), 0) };
-  const untouched = p.noteBefore !== "" && DOCUMENT_LANGUAGES.some((lang) => documentSettlementNote(lang, generated) === p.noteBefore);
+  const untouched = storedSettlementSentences({ ...p, proformaNumber: p.proformaNumber }).includes(p.noteBefore);
   return { managed: untouched, noteBefore: untouched ? "" : p.noteBefore };
+}
+
+/** Znění věty, které aplikace složila z uložených odpočtů (v obou jazycích). */
+function storedSettlementSentences(p: { proformaNumber: string; currency: string; deductions: SettlementDeductions }): string[] {
+  const deductedMinor = p.deductions.reduce((a, d) => a + Math.max(0, d.totalMinor), 0);
+  return DOCUMENT_LANGUAGES.map((lang) => documentSettlementNote(lang, { ...p, deductedMinor })).filter(Boolean);
+}
+
+/**
+ * Úvodní text přijatý pro doklad, kterému větu skládá aplikace. Editor starší verze (otevřený přes
+ * nasazení) ji posílá na začátku úvodního textu; tiskla by se dvakrát, po další platbě i s jinou
+ * částkou. Odebírá se jen přesné znění na začátku, kam ji tisk stejně doplní.
+ */
+export function incomingSettlementNote(
+  noteBefore: string,
+  p: { proformaNumber: string; currency: string; deductions: SettlementDeductions },
+): string {
+  const sentence = storedSettlementSentences(p).find((s) => noteBefore.startsWith(s));
+  return sentence ? noteBefore.slice(sentence.length).trimStart() : noteBefore;
 }
 
 /** Výchozí poděkování pod položkami, které doplňuje aplikace. */

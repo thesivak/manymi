@@ -253,7 +253,7 @@ describe.skipIf(!localTestDbEnabled())("jazyk dokladu a čtvrté kolo review, pr
     const proforma = await makeProforma();
     // Odečítají se jen platby do DUZP, proto dnešní data.
     const today = { issueDate: todayIso(), duzp: todayIso(), dueDate: todayIso(), relatedDocumentId: proforma.id };
-    const draft = await create(company, doc(today));
+    const draft = await create(company, doc({ ...today, expectedAmounts: { subtotalMinor: 100000, vatTotalMinor: 0, roundingMinor: 0, totalMinor: 100000 } }));
     expect(draft.status, JSON.stringify(draft.body)).toBe(201);
     expect((await invoiceRow(draft.body.id)).totalMinor).toBe(100000);
     await mcp(company, "record_payment", { invoiceId: proforma.id, amount: 200 });
