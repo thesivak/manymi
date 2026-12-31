@@ -6,8 +6,12 @@ export { normalizeCurrencyCode } from "./currencies";
  * Výběr bankovního účtu firmy pro doklad. Čisté funkce bez DB, sdílí je editor dokladu (klient),
  * webové API i MCP, aby pravidlo bylo všude stejné:
  *
- *   výslovný účet na dokladu > výchozí účet odběratele (je-li v měně dokladu)
+ *   výslovný účet na dokladu > výchozí účet odběratele
  *   > účet firmy v měně dokladu (i CZK) > výchozí účet firmy.
+ *
+ * Účet odběratele platí vždy, i když je v jiné měně než doklad (volající na to upozorní přes
+ * `bankCurrencyMismatch`). Bez výslovné měny se měna dokladu odvodí z odběratele, i jen z měny
+ * jeho účtu (`resolveDocumentCurrency`), takže se obě hodnoty běžně shodují.
  *
  * Původ volby (`BankAccountSelection`) se ukládá na doklad (`invoices.bank_account_source`):
  * výslovně zvolený účet (`explicit`) zůstává i po změně měny, automatický se přepočítá.
@@ -126,7 +130,7 @@ export function chooseDocumentBankAccount<T extends BankAccountLike>(
 
   if (params.contactDefaultBankAccountId) {
     const contactAcc = sorted.find((a) => a.id === params.contactDefaultBankAccountId);
-    if (contactAcc && accountCurrency(contactAcc) === cur) return { account: contactAcc, selection: "contact" };
+    if (contactAcc) return { account: contactAcc, selection: "contact" };
   }
 
   const fallback = sorted[0] ?? null;
@@ -140,6 +144,57 @@ export function chooseDocumentBankAccount<T extends BankAccountLike>(
     return { account: chosen, selection: "currency" };
   }
   return { account: fallback, selection: fallback ? "default" : "none" };
+}
+
+/** Měna výchozího účtu odběratele (pro odvození měny dokladu), null = účet nemá nebo už neexistuje. */
+export function contactAccountCurrency(
+  accounts: Array<Pick<BankAccountLike, "id" | "currency">>,
+  contactDefaultBankAccountId: string | null | undefined,
+): string | null {
+  const acc = contactDefaultBankAccountId ? accounts.find((a) => a.id === contactDefaultBankAccountId) : undefined;
+  return acc ? accountCurrency(acc) : null;
+}
+
+/** Upozornění, že automaticky vybraný účet není v měně dokladu (stejné v UI i MCP), jinak null. */
+export function bankCurrencyMismatch(
+  account: Pick<BankAccountLike, "accountNumber" | "bankCode" | "currency">,
+  selection: BankAccountSelection,
+  documentCurrency: string,
+): string | null {
+  const cur = documentCurrency.trim().toUpperCase();
+  const accCur = accountCurrency(account);
+  if (accCur === cur) return null;
+  const why =
+    selection === "contact"
+      ? "je to výchozí účet odběratele, který má přednost před účtem v měně dokladu"
+      : selection === "explicit"
+        ? "byl zvolen výslovně"
+        : `firma účet v měně ${cur} nemá`;
+  return `Účet ${formattedAccountNumber(account)} je v měně ${accCur}, doklad v ${cur} (${why}).`;
+}
+
+/** Otisk účtu ze snapshotu dokladu (IBAN, jinak číslo účtu); prázdný = doklad účet nemá. */
+export function bankSnapshotRef(snapshot: { accountNumber?: string | null; iban?: string | null }): string {
+  const accountNumber = snapshot.accountNumber ?? "";
+  return accountIban({ accountNumber, iban: snapshot.iban ?? "" }) || compact(accountNumber);
+}
+
+/**
+ * Uložený původ účtu, kterému lze věřit. `bank_account_source_ref` je otisk účtu, ke kterému se
+ * původ zapsal: když se od snapshotu liší, účet mezitím změnila verze aplikace, která původ
+ * neukládá (souběh při nasazení), tedy ho někdo vybral ručně. Bez otisku automatickému původu
+ * nevěříme (null = posoudí se podle pravidla v `effectiveBankAccountSource`).
+ */
+export function trustedBankAccountSource(doc: {
+  bankAccountSource: string | null;
+  bankAccountSourceRef: string | null;
+  bankSnapshotJson: string;
+}): StoredBankAccountSource | null {
+  if (!isStoredBankAccountSource(doc.bankAccountSource)) return null;
+  if (doc.bankAccountSource === "explicit") return "explicit";
+  if (doc.bankAccountSourceRef === null) return null;
+  const current = bankSnapshotRef(JSON.parse(doc.bankSnapshotJson || "{}"));
+  return doc.bankAccountSourceRef === current ? doc.bankAccountSource : "explicit";
 }
 
 /**

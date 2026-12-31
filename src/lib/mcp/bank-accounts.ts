@@ -4,6 +4,7 @@ import { bankAccounts, type BankAccount, type Company } from "@/db/schema";
 import {
   accountCurrency,
   accountIban,
+  bankCurrencyMismatch,
   chooseDocumentBankAccount,
   formattedAccountNumber,
   matchBankAccountRef,
@@ -21,7 +22,7 @@ export const BANK_ACCOUNT_ARG_DESCRIPTION =
 
 /** Pořadí výběru účtu bez bankAccount; stejné jako v editoru dokladu. */
 export const BANK_ACCOUNT_PRIORITY_TEXT =
-  "výslovný bankAccount > výchozí účet odběratele (kontakt, je-li v měně dokladu) > výchozí účet firmy, je-li v měně dokladu > jiný účet firmy v měně dokladu (i CZK; přednost má stejná banka jako výchozí účet, pak nejstarší) > výchozí účet firmy";
+  "výslovný bankAccount > výchozí účet odběratele (kontakt; i když je v jiné měně než doklad, pak vrátí varování) > výchozí účet firmy, je-li v měně dokladu > jiný účet firmy v měně dokladu (i CZK; přednost má stejná banka jako výchozí účet, pak nejstarší) > výchozí účet firmy";
 
 export const LIST_BANK_ACCOUNTS_TOOL: McpToolDef = {
   name: "list_bank_accounts",
@@ -52,18 +53,24 @@ export async function resolveDocumentBankAccount(
   company: Pick<Company, "id">,
   ref: string | undefined,
   params: { currency: string; contactDefaultBankAccountId?: string | null },
-): Promise<{ account: BankAccount | null; selection: BankAccountSelection }> {
-  if (ref !== undefined) {
-    return { account: await findCompanyBankAccount(company, ref), selection: "explicit" };
-  }
-  return chooseDocumentBankAccount(await loadCompanyBankAccounts(company.id), params);
+): Promise<{ account: BankAccount | null; selection: BankAccountSelection; warnings: string[] }> {
+  const { account, selection } =
+    ref !== undefined
+      ? { account: await findCompanyBankAccount(company, ref), selection: "explicit" as const }
+      : chooseDocumentBankAccount(await loadCompanyBankAccounts(company.id), params);
+  const mismatch = account ? bankCurrencyMismatch(account, selection, params.currency) : null;
+  return { account, selection, warnings: mismatch ? [mismatch] : [] };
 }
 
 /** Volitelný textový argument s účtem (validace typu před dotazem do DB). */
 export function optionalBankAccountArg(args: Record<string, unknown>, key = "bankAccount"): string | undefined {
   const v = args[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "string") throw new Error(`Argument ${key} musí být text (id, číslo účtu nebo IBAN).`);
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") {
+    throw new Error(
+      `Argument ${key} musí být text (id, číslo účtu nebo IBAN). Pro automatický výběr účtu ho vynechte, null není povolený.`,
+    );
+  }
   if (!v.trim()) throw new Error(`Argument ${key} nesmí být prázdný.`);
   return v.trim();
 }

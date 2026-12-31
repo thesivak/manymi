@@ -15,7 +15,7 @@ import {
   extractVariableSymbol,
   todayIso,
 } from "@/lib/domain/czech";
-import { chooseDocumentBankAccount } from "@/lib/domain/bank-account-choice";
+import { chooseDocumentBankAccount, contactAccountCurrency } from "@/lib/domain/bank-account-choice";
 import { resolveDocumentCurrency } from "@/lib/domain/currencies";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
@@ -130,16 +130,17 @@ export default async function NewInvoicePage({
       )
     : undefined;
 
-  // Měna: vyúčtování / šablona > výchozí měna odběratele > výchozí měna firmy > CZK
+  // Měna: vyúčtování / šablona > výchozí měna odběratele (jinak jeho účtu) > firmy > CZK
   // (stejné pravidlo jako MCP create_invoice a editor po změně odběratele).
   const initialCurrency =
     settle?.currency ||
     tpl?.currency ||
     resolveDocumentCurrency({
       contactDefault: preselectedContact?.defaultCurrency,
+      contactAccountCurrency: contactAccountCurrency(bankRows, preselectedContact?.defaultBankAccountId),
       companyDefault: company.defaultCurrency,
     }).currency;
-  // Účet: výchozí účet odběratele (v měně dokladu) > účet v měně dokladu > výchozí účet firmy.
+  // Účet: výchozí účet odběratele > účet v měně dokladu > výchozí účet firmy.
   const { account: defaultBank, selection: defaultBankSelection } = chooseDocumentBankAccount(bankRows, {
     currency: initialCurrency,
     contactDefaultBankAccountId: preselectedContact?.defaultBankAccountId,

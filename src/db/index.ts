@@ -1142,6 +1142,8 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   ],
   // Původ volby bankovního účtu na dokladu (explicit | contact | currency | default); NULL u starších dokladů.
   32: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source TEXT`],
+  // Otisk účtu k původu volby: pozná změnu účtu verzí aplikace, která původ neukládá. NULL u starších dokladů.
+  33: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source_ref TEXT`],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

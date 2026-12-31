@@ -6,11 +6,11 @@ import { updateOrIssueDraft } from "@/lib/domain/documents";
 import { formatCzk, resolveStoredCzkMinor, type PriceType, type SalesDocType } from "@/lib/domain/money";
 import type { LineTaxCategory } from "@/lib/domain/tax";
 import {
-  accountCurrency,
+  bankCurrencyMismatch,
   chooseDocumentBankAccount,
   effectiveBankAccountSource,
   findAccountForSnapshot,
-  formattedAccountNumber,
+  trustedBankAccountSource,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
 import { normalizeCurrencyCode, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
@@ -52,8 +52,10 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
     "orderNumber, noteBefore, noteAfter, internalNote, dueDate (YYYY-MM-DD) nebo dueDays (od data vystavení), discountPercent, showQr " +
     "a items: úpravy existujících položek podle id (z get_invoice, doporučeno) nebo index (0 = první) — description, quantity, unit, unitPrice (v měně dokladu). " +
     "Volitelné expectedUpdatedAt (z get_invoice) odmítne úpravu, pokud se koncept mezitím změnil. " +
-    "Úprava bez změny měny a DUZP ponechá uložený kurz. Součty, DPH, přepočet do Kč a QR platba se přepočítají stejnou logikou jako při uložení konceptu v aplikaci; " +
-    "změna se zapíše do auditní stopy dokladu (včetně původních a nových platebních údajů a ID API klíče). Doklad zůstane konceptem (nic se nevystaví ani neodešle).",
+    "Záporné množství nebo cena jsou povolené jen na dobropisu (ne obojí na jedné položce). Doklad navázaný na zálohu nebo opravovaný doklad musí zůstat v jeho měně. " +
+    "Úprava bez změny měny a DUZP ponechá uložený kurz. Úprava, která nemění výpočet (texty, účet, symboly, splatnost), ponechá uložené částky a položky a jen obnoví QR platbu; " +
+    "jinak se součty, DPH, přepočet do Kč a QR přepočítají stejnou logikou jako při uložení konceptu v aplikaci. Popis dokladu převzatý z první položky se změní s ní. " +
+    "Změna se zapíše do auditní stopy dokladu (včetně původních a nových platebních údajů a ID API klíče). Doklad zůstane konceptem (nic se nevystaví ani neodešle).",
   inputSchema: {
     type: "object",
     properties: {
@@ -90,9 +92,9 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
             id: { type: "string", description: "ID položky z get_invoice (stabilní, doporučeno)." },
             index: { type: "integer", minimum: 0, description: "Pořadí položky od 0 (jako v get_invoice), místo id." },
             description: { type: "string" },
-            quantity: { type: "number", description: "Množství (nenulové)." },
+            quantity: { type: "number", description: "Množství (kladné; záporné smí být jen na dobropisu)." },
             unit: { type: "string", description: "Měrná jednotka (ks, hod, den…)." },
-            unitPrice: { type: "number", description: "Jednotková cena v měně dokladu (stejný typ ceny bez/s DPH jako položka)." },
+            unitPrice: { type: "number", description: "Jednotková cena v měně dokladu (stejný typ ceny bez/s DPH jako položka); nezáporná, záporná smí být jen na dobropisu." },
           },
           additionalProperties: false,
         },
@@ -193,6 +195,7 @@ function parseItemPatches(raw: unknown): ItemPatch[] | undefined {
         throw new Error(`${label}: quantity musí být číslo.`);
       }
       const milli = Math.round(it.quantity * 1000);
+      // Znaménko podle typu dokladu (záporné jen dobropis) hlídá doména společně s aplikací.
       if (milli === 0) throw new Error(`${label}: quantity nesmí být nula.`);
       if (!Number.isSafeInteger(milli) || Math.abs(it.quantity * 1000 - milli) > 1e-6) {
         throw new Error(`${label}: quantity smí mít nejvýše 3 desetinná místa.`);
@@ -329,11 +332,6 @@ export async function updateInvoiceDraft(
 
   const currentCurrency = existing.currency.trim().toUpperCase();
   const currencyChanged = currencyArg !== undefined && currencyArg !== currentCurrency;
-  if (currencyChanged && (existing.relatedDocumentId || existing.proformaDeductionMinor > 0)) {
-    throw new Error(
-      `Doklad ${existing.number} je navázaný na zálohu nebo původní doklad a musí zůstat v měně ${currentCurrency}.`,
-    );
-  }
 
   // Účet: výslovný bankAccount vyhrává. Při změně měny bez něj se znovu vybere jen účet zvolený
   // automaticky (stejné pravidlo jako editor v aplikaci); výslovně zvolený účet zůstává.
@@ -348,6 +346,8 @@ export async function updateInvoiceDraft(
     bankAccountSource = "explicit";
     bankAccountSelection = "explicit";
     chosenBank = bankAccountSummary(account);
+    const mismatch = bankCurrencyMismatch(account, "explicit", currencyArg ?? currentCurrency);
+    if (mismatch) warnings.push(mismatch);
   } else if (currencyChanged) {
     let contactDefaultBankAccountId: string | null = null;
     if (existing.contactId) {
@@ -360,18 +360,15 @@ export async function updateInvoiceDraft(
     const accounts = await loadCompanyBankAccounts(company.id);
     const current = findAccountForSnapshot(accounts, JSON.parse(existing.bankSnapshotJson || "{}"));
     const source = effectiveBankAccountSource(accounts, {
-      stored: existing.bankAccountSource,
+      stored: trustedBankAccountSource(existing),
       currentAccountId: current?.id,
       currency: currentCurrency,
       contactDefaultBankAccountId,
     });
     if (source === "explicit") {
       bankAccountSelection = "kept";
-      if (current && accountCurrency(current) !== currencyArg) {
-        warnings.push(
-          `Účet ${formattedAccountNumber(current)} je v měně ${accountCurrency(current)} a byl zvolen výslovně, proto zůstává i pro ${currencyArg}. Jiný účet nastavíte parametrem bankAccount.`,
-        );
-      }
+      const mismatch = current ? bankCurrencyMismatch(current, "explicit", currencyArg ?? currentCurrency) : null;
+      if (mismatch) warnings.push(`${mismatch} Zůstává beze změny, jiný účet nastavíte parametrem bankAccount.`);
     } else {
       const picked = chooseDocumentBankAccount(accounts, {
         currency: currencyArg ?? currentCurrency,
@@ -382,6 +379,8 @@ export async function updateInvoiceDraft(
         bankAccountId = picked.account.id;
         bankAccountSource = picked.selection === "none" ? undefined : (picked.selection as StoredBankAccountSource);
         chosenBank = bankAccountSummary(picked.account);
+        const mismatch = bankCurrencyMismatch(picked.account, picked.selection, currencyArg ?? currentCurrency);
+        if (mismatch) warnings.push(mismatch);
       }
     }
   }
@@ -442,6 +441,7 @@ export async function updateInvoiceDraft(
   const updated = await updateOrIssueDraft({
     company,
     existing,
+    expectedUpdatedAt: typeof args.expectedUpdatedAt === "string" ? args.expectedUpdatedAt.trim() : undefined,
     actorLabel: "mcp",
     actorApiKeyId: context.apiKeyId ?? null,
     action: "update",

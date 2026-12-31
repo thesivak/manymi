@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { isStoredBankAccountSource } from "@/lib/domain/bank-account-choice";
+import { trustedBankAccountSource } from "@/lib/domain/bank-account-choice";
 import { db } from "@/db";
 import {
   documentAuditEvents,
@@ -422,6 +422,7 @@ export async function POST(
       action: "draft",
       docType: (src.docType as SalesDocType) || "invoice",
       contactId: src.contactId,
+      copiedFromDocument: true,
       saveContact: false,
       description: src.description,
       customer,
@@ -429,7 +430,7 @@ export async function POST(
       duzp: today,
       dueDate,
       paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
-      bankAccountSource: isStoredBankAccountSource(src.bankAccountSource) ? src.bankAccountSource : null,
+      bankAccountSource: trustedBankAccountSource(src),
       bankAccountNumber: bank.accountNumber,
       bankIban: bank.iban,
       bankSwift: bank.swift,

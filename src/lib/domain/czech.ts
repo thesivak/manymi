@@ -702,6 +702,15 @@ export function extractVariableSymbol(invoiceNumber: string, docType?: string): 
   return digits.slice(0, 10);
 }
 
+/**
+ * Je uložený variabilní symbol automatický? Prázdný, nebo odvozený z čísla téhož dokladu. Jiný VS
+ * někdo zadal (v aplikaci, přes MCP, z importu) a změna čísla ho nesmí přepsat.
+ */
+export function isAutomaticVariableSymbol(variableSymbol: string, number: string, docType?: string): boolean {
+  const vs = variableSymbol.trim();
+  return !vs || vs === extractVariableSymbol(number, docType) || vs === extractVariableSymbol(number);
+}
+
 const PRAGUE_DATE = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Prague",
   year: "numeric",

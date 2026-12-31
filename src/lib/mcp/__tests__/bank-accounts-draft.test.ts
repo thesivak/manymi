@@ -76,11 +76,11 @@ describe("výběr bankovního účtu (bez DB)", () => {
     expect(pickBankAccountForCurrency([], "EUR")).toEqual({ account: null, selection: "none" });
   });
 
-  it("výchozí účet odběratele má přednost, ale jen v měně dokladu", () => {
+  it("výchozí účet odběratele má přednost, i když je v jiné měně než doklad", () => {
     expect(pickBankAccountForCurrency(ACCOUNTS, "EUR", "revolut")).toMatchObject({ account: { id: "revolut" }, selection: "contact" });
     expect(pickBankAccountForCurrency(ACCOUNTS, "CZK", "kb")).toMatchObject({ account: { id: "kb" }, selection: "contact" });
-    // EUR účet odběratele na CZK dokladu se nepoužije → výchozí účet firmy
-    expect(pickBankAccountForCurrency(ACCOUNTS, "CZK", "cs-eur")).toMatchObject({ account: { id: "cs-czk" }, selection: "default" });
+    // Priorita: odběratel > měna dokladu > výchozí; na rozdíl měn volající upozorní.
+    expect(pickBankAccountForCurrency(ACCOUNTS, "CZK", "cs-eur")).toMatchObject({ account: { id: "cs-eur" }, selection: "contact" });
     // Smazaný / cizí účet odběratele → další pravidlo
     expect(pickBankAccountForCurrency(ACCOUNTS, "EUR", "smazany")).toMatchObject({ account: { id: "cs-eur" }, selection: "currency" });
   });
@@ -382,9 +382,10 @@ describe.skipIf(!localTestDbEnabled())("bankovní účet a úprava konceptu pře
       contactId: zapfloor.id, currency: "EUR", bankAccount: "LT773250083165402880", vatRegime: "eu_service_rc", items,
     });
     expect(explicit).toMatchObject({ currencySource: "explicit", bankAccountSelection: "explicit", bankAccount: { id: acc.revolut } });
-    // CZK faktura pro odběratele s EUR účtem: EUR účet se nepoužije, platí výchozí účet firmy
+    // Výslovná CZK u odběratele s EUR účtem: jeho účet má přednost, výsledek na rozdíl měn upozorní
     const czkForZap = await ok(a, "create_invoice", { contactId: zapfloor.id, currency: "CZK", vatRegime: "eu_service_rc", items });
-    expect(czkForZap).toMatchObject({ currency: "CZK", bankAccountSelection: "default", bankAccount: { id: acc["cs-czk"] } });
+    expect(czkForZap).toMatchObject({ currency: "CZK", bankAccountSelection: "contact", bankAccount: { id: acc["cs-eur"] } });
+    expect(czkForZap.warnings.join(" ")).toMatch(/je v měně EUR, doklad v CZK.*výchozí účet odběratele/);
     // Cizí contactId
     const foreign = await ok(b, "create_contact", { name: "Cizí s.r.o." });
     expect(await fail(a, "create_invoice", { contactId: foreign.contact.id, items })).toMatch(/contactId.*nebyl/);
@@ -403,9 +404,10 @@ describe.skipIf(!localTestDbEnabled())("bankovní účet a úprava konceptu pře
     const toCzk = await ok(a, "update_invoice_draft", { invoiceId: inv.id, currency: "CZK" });
     expect(toCzk).toMatchObject({
       currency: "CZK", exchangeRate: "1", total: 5850, totalCzk: 5850,
-      bankAccountSelection: "default", bank: { accountNumber: "6755816339/0800" },
+      bankAccountSelection: "contact", bank: { accountNumber: "2217426263/0800" },
     });
-    expect(toCzk.spaydString).toMatch(/^SPD\*1\.0\*ACC:CZ2808000000006755816339\*AM:5850\.00\*CC:CZK/);
+    expect(toCzk.warnings.join(" ")).toMatch(/je v měně EUR, doklad v CZK/);
+    expect(toCzk.spaydString).toMatch(/^SPD\*1\.0\*ACC:CZ3108000000002217426263\*AM:5850\.00\*CC:CZK/);
     const backToEur = await ok(a, "update_invoice_draft", { invoiceId: inv.id, currency: "EUR" });
     expect(backToEur).toMatchObject({
       currency: "EUR", exchangeRate: "24.490", total: 5850, totalCzk: 143266.5,

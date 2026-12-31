@@ -42,11 +42,13 @@ import {
   bankAccountSummary,
   LIST_BANK_ACCOUNTS_TOOL,
   listBankAccounts,
+  loadCompanyBankAccounts,
   optionalBankAccountArg,
   resolveDocumentBankAccount,
 } from "./bank-accounts";
 import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
 import { CONTACT_TOOL_HANDLERS, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
+import { contactAccountCurrency } from "@/lib/domain/bank-account-choice";
 import { normalizeCurrencyCode, resolveDocumentCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 
 const VAT_REGIMES = [
@@ -211,7 +213,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     description:
       "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR. " +
       "Odběratel: contactId z list_contacts (údaje se převezmou z adresáře, zadaná customer* pole je přepíší), jinak customerName / customerIco; doklad se naváže i na kontakt se shodným IČO nebo DIČ. " +
-      "Měna: currency > výchozí měna odběratele > CZK. " +
+      "Měna: currency > výchozí měna odběratele (jinak měna jeho výchozího účtu) > výchozí měna firmy > CZK. " +
       `Bankovní účet: bankAccount (účty firmy vypíše list_bank_accounts); bez něj platí pořadí ${BANK_ACCOUNT_PRIORITY_TEXT}. ` +
       "Splatnost a sleva bez zadání převezmou výchozí hodnoty odběratele. Odpověď vrací contactId, currencySource (explicit / contact / default), bankAccount a bankAccountSelection (explicit / contact / currency / default / none). " +
       "Koncept lze později upravit nástrojem update_invoice_draft. " +
@@ -266,7 +268,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         currency: {
           type: "string",
           description:
-            "Kód měny: CZK nebo měna kurzovního lístku ČNB (výchozí: výchozí měna odběratele, jinak výchozí měna firmy, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
+            "Kód měny: CZK nebo měna kurzovního lístku ČNB (výchozí: výchozí měna odběratele, jinak měna jeho výchozího účtu, jinak výchozí měna firmy, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
         },
         orderNumber: { type: "string", description: "Číslo objednávky." },
         bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
@@ -915,6 +917,9 @@ async function executeMcpTool(
       const { currency, source: resolvedCurrencySource } = resolveDocumentCurrency({
         explicit: typeof args.currency === "string" ? args.currency : null,
         contactDefault: contact?.defaultCurrency,
+        contactAccountCurrency: contact?.defaultBankAccountId
+          ? contactAccountCurrency(await loadCompanyBankAccounts(company.id), contact.defaultBankAccountId)
+          : null,
         companyDefault: company.defaultCurrency,
       });
       const currencySource = resolvedCurrencySource === "explicit" || resolvedCurrencySource === "contact"
@@ -1008,7 +1013,7 @@ async function executeMcpTool(
       }
 
       // Výslovný účet (id / číslo / IBAN) > výchozí účet odběratele > účet v měně dokladu > výchozí účet firmy.
-      const { account: bank, selection: bankAccountSelection } = await resolveDocumentBankAccount(
+      const { account: bank, selection: bankAccountSelection, warnings: bankWarnings } = await resolveDocumentBankAccount(
         company,
         bankAccountArg,
         { currency, contactDefaultBankAccountId: contact?.defaultBankAccountId },
@@ -1079,7 +1084,7 @@ async function executeMcpTool(
         bankAccount: bank ? bankAccountSummary(bank) : null,
         bankAccountSelection,
         spaydString: result.spaydString,
-        warnings: result.warnings,
+        warnings: [...bankWarnings, ...result.warnings],
         pdfPath: `/api/invoices/${result.id}/pdf`,
       };
     }

@@ -13,8 +13,8 @@ export class ContactDefaultsError extends Error {
 
 /**
  * Ověří výchozí měnu a účet odběratele (webové API i MCP). Vrací jen zadaná pole; `null` pole
- * vymaže. Účet musí patřit firmě a, je-li zadaná i měna, být v té měně (jinak by se na dokladu
- * v měně odběratele nikdy nepoužil).
+ * vymaže. Účet musí patřit firmě a, je-li zadaná i měna, být v té měně. Samotný účet bez měny
+ * určuje i měnu nových dokladů (`resolveDocumentCurrency`).
  */
 export async function resolveContactDefaults(
   companyId: string,

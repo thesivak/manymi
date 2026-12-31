@@ -34,7 +34,11 @@ import {
   type LineTaxCategory,
   type VatRegime,
 } from "@/lib/domain/tax";
-import { effectiveBankAccountSource, findAccountForSnapshot } from "@/lib/domain/bank-account-choice";
+import {
+  effectiveBankAccountSource,
+  findAccountForSnapshot,
+  trustedBankAccountSource,
+} from "@/lib/domain/bank-account-choice";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 import { effectiveQuoteStatus } from "@/lib/pdf/invoice-pdf-loader";
@@ -196,7 +200,7 @@ export default async function InvoiceDetailPage({
           .filter((v): v is string => Boolean(v)),
       ),
     ];
-    const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows] = await Promise.all([
+    const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows, relatedDocs] = await Promise.all([
       db
         .select()
         .from(contacts)
@@ -231,12 +235,23 @@ export default async function InvoiceDetailPage({
               and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
             )
         : Promise.resolve([]),
+      inv.relatedDocumentId
+        ? db
+            .select({ docType: invoices.docType })
+            .from(invoices)
+            .where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.id, inv.relatedDocumentId)))
+        : Promise.resolve([]),
     ]);
+    // Stejné pravidlo jako updateOrIssueDraft: vazba na nabídku měnu nezamyká.
+    const currencyLocked =
+      advanceDeductions.length > 0 ||
+      inv.proformaDeductionMinor > 0 ||
+      relatedDocs.some((d) => d.docType !== "quote");
     const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
     const currentBankAccount = findAccountForSnapshot(bankRows, bank);
     const linkedContact = inv.contactId ? contactRows.find((c) => c.id === inv.contactId) : undefined;
     const bankSource = effectiveBankAccountSource(bankRows, {
-      stored: inv.bankAccountSource,
+      stored: trustedBankAccountSource(inv),
       currentAccountId: currentBankAccount?.id,
       currency: inv.currency,
       contactDefaultBankAccountId: linkedContact?.defaultBankAccountId,
@@ -247,6 +262,8 @@ export default async function InvoiceDetailPage({
         mode="edit"
         companyDefaultCurrency={ctx.activeCompany.defaultCurrency || "CZK"}
         invoiceId={inv.id}
+        updatedAt={inv.updatedAt}
+        currencyLocked={currencyLocked}
         supplier={supplier}
         contacts={contactRows}
         bankAccounts={bankRows}

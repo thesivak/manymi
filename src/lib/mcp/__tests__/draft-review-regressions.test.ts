@@ -209,7 +209,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44 proti izolovanému Postgre
     expect((await row(explicit.id)).bankAccountSource).toBe("explicit");
     const kept = await ok(company, "update_invoice_draft", { invoiceId: explicit.id, currency: "EUR" });
     expect(kept).toMatchObject({ bankAccountSelection: "kept", bankAccountSource: "explicit", bank: { iban: "CZ5801000001234128040237" } });
-    expect(kept.warnings.join(" ")).toMatch(/zvolen výslovně, proto zůstává/);
+    expect(kept.warnings.join(" ")).toMatch(/zvolen výslovně\)\. Zůstává beze změny/);
     expect(kept).not.toHaveProperty("bankAccount");
 
     // Koncept z doby před uložením původu (NULL): automatický jen, pokud účet odpovídá pravidlu.

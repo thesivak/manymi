@@ -603,6 +603,8 @@ export const invoices = pgTable(
     bankSnapshotJson: text("bank_snapshot_json").notNull(),
     /** Původ účtu na dokladu: explicit | contact | currency | default (null = starší doklad). */
     bankAccountSource: text("bank_account_source"),
+    /** Otisk účtu (IBAN / číslo), ke kterému se `bank_account_source` zapsal; viz trustedBankAccountSource. */
+    bankAccountSourceRef: text("bank_account_source_ref"),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatTotalMinor: bigint("vat_total_minor", { mode: "number" }).notNull().default(0),
     roundingMinor: bigint("rounding_minor", { mode: "number" }).notNull().default(0),

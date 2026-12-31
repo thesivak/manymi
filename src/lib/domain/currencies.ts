@@ -59,18 +59,43 @@ export function unsupportedCurrencyMessage(raw: string): string {
   return `Měna ${shown} není podporovaná. Doklad lze vystavit v CZK nebo v měně kurzovního lístku ČNB: ${SUPPORTED_CURRENCIES.join(", ")}.`;
 }
 
+const CURRENCY_SYMBOLS: Partial<Record<SupportedCurrency, string>> = {
+  CZK: "Kč",
+  EUR: "€",
+  USD: "$",
+  GBP: "£",
+  PLN: "zł",
+  CHF: "Fr.",
+  HUF: "Ft",
+};
+
+/** Nabídka měn pro výběry v UI; aktuální hodnota mimo seznam (starší data) zůstane v nabídce. */
+export function currencyOptions(current?: string | null): Array<{ code: string; label: string }> {
+  const options: Array<{ code: string; label: string }> = SUPPORTED_CURRENCIES.map((code) => ({
+    code,
+    label: CURRENCY_SYMBOLS[code] ? `${code} (${CURRENCY_SYMBOLS[code]})` : code,
+  }));
+  const cur = (current ?? "").trim().toUpperCase();
+  return !cur || SUPPORTED.has(cur) ? options : [...options, { code: cur, label: cur }];
+}
+
 /**
- * Měna nového dokladu bez výslovné volby: výchozí měna odběratele > výchozí měna firmy > CZK.
+ * Měna nového dokladu bez výslovné volby: výchozí měna odběratele (jinak měna jeho výchozího
+ * účtu) > výchozí měna firmy > CZK.
  * Stejné pravidlo používá stránka nové faktury, editor (po změně odběratele) i MCP create_invoice.
  */
 export function resolveDocumentCurrency(params: {
   explicit?: string | null;
   contactDefault?: string | null;
+  /** Měna výchozího účtu odběratele; použije se, když odběratel nemá výchozí měnu. */
+  contactAccountCurrency?: string | null;
   companyDefault?: string | null;
 }): { currency: SupportedCurrency; source: "explicit" | "contact" | "company" | "fallback" } {
   const explicit = params.explicit ? normalizeCurrencyCode(params.explicit) : null;
   if (explicit) return { currency: explicit, source: "explicit" };
-  const contact = params.contactDefault ? normalizeCurrencyCode(params.contactDefault) : null;
+  const contact =
+    (params.contactDefault ? normalizeCurrencyCode(params.contactDefault) : null) ??
+    (params.contactAccountCurrency ? normalizeCurrencyCode(params.contactAccountCurrency) : null);
   if (contact) return { currency: contact, source: "contact" };
   const company = params.companyDefault ? normalizeCurrencyCode(params.companyDefault) : null;
   if (company) return { currency: company, source: "company" };

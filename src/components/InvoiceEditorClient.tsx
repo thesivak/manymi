@@ -12,6 +12,7 @@ import {
   daysBetweenIso,
   extractVariableSymbol,
   formatIban,
+  isAutomaticVariableSymbol,
   validateDic,
   validateIco,
 } from "@/lib/domain/czech";
@@ -51,8 +52,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Hint } from "@/components/ui/tooltip";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
-import { chooseDocumentBankAccount, type StoredBankAccountSource } from "@/lib/domain/bank-account-choice";
-import { resolveDocumentCurrency } from "@/lib/domain/currencies";
+import {
+  bankCurrencyMismatch,
+  chooseDocumentBankAccount,
+  contactAccountCurrency,
+  type StoredBankAccountSource,
+} from "@/lib/domain/bank-account-choice";
+import { contactIdentityConflict, sameIdentifiers } from "@/lib/domain/contact-identity";
+import { currencyOptions, resolveDocumentCurrency } from "@/lib/domain/currencies";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface ContactOption {
@@ -84,16 +91,6 @@ interface BankOption {
   isDefault: boolean;
   createdAt?: string;
 }
-
-const BASE_CURRENCIES: Array<{ code: string; label: string }> = [
-  { code: "CZK", label: "CZK (Kč)" },
-  { code: "EUR", label: "EUR (€)" },
-  { code: "USD", label: "USD ($)" },
-  { code: "GBP", label: "GBP (£)" },
-  { code: "PLN", label: "PLN (zł)" },
-  { code: "CHF", label: "CHF (Fr.)" },
-  { code: "HUF", label: "HUF (Ft)" },
-];
 
 interface SequenceOption {
   id: string;
@@ -132,6 +129,10 @@ interface EditableItem {
 export interface InvoiceEditorProps {
   mode: "create" | "edit";
   invoiceId?: string;
+  /** `updatedAt` načteného konceptu; uložení nad jinou revizí server odmítne (409). */
+  updatedAt?: string;
+  /** Doklad navázaný na zálohu nebo opravovaný doklad: měna se nemění. */
+  currencyLocked?: boolean;
   supplier: PartySnapshot;
   /** Výchozí měna firmy (Nastavení); použije se, když vybraný odběratel výchozí měnu nemá. */
   companyDefaultCurrency?: string;
@@ -233,6 +234,8 @@ const EU_PREFIX_COUNTRY: Record<string, string> = {
 export function InvoiceEditorClient({
   mode,
   invoiceId,
+  updatedAt,
+  currencyLocked = false,
   supplier,
   companyDefaultCurrency = "CZK",
   contacts,
@@ -248,6 +251,9 @@ export function InvoiceEditorClient({
       : `inv-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
   const submitLockRef = useRef(false);
+  // Revize, ze které vychází stav formuláře. Drží se z načtení: obnovení stránky na pozadí změní
+  // props, ale ne rozepsaný formulář.
+  const [loadedUpdatedAt] = useState(updatedAt);
   const supplierVatStatus = normalizeCompanyVatStatus(supplier.vatStatus, supplier.vatPayer);
   const [docType, setDocType] = useState<SalesDocType>(initialData.docType ?? "invoice");
   const [currency, setCurrency] = useState((initialData.currency || "CZK").trim().toUpperCase());
@@ -310,6 +316,15 @@ export function InvoiceEditorClient({
   const [deletingDraft, setDeletingDraft] = useState(false);
   const [contactId, setContactId] = useState(initialData.contactId);
   const [customer, setCustomer] = useState<PartySnapshot>(initialData.customer);
+  // Vazba na kontakt platí, jen dokud mu údaje odběratele neodporují: ručně změněné IČO / DIČ ji
+  // zruší, vrácení původních údajů obnoví. Beze změny identifikátorů zůstává uložená vazba.
+  const linkedContact = useMemo(() => {
+    const found = contactId ? contacts.find((c) => c.id === contactId) : undefined;
+    if (!found) return undefined;
+    const untouched = contactId === initialData.contactId && sameIdentifiers(customer, initialData.customer);
+    return untouched || !contactIdentityConflict(found, customer, contacts) ? found : undefined;
+  }, [contactId, contacts, customer, initialData.contactId, initialData.customer]);
+  const linkedContactId = linkedContact?.id ?? "";
   const [issueDate, setIssueDate] = useState(initialData.issueDate);
   const [duzp, setDuzp] = useState(initialData.duzp);
   const [dueDays, setDueDays] = useState<number>(initialData.dueDays);
@@ -329,7 +344,12 @@ export function InvoiceEditorClient({
   const [autoBankSource, setAutoBankSource] = useState<StoredBankAccountSource | null>(
     initialData.bankExplicit ? null : (initialData.bankAccountSource ?? null),
   );
-  const [vsTouched, setVsTouched] = useState(false);
+  // Uložený VS, který není odvozený z čísla konceptu (zadaný ručně, přes MCP, z importu), zůstává;
+  // předvyplněné budoucí číslo z řady ho nesmí přepsat.
+  const [vsTouched, setVsTouched] = useState(
+    mode === "edit" &&
+      !isAutomaticVariableSymbol(initialData.variableSymbol, initialData.number, initialData.docType ?? "invoice"),
+  );
   const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
   const [specificSymbol, setSpecificSymbol] = useState(initialData.specificSymbol ?? "");
@@ -396,14 +416,7 @@ export function InvoiceEditorClient({
   // § 36 odst. 5 ZDPH: zaokrouhlování na celé koruny pouze pro CZK (hotovost automaticky, jinak volitelně).
   const effectiveRound = currency === "CZK" ? (paymentMethod === "cash" ? true : roundToWhole) : false;
 
-  // Měna odběratele mimo základní nabídku (např. SEK) se v nabídce musí objevit.
-  const currencyOptions = useMemo(
-    () =>
-      BASE_CURRENCIES.some((c) => c.code === currency)
-        ? BASE_CURRENCIES
-        : [...BASE_CURRENCIES, { code: currency, label: currency }],
-    [currency],
-  );
+  const currencyChoices = useMemo(() => currencyOptions(currency), [currency]);
 
   // Nový doklad předvyplněný v cizí měně (výchozí měna odběratele nebo firmy) bez kurzu: načíst kurz ČNB k DUZP.
   useEffect(() => {
@@ -439,13 +452,10 @@ export function InvoiceEditorClient({
         // ID uložené položky se posílá zpět (server ho zachová); nové řádky (row-…) ID nemají.
         ...(mode === "edit" && !it.id.startsWith("row-") ? { id: it.id } : {}),
         description: it.description,
-        quantityMilli: Math.max(0, parseCzechQuantityToMilli(it.quantityStr)),
+        // Záporné hodnoty (jen dobropis) posuzuje server; tiché oříznutí na nulu by změnilo částku.
+        quantityMilli: parseCzechQuantityToMilli(it.quantityStr),
         unit: it.unit || "ks",
-        // Dobropis má záporné ceny; jinde záporná cena nedává smysl.
-        unitPriceMinor:
-          docType === "credit_note"
-            ? parseCzechAmountToMinor(it.unitPriceStr)
-            : Math.max(0, parseCzechAmountToMinor(it.unitPriceStr)),
+        unitPriceMinor: parseCzechAmountToMinor(it.unitPriceStr),
         priceType: it.priceType && priceType === initialPriceType ? it.priceType : priceType,
         catalogItemId: it.catalogItemId ?? null,
         vatRate: it.vatRate,
@@ -456,7 +466,7 @@ export function InvoiceEditorClient({
               : "standard"
             : defaultLineTaxCategoryForRegime(vatRegime, it.vatRate),
       })),
-    [items, priceType, docType, initialPriceType, vatRegime, mode],
+    [items, priceType, initialPriceType, vatRegime, mode],
   );
 
   const exchangeRateMilli = useMemo(
@@ -533,6 +543,11 @@ export function InvoiceEditorClient({
     () => bankIban || czechAccountToIban(bankAccountNumber),
     [bankIban, bankAccountNumber],
   );
+
+  const selectedBank = bankAccounts.find((b) => b.id === bankAccountId);
+  const bankCurrencyWarning = selectedBank
+    ? bankCurrencyMismatch(selectedBank, bankTouched ? "explicit" : (autoBankSource ?? "explicit"), currency)
+    : null;
 
   const effectiveVs = vsTouched
     ? variableSymbol
@@ -653,13 +668,9 @@ export function InvoiceEditorClient({
     if (account && account.id !== bankAccountId) applyBank(account.id);
   }
 
-  function selectedContactDefaultBank(): string | null {
-    return contacts.find((c) => c.id === contactId)?.defaultBankAccountId ?? null;
-  }
-
   async function handleCurrencyChange(nextCurrency: string) {
     setCurrencyTouched(true);
-    autoSelectBank(nextCurrency, selectedContactDefaultBank());
+    autoSelectBank(nextCurrency, linkedContact?.defaultBankAccountId);
     await applyCurrency(nextCurrency);
   }
 
@@ -690,7 +701,7 @@ export function InvoiceEditorClient({
       const res = await fetch("/api/tax-verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dic, contactId: contactId || undefined }),
+        body: JSON.stringify({ dic, contactId: linkedContactId || undefined }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -795,21 +806,37 @@ export function InvoiceEditorClient({
       setDueDays(found.defaultDueDays);
       setDueDate(addDaysIso(issueDate, found.defaultDueDays));
     }
-    // Výchozí měna a účet odběratele; ručně zvolené hodnoty na dokladu mají přednost.
-    // Navázaný doklad (vyúčtování zálohy, opravný doklad) musí zůstat v měně zdroje.
-    // Nezamčená měna se vyhodnotí znovu: výchozí odběratele > výchozí měna firmy (stejně jako
-    // nová faktura na serveru a MCP create_invoice), takže po přepnutí z eurového odběratele
-    // na odběratele bez preference se vrátí měna firmy.
-    const currencyLocked =
-      currencyTouched || Boolean(initialData.relatedDocumentId) || advanceDeductions.length > 0;
-    const nextCurrency = currencyLocked
-      ? currency
-      : resolveDocumentCurrency({ contactDefault: found.defaultCurrency, companyDefault: companyDefaultCurrency })
-          .currency;
-    autoSelectBank(nextCurrency, found.defaultBankAccountId);
-    if (nextCurrency !== currency) void applyCurrency(nextCurrency);
+    applyContactDefaults(found);
     setAresStatus(null);
   }
+
+  /** Měna a účet podle odběratele; `undefined` = odběratel bez kontaktu (výchozí měna a účet firmy). */
+  function applyContactDefaults(contact: ContactOption | undefined) {
+    // Výchozí měna a účet odběratele; ručně zvolené hodnoty na dokladu mají přednost.
+    // Navázaný doklad (vyúčtování zálohy, opravný doklad) musí zůstat v měně zdroje.
+    // Nezamčená měna se vyhodnotí znovu: výchozí odběratele (jinak měna jeho účtu) > firmy (stejně jako
+    // nová faktura na serveru a MCP create_invoice), takže po přepnutí z eurového odběratele
+    // na odběratele bez preference se vrátí měna firmy.
+    const keepCurrency =
+      currencyTouched || currencyLocked || Boolean(initialData.relatedDocumentId) || advanceDeductions.length > 0;
+    const nextCurrency = keepCurrency
+      ? currency
+      : resolveDocumentCurrency({
+          contactDefault: contact?.defaultCurrency,
+          contactAccountCurrency: contactAccountCurrency(bankAccounts, contact?.defaultBankAccountId),
+          companyDefault: companyDefaultCurrency,
+        }).currency;
+    autoSelectBank(nextCurrency, contact?.defaultBankAccountId);
+    if (nextCurrency !== currency) void applyCurrency(nextCurrency);
+  }
+
+  // Zrušená nebo obnovená vazba (ruční změna IČO / DIČ, ARES) změní i automatickou měnu a účet.
+  const previousLinkedContactId = useRef(linkedContactId);
+  useEffect(() => {
+    if (previousLinkedContactId.current === linkedContactId) return;
+    previousLinkedContactId.current = linkedContactId;
+    applyContactDefaults(linkedContact);
+  }, [linkedContactId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function handleSelectBank(id: string) {
     setBankTouched(true);
@@ -911,11 +938,12 @@ export function InvoiceEditorClient({
         mode === "create" ? `${idempotencyKeyRef.current}:${action}` : undefined;
       const payload = {
         action: mode === "create" ? action : action === "issue" ? "issue" : "update",
+        ...(mode === "edit" && loadedUpdatedAt ? { expectedUpdatedAt: loadedUpdatedAt } : {}),
         docType,
         idempotencyKey: requestIdempotencyKey,
         sequenceId: sequenceId || null,
         number: number.trim(),
-        contactId: contactId || null,
+        contactId: linkedContactId || null,
         saveContact: true,
         customer,
         issueDate,
@@ -1158,7 +1186,7 @@ export function InvoiceEditorClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="contact-picker">Vybrat z adresáře (volitelné)</Label>
                   <Select
-                    value={contactId || NONE}
+                    value={linkedContactId || NONE}
                     onValueChange={(v) => handleSelectContact(v === NONE ? "" : v)}
                   >
                     <SelectTrigger id="contact-picker">
@@ -1388,12 +1416,16 @@ export function InvoiceEditorClient({
                 )}
                 <div className="space-y-1.5">
                   <Label htmlFor="inv-currency">Měna (kurz ČNB k DUZP)</Label>
-                  <Select value={currency} onValueChange={(v) => void handleCurrencyChange(v)}>
+                  <Select
+                    value={currency}
+                    onValueChange={(v) => void handleCurrencyChange(v)}
+                    disabled={currencyLocked || Boolean(initialData.relatedDocumentId)}
+                  >
                     <SelectTrigger id="inv-currency" className="num">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {currencyOptions.map((c) => (
+                      {currencyChoices.map((c) => (
                         <SelectItem key={c.code} value={c.code}>
                           {c.label}
                         </SelectItem>
@@ -1722,6 +1754,9 @@ export function InvoiceEditorClient({
                         ))}
                       </SelectContent>
                     </Select>
+                    {bankCurrencyWarning && (
+                      <p className="text-xs text-muted-foreground">{bankCurrencyWarning}</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-1.5">

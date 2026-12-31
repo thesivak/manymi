@@ -68,6 +68,8 @@ const patchSchema = z.object({
     .optional()
     .default("update"),
   reason: z.string().trim().optional(),
+  /** `updatedAt` dokladu, ze kterého editor vychází; jiná uložená revize = 409. */
+  expectedUpdatedAt: z.string().trim().min(1).optional(),
   sequenceId: z.string().nullable().optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   printLanguage: z.enum(["cs", "en"]).optional(),
@@ -288,6 +290,7 @@ export async function PATCH(
     const updated = await updateOrIssueDraft({
       company: ctx.activeCompany,
       existing,
+      expectedUpdatedAt: input.expectedUpdatedAt,
       actorUserId: ctx.userId,
       actorLabel: ctx.userEmail || "web",
       action: input.action === "issue" ? "issue" : "update",

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
+import { currencyOptions } from "@/lib/domain/currencies";
 import { validateIco } from "@/lib/domain/czech";
 import { formatCzk, formatDateCz } from "@/lib/domain/money";
 import { Badge } from "@/components/ui/badge";
@@ -96,7 +97,6 @@ export interface ContactBankOption {
 
 /** Radix Select nepovoluje prázdnou hodnotu — „bez výchozí hodnoty“ mapujeme na sentinel. */
 const NONE = "__none__";
-const CURRENCY_CHOICES = ["CZK", "EUR", "USD", "GBP", "PLN", "CHF", "HUF"];
 
 const EMPTY_FORM = {
   id: "",
@@ -477,7 +477,7 @@ export function ContactsClient({
                       const cur = v === NONE ? "" : v;
                       setForm((p) => {
                         const acc = bankAccounts.find((b) => b.id === p.defaultBankAccountId);
-                        // Účet v jiné měně by se na dokladu v měně odběratele nepoužil — zrušíme ho.
+                        // Účet musí být ve výchozí měně odběratele (hlídá i server) — jiný zrušíme.
                         const keepAcc = !cur || !acc || acc.currency.toUpperCase() === cur;
                         return { ...p, defaultCurrency: cur, defaultBankAccountId: keepAcc ? p.defaultBankAccountId : "" };
                       });
@@ -487,10 +487,10 @@ export function ContactsClient({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value={NONE}>Podle firmy (bez výchozí měny)</SelectItem>
-                      {[...new Set([...CURRENCY_CHOICES, ...(form.defaultCurrency ? [form.defaultCurrency] : [])])].map((c) => (
-                        <SelectItem key={c} value={c}>
-                          {c}
+                      <SelectItem value={NONE}>Podle účtu, jinak podle firmy</SelectItem>
+                      {currencyOptions(form.defaultCurrency).map((c) => (
+                        <SelectItem key={c.code} value={c.code}>
+                          {c.label}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -520,7 +520,7 @@ export function ContactsClient({
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Nová faktura pro tohoto odběratele převezme výchozí měnu a účet; na faktuře je lze vždy ručně změnit.
+                Nová faktura pro tohoto odběratele převezme výchozí měnu a účet. Bez výchozí měny se použije měna účtu. Na faktuře je lze vždy ručně změnit.
               </p>
 
               <div className="flex items-center gap-3 pt-2">
