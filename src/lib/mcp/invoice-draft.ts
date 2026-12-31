@@ -5,6 +5,7 @@ import { addDaysIso, isRealIsoDate } from "@/lib/domain/czech";
 import { updateOrIssueDraft } from "@/lib/domain/documents";
 import { formatCzk, resolveStoredCzkMinor, type PriceType, type SalesDocType } from "@/lib/domain/money";
 import type { LineTaxCategory } from "@/lib/domain/tax";
+import { describeVatClassifications, SALES_VAT_CLASSIFICATIONS } from "@/lib/domain/vat-classification";
 import {
   bankCurrencyMismatch,
   chooseDocumentBankAccount,
@@ -26,6 +27,7 @@ import {
   type BankAccountSelection,
 } from "./bank-accounts";
 import { parseLanguageArg } from "./contacts";
+import { parseSalesVatClassification } from "./vat-classification";
 import type { McpToolContext, McpToolDef } from "./server";
 
 const DOC_TYPES = [
@@ -54,7 +56,7 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
     "u EUR se QR platba tvoří podle EPC/SEPA, které pole pro VS nemá, proto obsahuje číslo dokladu v textu platby), constantSymbol (max. 4 číslice), specificSymbol (max. 10 číslic), " +
     "language (cs / en: jazyk PDF a zákonných textů dokladu; částky, měna, účet, symboly ani texty položek se nezmění), " +
     "orderNumber, noteBefore, noteAfter, internalNote, dueDate (YYYY-MM-DD) nebo dueDays (od data vystavení), discountPercent, showQr " +
-    "a items: úpravy existujících položek podle id (z get_invoice, doporučeno) nebo index (0 = první) — description, quantity, unit, unitPrice (v měně dokladu). " +
+    "a items: úpravy existujících položek podle id (z get_invoice, doporučeno) nebo index (0 = první) — description, quantity, unit, unitPrice (v měně dokladu), vatClassification (členění DPH, null = podle režimu). " +
     "Volitelné expectedUpdatedAt (z get_invoice) odmítne úpravu, pokud se koncept mezitím změnil. " +
     "Záporné množství nebo cena jsou povolené jen na dobropisu (ne obojí na jedné položce). Doklad navázaný na zálohu nebo opravovaný doklad musí zůstat v jeho měně. " +
     "Úprava bez změny měny a DUZP ponechá uložený kurz. Úprava, která nemění výpočet (texty, účet, symboly, splatnost), ponechá uložené částky a položky a jen obnoví QR platbu; " +
@@ -100,6 +102,11 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
             quantity: { type: "number", description: "Množství (kladné; záporné smí být jen na dobropisu)." },
             unit: { type: "string", description: "Měrná jednotka (ks, hod, den…)." },
             unitPrice: { type: "number", description: "Jednotková cena v měně dokladu (stejný typ ceny bez/s DPH jako položka); nezáporná, záporná smí být jen na dobropisu." },
+            vatClassification: {
+              type: ["string", "null"],
+              enum: [...SALES_VAT_CLASSIFICATIONS.map((c) => c.code), null],
+              description: `Členění DPH (jen plátce a identifikovaná osoba); null = určit při vystavení podle režimu. Kódy: ${describeVatClassifications("sale")}.`,
+            },
           },
           additionalProperties: false,
         },
@@ -127,7 +134,7 @@ const CHANGE_KEYS = [
   "showQr",
   "items",
 ] as const;
-const ITEM_KEYS = new Set(["id", "index", "description", "quantity", "unit", "unitPrice"]);
+const ITEM_KEYS = new Set(["id", "index", "description", "quantity", "unit", "unitPrice", "vatClassification"]);
 
 function text(args: Record<string, unknown>, key: string, max: number): string | undefined {
   const v = args[key];
@@ -154,9 +161,10 @@ interface ItemPatch {
   quantityMilli?: number;
   unit?: string;
   unitPriceMinor?: number;
+  vatClassification?: string | null;
 }
 
-function parseItemPatches(raw: unknown): ItemPatch[] | undefined {
+function parseItemPatches(company: Company, raw: unknown): ItemPatch[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new Error("Argument items musí být neprázdné pole úprav položek ({ index, … }).");
@@ -222,8 +230,11 @@ function parseItemPatches(raw: unknown): ItemPatch[] | undefined {
       }
       patch.unitPriceMinor = minor;
     }
+    if (it.vatClassification !== undefined) {
+      patch.vatClassification = parseSalesVatClassification(company, it.vatClassification, label);
+    }
     if (Object.keys(patch).length === 1) {
-      throw new Error(`${label}: zadejte alespoň jedno z description, quantity, unit, unitPrice.`);
+      throw new Error(`${label}: zadejte alespoň jedno z description, quantity, unit, unitPrice, vatClassification.`);
     }
     return patch;
   });
@@ -318,7 +329,7 @@ export async function updateInvoiceDraft(
   if (args.showQr !== undefined && typeof args.showQr !== "boolean") {
     throw new Error("Argument showQr musí být true nebo false.");
   }
-  const itemPatches = parseItemPatches(args.items);
+  const itemPatches = parseItemPatches(company, args.items);
   const changed = CHANGE_KEYS.filter((k) => args[k] !== undefined);
   if (changed.length === 0) {
     throw new Error(`Zadejte alespoň jednu změnu: ${CHANGE_KEYS.join(", ")}.`);
@@ -439,6 +450,7 @@ export async function updateInvoiceDraft(
         vatRate: it.vatRate,
         taxCategory: (it.taxCategory as LineTaxCategory) || undefined,
         pdpCode: it.pdpCode,
+        vatClassification: p?.vatClassification !== undefined ? p.vatClassification : it.vatClassification,
       };
     });
   }
@@ -540,6 +552,7 @@ function draftSummary(
       unit: it.unit,
       unitPrice: it.unitPriceMinor / 100,
       vatRate: it.vatRate,
+      vatClassification: it.vatClassification,
       subtotal: it.subtotalMinor / 100,
       total: it.totalMinor / 100,
     })),

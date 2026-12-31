@@ -22,7 +22,10 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
   const withPattern = (dump: Awaited<ReturnType<typeof dumpTables>>) => ({
     ...dump,
     // Migrace 36: anglické znění zápisu v rejstříku je u existujících firem NULL.
-    companies: (dump.companies ?? []).map((row) => ({ ...row, registry_note_en: null })),
+    companies: (dump.companies ?? []).map((row) => ({ ...row, registry_note_en: null, pohoda_vat_map_json: null })),
+    // Migrace 39: členění DPH je u existujících položek neurčené, nic se nedopočítává.
+    invoice_items: (dump.invoice_items ?? []).map((row) => ({ ...row, vat_classification: null })),
+    catalog_items: (dump.catalog_items ?? []).map((row) => ({ ...row, vat_classification: null })),
     number_sequences: dump.number_sequences.map((row) => ({ ...row, pattern: "yyyy-n" })),
     contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null, default_language: null })),
     // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.
@@ -69,6 +72,39 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
     for (const stmt of BOOTSTRAP_STATEMENTS) await v29.sql.unsafe(stmt);
     const [huf] = await v29.sql`SELECT total_czk_minor FROM invoices WHERE id = 'huf'`;
     expect(Number(huf.total_czk_minor)).toBe(65_980);
+  });
+
+  // Stav databáze před členěním DPH: bez sloupců a bez záznamu verze 39.
+  const undoVatClassification = async () => {
+    await v29.sql.unsafe(`ALTER TABLE invoice_items DROP COLUMN vat_classification;
+      ALTER TABLE catalog_items DROP COLUMN vat_classification;
+      ALTER TABLE companies DROP COLUMN pohoda_vat_map_json;
+      DELETE FROM manymi_schema_meta WHERE version >= 38`);
+  };
+
+  it.each([37, 38])("upgrade z verze %i přidá členění DPH a data nezmění", async (from) => {
+    await ensureDatabaseReady();
+    const migrated = await dumpTables(v29.sql);
+    await undoVatClassification();
+    if (from === 38) await v29.sql`INSERT INTO manymi_schema_meta VALUES (38, '2026-12-30')`;
+
+    simulateColdStart();
+    await ensureDatabaseReady();
+    expect(await versions()).toContain(39);
+    expect(await dumpTables(v29.sql)).toEqual(migrated);
+  });
+
+  it("nižší verze, která se do kódu dostala až po vyšší, se doplní a nepřeskočí", async () => {
+    await ensureDatabaseReady();
+    const migrated = await dumpTables(v29.sql);
+    // Databáze už má nejvyšší verzi, ale chybí jí starší (sloučení větví v opačném pořadí).
+    await v29.sql.unsafe("ALTER TABLE invoices DROP COLUMN settlement_note; DELETE FROM manymi_schema_meta WHERE version = 37");
+    expect(await versions()).toContain(SCHEMA_VERSION);
+
+    simulateColdStart();
+    await ensureDatabaseReady();
+    expect(await versions()).toEqual([4, 6, 8, 10, 12, 28, 29, ...DELTAS]);
+    expect(await dumpTables(v29.sql)).toEqual(migrated);
   });
 
   it("vada, na které by spadl historický bootstrap, migraci neblokuje", async () => {

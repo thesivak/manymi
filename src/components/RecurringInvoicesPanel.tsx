@@ -89,6 +89,8 @@ interface RecurringItemDraft {
   unitPriceCzk: string;
   priceType: PriceType;
   vatRate: number;
+  /** Ručně zvolené členění DPH převzaté z ceníku nebo dokladu; formulář ho jen zachová. */
+  vatClassification?: string | null;
   catalogItemId?: string | null;
 }
 
@@ -345,6 +347,7 @@ export function RecurringInvoicesPanel({
       unitPriceMinor: number;
       priceType?: PriceType;
       vatRate: number;
+      vatClassification?: string | null;
       catalogItemId?: string | null;
     }>;
     const tags = (JSON.parse(r.tagsJson || "[]") as string[]) || [];
@@ -399,6 +402,7 @@ export function RecurringInvoicesPanel({
               unitPriceCzk: String((it.unitPriceMinor || 0) / 100).replace(".", ","),
               priceType: (it.priceType as PriceType) || "without_vat",
               vatRate: it.vatRate ?? (company.vatPayer ? 21 : 0),
+              vatClassification: it.vatClassification ?? null,
               catalogItemId: it.catalogItemId ?? null,
             }))
           : [createEmptyItem(company.vatPayer)],
@@ -421,6 +425,7 @@ export function RecurringInvoicesPanel({
         unitPriceMinor: parseCzechAmountToMinor(it.unitPriceCzk),
         priceType: it.priceType,
         vatRate: form.vatMode === "non_vat" || form.vatMode === "reverse_charge" ? 0 : it.vatRate,
+        vatClassification: it.vatClassification ?? null,
         catalogItemId: it.catalogItemId ?? null,
       }));
     if (validItems.length === 0) {
@@ -1277,6 +1282,7 @@ export function RecurringInvoicesPanel({
                                 unitPriceCzk: String(found.unitPriceMinor / 100).replace(".", ","),
                                 priceType: (found.priceType as PriceType) || "without_vat",
                                 vatRate: found.vatRate,
+                                vatClassification: found.vatClassification,
                                 catalogItemId: found.id,
                               },
                             ],

@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultSalesVatClassification, usesVatClassification } from "@/lib/domain/vat-classification";
+import { isUnusualClassification, VatClassificationSelect } from "@/components/VatClassificationSelect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -138,6 +140,7 @@ interface CatalogOption {
   currency?: string;
   priceType: string;
   vatRate: number;
+  vatClassification?: string | null;
 }
 
 interface EditableItem {
@@ -149,6 +152,8 @@ interface EditableItem {
   vatRate: number;
   taxCategory?: LineTaxCategory;
   pdpCode?: string;
+  /** Ručně zvolené členění DPH; null = určí se podle režimu při vystavení. */
+  vatClassification?: string | null;
   catalogItemId?: string | null;
   /** Režim ceny načtený z uloženého řádku (např. z importu); zachová se, dokud uživatel nezmění režim dokladu. */
   priceType?: PriceType;
@@ -569,6 +574,9 @@ export function InvoiceEditorClient({
     return filtered;
   }, [sequences, docType]);
 
+  /** Neplátce členění nemá; u dokladu bez DPH se nevyplňuje. */
+  const showVatClassification = usesVatClassification(supplierVatStatus) && vatRegime !== "non_vat";
+
   const parsedItems = useMemo(
     () =>
       calculationItems(items, priceType, priceType === initialPriceType, vatRegime).map((calc, i) => ({
@@ -935,6 +943,7 @@ export function InvoiceEditorClient({
         unit: cat.unit,
         unitPriceStr: String((cat.unitPriceMinor / 100).toFixed(2)).replace(".", ","),
         vatRate: supplier.vatPayer ? cat.vatRate : 0,
+        vatClassification: cat.vatClassification ?? null,
         catalogItemId: cat.id,
       };
       return isFirstEmpty ? [nextRow] : [...prev, nextRow];
@@ -1079,7 +1088,10 @@ export function InvoiceEditorClient({
       setFormError("Vyplňte odběratele (nebo jej načtěte podle IČO z ARES).", action);
       return;
     }
-    const validItems = parsedItems.filter((it) => it.description.trim().length > 0);
+    const validItems = parsedItems.map((it, i) => ({
+      ...it,
+      vatClassification: showVatClassification ? (items[i]!.vatClassification ?? null) : null,
+    })).filter((it) => it.description.trim().length > 0);
     if (validItems.length === 0) {
       setFormError("Vyplňte popis alespoň jedné položky faktury.", action);
       return;
@@ -2228,6 +2240,35 @@ export function InvoiceEditorClient({
                             </SelectItem>
                           </SelectContent>
                         </Select>
+                      </div>
+                    )}
+
+                    {showVatClassification && (
+                      <div className="space-y-1 pt-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground whitespace-nowrap">Členění DPH:</span>
+                          <VatClassificationSelect
+                            direction="sale"
+                            vatRegime={vatRegime}
+                            value={item.vatClassification ?? null}
+                            emptyLabel={`Podle režimu (${
+                              defaultSalesVatClassification({
+                                vatStatus: supplierVatStatus,
+                                vatRegime,
+                                taxCategory: parsedItems[idx]!.taxCategory,
+                                vatRate: item.vatRate,
+                              }) ?? "neurčeno"
+                            })`}
+                            ariaLabel={`Členění DPH položky ${idx + 1}`}
+                            className="h-8 min-w-0 text-xs"
+                            onChange={(code) => updateItem(item.id, { vatClassification: code })}
+                          />
+                        </div>
+                        {isUnusualClassification("sale", item.vatClassification, vatRegime) && (
+                          <p className="text-xs text-muted-foreground">
+                            Kód není pro režim DPH tohoto dokladu obvyklý. Ověřte ho s účetní.
+                          </p>
+                        )}
                       </div>
                     )}
                   </Card>

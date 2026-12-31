@@ -70,7 +70,7 @@ describe.skipIf(!localTestDbEnabled())("REST /api/purchases proti izolovanému P
     });
     expect(JSON.parse(row.supplierSnapshotJson)).toEqual({ ...body.supplier, name: "Dodavatel s.r.o." });
     expect(JSON.parse(row.itemsJson)).toEqual([
-      { description: "Hosting", quantityMilli: 1000, unit: "ks", unitPriceMinor: 100_000, vatRate: 21 },
+      { description: "Hosting", quantityMilli: 1000, unit: "ks", unitPriceMinor: 100_000, vatRate: 21, vatClassification: "40-41" },
     ]);
     const audit = await db.select().from(documentAuditEvents).where(eq(documentAuditEvents.companyId, auth.companyId));
     expect(audit).toHaveLength(1);

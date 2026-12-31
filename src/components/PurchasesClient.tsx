@@ -1,5 +1,9 @@
 "use client";
 
+import type { CompanyVatStatus, VatRegime } from "@/lib/domain/tax";
+import { defaultPurchaseVatClassification, usesVatClassification } from "@/lib/domain/vat-classification";
+import { VatClassificationDialog } from "@/components/VatClassificationDialog";
+import { VatClassificationSelect } from "@/components/VatClassificationSelect";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search } from "lucide-react";
@@ -42,6 +46,8 @@ interface PurchaseRow {
   vatTotalMinor: number;
   totalMinor: number;
   paidMinor: number;
+  vatRegime: VatRegime;
+  items: Array<{ description: string; vatClassification: string | null }>;
 }
 
 interface InboxRow {
@@ -56,7 +62,11 @@ interface InboxRow {
 export function PurchasesClient({
   initialPurchases,
   initialInbox,
+  vatStatus,
+  canEdit,
 }: {
+  vatStatus: CompanyVatStatus;
+  canEdit: boolean;
   initialPurchases: PurchaseRow[];
   initialInbox: InboxRow[];
 }) {
@@ -66,6 +76,8 @@ export function PurchasesClient({
   const [inbox, setInbox] = useState<InboxRow[]>(initialInbox);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [classifying, setClassifying] = useState<PurchaseRow | null>(null);
+  const showVatClassification = usesVatClassification(vatStatus);
   const today = todayIso();
 
   useEffect(() => {
@@ -87,6 +99,7 @@ export function PurchasesClient({
     dueDate: addDaysIso(today, 14),
     baseCzk: "",
     vatRate: 21,
+    vatClassification: null as string | null,
     paid: false,
   });
 
@@ -152,6 +165,7 @@ export function PurchasesClient({
           dueDate: form.dueDate,
           unitPriceMinor: baseMinor,
           vatRate: form.vatRate,
+          vatClassification: showVatClassification ? form.vatClassification : null,
           paid: tab === "receipt" ? true : form.paid,
         }),
       });
@@ -175,6 +189,7 @@ export function PurchasesClient({
           duzp: resetToday,
           dueDate: addDaysIso(resetToday, 14),
           vatRate: 21,
+          vatClassification: null,
           paid: false,
         });
         toast.success(`Doklad ${json.number} byl uložen.`);
@@ -360,6 +375,27 @@ export function PurchasesClient({
                   </Select>
                 </div>
               </div>
+
+              {showVatClassification && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="p-vat-class">Členění DPH</Label>
+                  <VatClassificationSelect
+                    id="p-vat-class"
+                    direction="purchase"
+                    vatRegime="domestic"
+                    value={form.vatClassification}
+                    emptyLabel={`Podle režimu (${
+                      defaultPurchaseVatClassification({
+                        vatStatus,
+                        vatRegime: "domestic",
+                        vatRate: form.vatRate,
+                        supplierDic: form.supplierDic,
+                      }) ?? "neurčeno"
+                    })`}
+                    onChange={(code) => setForm((p) => ({ ...p, vatClassification: code }))}
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-1.5">
@@ -600,6 +636,22 @@ export function PurchasesClient({
                   <TableCell className="party-cell">
                     <span className="party-name block font-semibold" title={p.supplierName}>{p.supplierName}</span>
                     <span className="party-description block text-xs text-muted-foreground" title={p.description}>{p.description}</span>
+                    {showVatClassification && p.vatRegime !== "non_vat" && p.items.length > 0 && (
+                      <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground num">
+                        Členění DPH {[...new Set(p.items.map((it) => it.vatClassification ?? "neurčeno"))].join(", ")}
+                        {canEdit && !isCancelled && (
+                          <Button
+                            type="button"
+                            variant="link"
+                            className="h-auto p-0 text-xs"
+                            aria-label={`Upravit členění DPH dokladu ${p.number}`}
+                            onClick={() => setClassifying(p)}
+                          >
+                            Upravit
+                          </Button>
+                        )}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="num whitespace-nowrap">{formatDateCz(p.issueDate)}</TableCell>
                   <TableCell className="num whitespace-nowrap">{formatDateCz(p.dueDate)}</TableCell>
@@ -703,6 +755,17 @@ export function PurchasesClient({
             })}
           </TableBody>
         </Table>
+      )}
+
+      {classifying && (
+        <VatClassificationDialog
+          direction="purchase"
+          documentId={classifying.id}
+          number={classifying.number}
+          vatRegime={classifying.vatRegime}
+          items={classifying.items}
+          onClose={() => setClassifying(null)}
+        />
       )}
     </div>
   );

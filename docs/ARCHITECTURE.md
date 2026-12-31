@@ -33,6 +33,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 - `/api/eet`, `/api/eet/notice`: úhrady podléhající EET (JSON, CSV, změna příznaku) a skrytí upozornění.
 - `/api/contacts`, `/api/contacts/[id]`, `/api/ares/[ico]`, `/api/cnb`: kontakty a veřejné registry/kurzy přes server.
 - `/api/settings`, `/api/settings/invitations`, `/api/settings/api-keys`, `/api/companies`, `/api/companies/switch`: firemní nastavení, členství a klíče.
+- `/api/vat-classification`: oprava členění DPH na vystaveném dokladu nebo nákupu, viz [`vat-classification.md`](vat-classification.md).
 - `/api/exports`, `/api/emails`, `/api/health`, `/api/mcp`: účetní exporty, e-mailová historie, diagnostika a MCP.
 
 ## 3. Datový model
@@ -49,14 +50,14 @@ Technický přehled současné implementace české fakturace. Design systém je
 | `number_sequences` | Číselné řady podle firmy, typu dokladu, prefixu a roku; `pattern` určuje polohu a délku roku v čísle (řady bez roku sdílejí čítač napříč roky). |
 | `contacts` | Adresář s údaji ARES a fakturačními preferencemi. |
 | `invoices` | Prodejní doklady, stavy, měny, součty a snapshoty dodavatele/odběratele/účtu. |
-| `invoice_items` | Řádky dokladu, množství, ceny a DPH. |
+| `invoice_items` | Řádky dokladu, množství, ceny, DPH a členění DPH (`vat_classification`). |
 | `document_attachments` | Přílohy faktur/nákupů s obsahem v Base64. |
 | `invoice_templates` | Šablony dokladů a položek. |
 | `recurring_invoices` | Opakované předpisy, intervaly, ukončení a volby odeslání. |
 | `email_logs` | Historie odesílání a obsah e-mailů. |
 | `purchases` | Přijaté faktury/účtenky, dodavatelský snapshot, položky JSON a úhrada. |
 | `inbox_items` | Nahrané soubory, vytěžené údaje a stav zpracování. |
-| `catalog_items` | Ceník, SKU/EAN, cena a skladové nastavení. |
+| `catalog_items` | Ceník, SKU/EAN, cena, výchozí členění DPH a skladové nastavení. |
 | `stock_movements` | Příjmy/výdeje množství a vazba na zdrojový doklad. |
 | `payments` | Samostatné platby, způsob s okolností (`channel`) a příznak `subject_to_eet`. |
 | `payment_allocations` | Alokace částek plateb na faktury. |
@@ -119,8 +120,8 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 | `list_invoices` | Seznam s filtrem stavu (`draft`/`issued`/`cancelled` i odvozené `sent`/`partial`/`overdue`/`paid`), rozsahem data vystavení a DUZP (`issueDateFrom/To`, `duzpFrom/To`, v SQL), hledáním a limitem. |
 | `get_invoice` | Detail podle ID/čísla, položky (se stabilním `id` a `index` pro `update_invoice_draft`), `updatedAt`, `contactId`, původ účtu, úhrady a cesta k PDF. |
 | `get_invoice_pdf` | PDF dokladu podle `id` nebo `number` jako vložený zdroj (`application/pdf`, base64) + metadata s `download` (URL bez tokenu, hlavička `Authorization`, hotový `curl`, `browserUrl`; 15 min); celá odpověď nejvýše 4 MB, větší PDF jen přes `download` (streamované stažení). |
-| `create_invoice` | Koncept nebo vystavení, odběratel z adresáře (`contactId`) nebo ARES, měna a bankovní účet (výslovně, jinak výchozí odběratele), výpočet DPH a QR. |
-| `update_invoice_draft` | Úprava konceptu: měna (nový kurz ČNB), bankovní účet, VS/KS/SS, číslo objednávky, poznámky, splatnost, sleva, QR a popis / množství / jednotka / cena položek (podle `id`, nebo `index`), volitelně `expectedUpdatedAt`. Zapíše auditní událost `draft_updated`. Vystavené a stornované doklady odmítne. |
+| `create_invoice` | Koncept nebo vystavení, odběratel z adresáře (`contactId`) nebo ARES, měna a bankovní účet (výslovně, jinak výchozí odběratele), výpočet DPH a QR, volitelně členění DPH položek (`vatClassification`). |
+| `update_invoice_draft` | Úprava konceptu: měna (nový kurz ČNB), bankovní účet, VS/KS/SS, číslo objednávky, poznámky, splatnost, sleva, QR a popis / množství / jednotka / cena / členění DPH položek (podle `id`, nebo `index`), volitelně `expectedUpdatedAt`. Zapíše auditní událost `draft_updated`. Vystavené a stornované doklady odmítne. |
 | `list_bank_accounts` | Bankovní účty firmy (id, číslo, IBAN, SWIFT, měna, výchozí) pro `bankAccount`. |
 | `record_payment` | Plná nebo částečná úhrada vystavené faktury, okolnost platby (`channel`) a příznak EET (`subjectToEet`), viz [`eet.md`](eet.md). |
 | `list_contacts` | Firemní kontakty s hledáním, výchozí splatností, měnou a účtem. |
@@ -129,7 +130,7 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 | `lookup_ares` | Validace IČO a načtení veřejných údajů ARES. |
 | `list_received_invoices` | Přijaté faktury: filtr stavu úhrady, dodavatele, vystavení a splatnosti, stránkování (`limit`, `offset`). |
 | `get_received_invoice` | Detail přijaté faktury: položky, DPH, kurz, úhrady a metadata příloh (bez obsahu). |
-| `create_received_invoice` | Zápis přijaté faktury včetně zahraničního dodavatele, cizí měny, přenesení daňové povinnosti a PDF. |
+| `create_received_invoice` | Zápis přijaté faktury včetně zahraničního dodavatele, cizí měny, přenesení daňové povinnosti, členění DPH položek a PDF. |
 | `record_received_payment` | Plná nebo částečná úhrada přijaté faktury. |
 
 **Měny v odpovědích:** pole bez přípony (`subtotal`, `vatTotal`, `total`, `paid`, `remaining`, `unitPrice`, …) jsou v měně dokladu (`currency`). Pole s příponou `Czk` jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (`resolveStoredCzkMinor`); u CZK dokladů jsou shodná, u cizí měny bez platného kurzu 0.

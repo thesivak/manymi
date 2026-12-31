@@ -15,6 +15,8 @@ import {
 } from "@/lib/domain/documents";
 import { convertMinorToCzk } from "@/lib/domain/money";
 import { allocateDocumentNumber, NumberingError } from "@/lib/domain/numbering";
+import { withPurchaseClassification } from "@/lib/domain/purchases";
+import { normalizeCompanyVatStatus } from "@/lib/domain/tax";
 import { requireWriteAccess } from "@/lib/permissions";
 
 export async function GET() {
@@ -229,17 +231,24 @@ export async function PATCH(req: Request) {
         paidMinor: docType === "receipt" || ext.isPaidAdvanceTaxDoc ? totalMinor : 0,
         paidAt: docType === "receipt" ? today : ext.isPaidAdvanceTaxDoc ? duzp : null,
         itemsJson: JSON.stringify(
-          ext.items && ext.items.length > 0
-            ? ext.items
-            : [
-                {
-                  description: ext.description || item.filename,
-                  quantityMilli: 1000,
-                  unit: "ks",
-                  unitPriceMinor: subtotalMinor,
-                  vatRate: isVat ? 21 : 0,
-                },
-              ],
+          withPurchaseClassification(
+            ext.items && ext.items.length > 0
+              ? ext.items
+              : [
+                  {
+                    description: ext.description || item.filename,
+                    quantityMilli: 1000,
+                    unit: "ks",
+                    unitPriceMinor: subtotalMinor,
+                    vatRate: isVat ? 21 : 0,
+                  },
+                ],
+            {
+              vatStatus: normalizeCompanyVatStatus(ctx.activeCompany.vatStatus, ctx.activeCompany.vatPayer),
+              vatRegime: isVat ? "domestic" : "non_vat",
+              supplier: { dic: ext.supplierDic },
+            },
+          ),
         ),
         note: `Vytěženo z Inboxu (${item.filename})`,
         createdAt: now,

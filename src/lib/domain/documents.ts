@@ -57,6 +57,13 @@ import {
   samePartyIdentity,
   type ContactIdentity,
 } from "./contact-identity";
+import {
+  defaultSalesVatClassification,
+  manualSalesVatClassification,
+  usesVatClassification,
+  validateVatClassification,
+  vatClassificationWarnings,
+} from "./vat-classification";
 import { defaultSubjectToEet, resolveSubjectToEet, validatePaymentChannel, type PaymentChannel } from "./eet";
 import { isSupportedCurrency, resolveDocumentCurrency, unsupportedCurrencyMessage } from "./currencies";
 import {
@@ -90,6 +97,7 @@ import {
   validateBankAccountInput,
 } from "./czech";
 import {
+  allocateProportionally,
   buildVatBreakdownSnapshot,
   calculateInvoiceTotals,
   convertMinorToCzk,
@@ -100,7 +108,6 @@ import {
   rateToMilli,
   resolveAdvanceDeductionCzk,
   resolveTaxDocHistoricalRate,
-  roundMinor,
   type AdvanceDeductionInput,
   type PriceType,
   type SalesDocType,
@@ -850,6 +857,8 @@ export interface DocumentItemInput {
   vatRate: number;
   taxCategory?: LineTaxCategory;
   pdpCode?: string;
+  /** Členění DPH; null = podle režimu, bez uvedení se u uložené položky nemění. */
+  vatClassification?: string | null;
 }
 
 export interface CustomerSnapshotInput {
@@ -888,6 +897,62 @@ export function buildSupplierSnapshot(company: Company) {
     registryNote: company.registryNote,
     ...(company.registryNoteEn ? { registryNoteEn: company.registryNoteEn } : {}),
   };
+}
+
+/**
+ * Členění DPH položek k uložení. Koncept, nabídka a záloha drží jen výslovnou volbu (null = určí se
+ * později), vystavením daňového dokladu se zafixuje výsledná hodnota. Neplátce členění nemá.
+ */
+function resolveItemClassifications(p: {
+  docType: SalesDocType;
+  status: string;
+  vatStatus: CompanyVatStatus;
+  vatRegime: VatRegime;
+  items: DocumentItemInput[];
+  calculated: Array<{ effectiveVatRate: number; taxCategory: LineTaxCategory }>;
+  warnings: string[];
+}): Array<string | null> {
+  if (!usesVatClassification(p.vatStatus)) return p.items.map(() => null);
+  const final = p.status === "issued" && p.docType !== "quote" && p.docType !== "proforma";
+  const resolved = p.items.map((it, i) => {
+    const explicit = it.vatClassification?.trim() || null;
+    const error = validateVatClassification("sale", explicit);
+    if (error) throw new DocumentDomainError(`Položka „${it.description}“: ${error}`, 400);
+    if (explicit || !final) return explicit;
+    const calc = p.calculated[i]!;
+    return defaultSalesVatClassification({
+      vatStatus: p.vatStatus,
+      vatRegime: p.vatRegime,
+      taxCategory: calc.taxCategory,
+      vatRate: calc.effectiveVatRate,
+    });
+  });
+  if (final) {
+    p.warnings.push(
+      ...vatClassificationWarnings(
+        "sale",
+        p.vatStatus,
+        p.vatRegime,
+        p.items.map((it, i) => ({ description: it.description, vatClassification: resolved[i]! })),
+      ),
+    );
+  }
+  return resolved;
+}
+
+/** Ručně zvolené členění položky zdrojového dokladu pro kopii nebo navazující doklad. */
+export function carriedVatClassification(
+  company: Company,
+  src: Pick<Invoice, "vatRegime" | "vatMode">,
+  item: { vatClassification: string | null; taxCategory: string; vatRate: number },
+): string | null {
+  const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
+  return manualSalesVatClassification(item.vatClassification, {
+    vatStatus,
+    vatRegime: (src.vatRegime as VatRegime) || deriveRegimeFromLegacyVatMode(src.vatMode, vatStatus),
+    taxCategory: item.taxCategory,
+    vatRate: item.vatRate,
+  });
 }
 
 /**
@@ -2506,6 +2571,9 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         updatedAt: now,
       });
 
+      const itemClassifications = resolveItemClassifications({
+        docType, status, vatStatus, vatRegime, items: normalizedItems, calculated: effectiveTotals.items, warnings,
+      });
       await tx.insert(invoiceItems).values(
         normalizedItems.map((it, i) => {
           const calc = effectiveTotals.items[i];
@@ -2522,6 +2590,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
             vatRate: calc.effectiveVatRate,
             taxCategory: calc.taxCategory,
             pdpCode: it.pdpCode,
+            vatClassification: itemClassifications[i],
             subtotalMinor: calc.subtotalMinor,
             vatMinor: calc.vatMinor,
             totalMinor: calc.totalMinor,
@@ -3861,6 +3930,7 @@ export async function createCorrectiveDocumentDraft(params: {
       vatRate: it.vatRate,
       taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
       pdpCode: it.pdpCode,
+      vatClassification: carriedVatClassification(company, src, it),
     })),
   });
 
@@ -4044,18 +4114,26 @@ export async function issueAdvanceTaxDocument(params: {
     .orderBy(asc(invoiceItems.position));
 
   // Poměrové rozdělení přijaté platby podle hrubého podílu sazeb DPH na záloze
-  const grossByRate = new Map<number, { gross: number; taxCategory: LineTaxCategory; pdpCode: string }>();
+  // (a podle ručně zvoleného členění DPH, aby se odlišné řádky neslily).
+  const grossByRate = new Map<
+    string,
+    { rate: number; gross: number; taxCategory: LineTaxCategory; pdpCode: string; vatClassification: string | null }
+  >();
   let totalProformaGross = 0;
   for (const it of proformaItems) {
     const g = Math.max(0, it.totalMinor);
     totalProformaGross += g;
-    const prev = grossByRate.get(it.vatRate) ?? {
+    const vatClassification = carriedVatClassification(company, proforma, it);
+    const key = `${it.vatRate}|${vatClassification ?? ""}`;
+    const prev = grossByRate.get(key) ?? {
+      rate: it.vatRate,
       gross: 0,
       taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
       pdpCode: it.pdpCode,
+      vatClassification,
     };
     prev.gross += g;
-    grossByRate.set(it.vatRate, prev);
+    grossByRate.set(key, prev);
   }
 
   const printLanguage = await followUpDocumentLanguage(company.id, proforma);
@@ -4067,7 +4145,7 @@ export async function issueAdvanceTaxDocument(params: {
       409,
     );
   }
-  const rateEntries = [...grossByRate.entries()].sort((a, b) => b[0] - a[0]);
+  const rateEntries = [...grossByRate.values()].sort((a, b) => b.rate - a.rate);
   const taxDocItems: DocumentItemInput[] = [];
 
   if (rateEntries.length === 0 || totalProformaGross <= 0) {
@@ -4081,13 +4159,9 @@ export async function issueAdvanceTaxDocument(params: {
       taxCategory: "standard",
     });
   } else {
-    let allocated = 0;
-    rateEntries.forEach(([rate, info], idx) => {
-      const share =
-        idx === rateEntries.length - 1
-          ? receivedGross - allocated
-          : roundMinor((receivedGross * info.gross) / totalProformaGross);
-      allocated += share;
+    const shares = allocateProportionally(receivedGross, rateEntries.map((entry) => entry.gross));
+    rateEntries.forEach(({ rate, ...info }, idx) => {
+      const share = shares[idx]!;
       if (share <= 0) return;
       taxDocItems.push({
         description: advancePaymentItemText(printLanguage, proforma.number, rate),
@@ -4098,6 +4172,7 @@ export async function issueAdvanceTaxDocument(params: {
         vatRate: rate,
         taxCategory: info.taxCategory,
         pdpCode: info.pdpCode,
+        vatClassification: info.vatClassification,
       });
     });
   }
@@ -4209,6 +4284,7 @@ export type ProformaSettlementPrefill =
         vatRate: number;
         taxCategory: LineTaxCategory;
         pdpCode: string;
+        vatClassification: string | null;
         catalogItemId: string | null;
       }>;
     };
@@ -4327,6 +4403,7 @@ export async function prepareProformaSettlementPrefill(
       vatRate: it.vatRate,
       taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
       pdpCode: it.pdpCode ?? "",
+      vatClassification: carriedVatClassification(company, src, it),
       catalogItemId: it.catalogItemId ?? null,
     })),
   };
@@ -4531,6 +4608,7 @@ export async function convertToInvoiceDraft(params: {
       vatRate: it.vatRate,
       taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
       pdpCode: it.pdpCode,
+      vatClassification: carriedVatClassification(company, src, it),
     })),
   });
 
@@ -4601,6 +4679,7 @@ interface DraftAuditItem {
   vatRate: number;
   taxCategory: string;
   pdpCode: string;
+  vatClassification: string | null;
   catalogItemId: string | null;
 }
 
@@ -4686,6 +4765,7 @@ export function diffDraftForAudit(
     "vatRate",
     "taxCategory",
     "pdpCode",
+    "vatClassification",
     "catalogItemId",
   ] as const satisfies ReadonlyArray<keyof DraftAuditItem>;
   const beforeById = new Map(beforeItems.map((it) => [it.id, it]));
@@ -5096,13 +5176,17 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         vatRate: it.vatRate,
         taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
         pdpCode: it.pdpCode,
+        vatClassification: it.vatClassification,
       }));
+  const storedClassifications = new Map(storedItems.map((it) => [it.id, it.vatClassification]));
 
   const normalizedItems = rawItems.map((it) => {
     const taxCategory = it.taxCategory ?? defaultLineTaxCategoryForRegime(vatRegime, it.vatRate);
     return {
       ...it,
       taxCategory,
+      vatClassification:
+        it.vatClassification !== undefined ? it.vatClassification : it.id ? (storedClassifications.get(it.id) ?? null) : null,
       pdpCode: it.pdpCode ?? (taxCategory === "domestic_rc_92a" ? nextPdpCode : ""),
       priceType: it.priceType ?? headerPriceType,
     };
@@ -6118,6 +6202,9 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       const itemIds = normalizedItems.map((it) =>
         it.id && storedItemById.has(it.id) ? it.id : crypto.randomUUID(),
       );
+      const itemClassifications = resolveItemClassifications({
+        docType, status: nextStatus, vatStatus, vatRegime, items: normalizedItems, calculated: effectiveTotals.items, warnings,
+      });
       const nextItemRows = normalizedItems.map((it, i) => {
         const calc = effectiveTotals.items[i];
         return {
@@ -6133,6 +6220,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           vatRate: calc.effectiveVatRate,
           taxCategory: calc.taxCategory,
           pdpCode: it.pdpCode,
+          vatClassification: itemClassifications[i]!,
           subtotalMinor: calc.subtotalMinor,
           vatMinor: calc.vatMinor,
           totalMinor: calc.totalMinor,

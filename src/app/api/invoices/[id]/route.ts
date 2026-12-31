@@ -60,6 +60,7 @@ const itemSchema = z.object({
   catalogItemId: z.string().nullable().optional(),
   vatRate: z.number().int().refine((v) => v === 0 || v === 12 || v === 21),
   taxCategory: lineTaxCategoryEnum.optional(),
+  vatClassification: z.string().trim().max(10).nullable().optional(),
   pdpCode: z.string().trim().optional().default(""),
 });
 
@@ -353,6 +354,7 @@ export async function PATCH(
       items: input.items?.map((it) => ({
         ...it,
         taxCategory: it.taxCategory as LineTaxCategory | undefined,
+        vatClassification: it.vatClassification,
       })),
     });
 

@@ -376,6 +376,8 @@ export const companies = pgTable("companies", {
   defaultVatRate: integer("default_vat_rate").notNull().default(21),
   defaultCurrency: text("default_currency").notNull().default("CZK"),
   defaultRounding: boolean("default_rounding").notNull().default(false),
+  /** Zkratky členění DPH v POHODĚ podle kódu (JSON); NULL = předvyplněné zkratky. */
+  pohodaVatMapJson: text("pohoda_vat_map_json"),
   defaultPriceType: text("default_price_type").notNull().default("without_vat"),
   defaultPrintLang: text("default_print_lang").notNull().default("cs"),
   defaultNoteBefore: text("default_note_before").notNull().default(""),
@@ -674,6 +676,8 @@ export const invoiceItems = pgTable(
     /** Řádková daňová kategorie: standard | exempt_books_71i | exempt_without_credit | domestic_rc_92a | eu_service_rc | eu_goods_exempt | export_goods_exempt | third_country_service | out_of_scope | non_vat */
     taxCategory: text("tax_category").notNull().default("standard"),
     pdpCode: text("pdp_code").notNull().default(""),
+    /** Členění DPH (kód prodeje, viz domain/vat-classification.ts). NULL = neurčeno; na konceptu = určí se při vystavení. */
+    vatClassification: text("vat_classification"),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatMinor: bigint("vat_minor", { mode: "number" }).notNull().default(0),
     totalMinor: bigint("total_minor", { mode: "number" }).notNull().default(0),
@@ -879,6 +883,8 @@ export const catalogItems = pgTable(
     unitPriceMinor: bigint("unit_price_minor", { mode: "number" }).notNull().default(0),
     priceType: text("price_type").notNull().default("without_vat"),
     vatRate: integer("vat_rate").notNull().default(21),
+    /** Výchozí členění DPH při prodeji; NULL = podle daňového režimu dokladu. */
+    vatClassification: text("vat_classification"),
     currency: text("currency").notNull().default("CZK"),
     trackStock: boolean("track_stock").notNull().default(false),
     stockQuantityMilli: bigint("stock_quantity_milli", { mode: "number" })

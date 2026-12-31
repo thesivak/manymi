@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { describeVatClassifications, SALES_VAT_CLASSIFICATIONS } from "@/lib/domain/vat-classification";
+import { parseSalesVatClassification } from "./vat-classification";
 import { and, asc, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
@@ -364,6 +366,11 @@ export const MCP_TOOLS: McpToolDef[] = [
                 description: "Jednotková cena v Kč (zpětná kompatibilita pro CZK doklady).",
               },
               vatRate: { type: "integer", enum: [0, 12, 21], description: "Sazba DPH (výchozí 21)." },
+              vatClassification: {
+                type: "string",
+                enum: SALES_VAT_CLASSIFICATIONS.map((c) => c.code),
+                description: `Členění DPH (jen plátce a identifikovaná osoba). Bez zadání se při vystavení určí podle daňového režimu. Kódy: ${describeVatClassifications("sale")}.`,
+              },
             },
           },
         },
@@ -913,6 +920,7 @@ async function executeMcpTool(
             resolveStoredCzkMinor({ ...fx, minor: it.unitPriceMinor, storedCzkMinor: null }) / 100,
           vatRate: it.vatRate,
           taxCategory: it.taxCategory,
+          vatClassification: it.vatClassification,
           subtotal: it.subtotalMinor / 100,
           subtotalCzk:
             resolveStoredCzkMinor({ ...fx, minor: it.subtotalMinor, storedCzkMinor: null }) / 100,
@@ -1059,6 +1067,7 @@ async function executeMcpTool(
         if (it.vatRate !== undefined && it.vatRate !== 0 && it.vatRate !== 12 && it.vatRate !== 21) {
           throw new Error(`${label}: vatRate musí být 0, 12 nebo 21.`);
         }
+        const vatClassification = parseSalesVatClassification(company, it.vatClassification, label);
         const quantityMilli = Math.round(((it.quantity as number | undefined) ?? 1) * 1000);
         if (quantityMilli <= 0) throw new Error(`${label}: quantity je příliš malé.`);
         return {
@@ -1068,6 +1077,7 @@ async function executeMcpTool(
           unitPriceMinor: Math.round(rawPrice * 100),
           priceType,
           vatRate: (it.vatRate as number | undefined) ?? company.defaultVatRate,
+          vatClassification,
         };
       });
 

@@ -52,6 +52,7 @@ import {
   NumberingError,
 } from "@/lib/domain/numbering";
 import { sendTransactionalEmail, type SendEmailResult } from "@/lib/mailer";
+import { defaultSalesVatClassification, findVatClassification, usesVatClassification } from "./vat-classification";
 import { dbCompanyRefLookup } from "@/lib/permissions";
 import { generateInvoicePdfBuffer } from "@/lib/pdf/invoice-pdf";
 import { loadCompanyLogo } from "@/lib/company-logo-db";
@@ -64,7 +65,18 @@ export interface RecurringItemInput {
   priceType?: PriceType;
   vatRate: number;
   taxCategory?: LineTaxCategory;
+  vatClassification?: string | null;
   catalogItemId?: string | null;
+}
+
+/** Neplatný kód ve vzoru se ignoruje, aby kvůli účetnímu údaji nespadlo pravidelné vystavení. */
+function resolveRecurringClassification(
+  item: RecurringItemInput,
+  ctx: Parameters<typeof defaultSalesVatClassification>[0] & { final: boolean },
+): string | null {
+  if (!usesVatClassification(ctx.vatStatus)) return null;
+  const explicit = findVatClassification("sale", item.vatClassification)?.code ?? null;
+  return explicit ?? (ctx.final ? defaultSalesVatClassification(ctx) : null);
 }
 
 /** Chyba generování z pravidelného vzoru s HTTP stavem pro API. */
@@ -371,6 +383,14 @@ export async function generateInvoiceFromRecurring(
             catalogItemId: it.catalogItemId ?? null,
             vatRate: calc.effectiveVatRate,
             taxCategory: calc.taxCategory,
+            // Záloha drží jen výslovnou volbu, členění se určí až na daňovém dokladu.
+            vatClassification: resolveRecurringClassification(it, {
+              final: docType !== "proforma",
+              vatStatus,
+              vatRegime,
+              taxCategory: calc.taxCategory,
+              vatRate: calc.effectiveVatRate,
+            }),
             subtotalMinor: calc.subtotalMinor,
             vatMinor: calc.vatMinor,
             totalMinor: calc.totalMinor,

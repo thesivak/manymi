@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import {
+  describeVatClassifications,
+  PURCHASE_VAT_CLASSIFICATIONS,
+  usesVatClassification,
+  vatClassificationWarnings,
+} from "@/lib/domain/vat-classification";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
@@ -186,6 +192,12 @@ const createSchema = z.strictObject({
           .literal([0, 12, 21])
           .optional()
           .describe("Sazba DPH v %. Povinná u vatMode standard, u ostatních režimů se DPH nepočítá."),
+        vatClassification: z
+          .enum(PURCHASE_VAT_CLASSIFICATIONS.map((c) => c.code) as [string, ...string[]])
+          .optional()
+          .describe(
+            `Členění DPH (jen plátce a identifikovaná osoba). Bez zadání se doplní podle režimu, u nejasných případů zůstane neurčené. Kódy: ${describeVatClassifications("purchase")}.`,
+          ),
       }),
     )
     .min(1)
@@ -478,6 +490,7 @@ async function getReceivedInvoice(company: Company, sel: Selector) {
       unitPrice: line.unitPriceMinor / 100,
       priceType: line.priceType,
       vatRate: calc.effectiveVatRate,
+      vatClassification: it.vatClassification ?? null,
       subtotal: subtotalMinor / 100,
       vat: vatMinor / 100,
       total: (subtotalMinor + vatMinor) / 100,
@@ -652,6 +665,10 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
   const { supplier, countryCode } = await resolveSupplier(company, args);
   const { vatMode, vatRegime } = resolveVat(args, countryCode, supplier.dic);
 
+  const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
+  if (!usesVatClassification(vatStatus) && args.items.some((it) => it.vatClassification)) {
+    throw new Error("Firma je neplátce DPH, členění DPH (vatClassification) se u ní neeviduje. Vynechte ho.");
+  }
   const items = args.items.map((it, idx): PurchaseItem => {
     if (vatMode === "standard" && it.vatRate === undefined) {
       throw new Error(
@@ -664,6 +681,7 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
       unit: it.unit,
       unitPriceMinor: toMinor(it.unitPrice),
       vatRate: it.vatRate ?? 0,
+      ...(it.vatClassification ? { vatClassification: it.vatClassification } : {}),
       // Bez DPH je cena s DPH i bez DPH stejná; výchozí typ ukládáme jako webový formulář (bez pole).
       ...(args.priceType === "with_vat" && vatMode === "standard" ? { priceType: args.priceType } : {}),
     };
@@ -713,13 +731,15 @@ async function createReceivedInvoice(company: Company, args: z.output<typeof cre
   const warnings: string[] = [];
   if (
     vatMode === "reverse_charge" &&
-    normalizeCompanyVatStatus(company.vatStatus, company.vatPayer) === "non_vat_payer"
+    vatStatus === "non_vat_payer"
   ) {
     warnings.push(
       "Firma je v Manymi vedená jako neplátce DPH, ale faktura je v režimu přenesení daňové povinnosti. Ověřte s účetní povinnost identifikované osoby.",
     );
   }
-  return { ...(await getReceivedInvoice(company, { receivedInvoiceId: created.id })), warnings };
+  const saved = await getReceivedInvoice(company, { receivedInvoiceId: created.id });
+  warnings.push(...vatClassificationWarnings("purchase", vatStatus, vatRegime, saved.items));
+  return { ...saved, warnings };
 }
 
 /** Stabilní ID auditní události pro klíč úhrady: jedinečné v rámci firmy, bez vlastní tabulky. */

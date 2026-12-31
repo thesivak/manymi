@@ -37,9 +37,10 @@ export default function Fixture() {
       {view === "sales" && <InvoicesClient initialRows={rows} initialRecurring={[]} initialTemplates={[]} contacts={[]} />}
       {view === "detail" && <InvoiceDetailClient invoice={invoice} />}
       {view === "form" && <InvoiceEditorClient {...editor} />}
-      {view === "purchases" && <PurchasesClient initialInbox={[]} initialPurchases={rows.map((row) => ({
+      {view === "purchases" && <PurchasesClient vatStatus="vat_payer" canEdit initialInbox={[]} initialPurchases={rows.map((row) => ({
         ...row, docType: "received_invoice", externalNumber: row.number, supplierName: row.customerName,
         supplierIco: row.customerIco, variableSymbol: "2026001", subtotalMinor: 2000000, vatTotalMinor: 420000,
+        vatRegime: "domestic", items: [{ description: row.description, vatClassification: "40-41" }],
       }))} />}
       {view === "finance" && <FinanceClient unpaidInvoices={rows.map((row) => ({ ...row, remainingMinor: row.totalMinor, variableSymbol: "2026001" }))}
         accounts={[]} inboundUrl={`https://app.manymi.cz/api/bank/inbound/${company.id}`} suggestions={{}} audit={[]}

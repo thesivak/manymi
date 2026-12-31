@@ -15,6 +15,8 @@ import { getAuthContext, getReadOnlyAuthContext, type AuthContext } from "@/lib/
 import {
   buildInvoicesCsv,
   buildPohodaXml,
+  buildVatLinesCsv,
+  findUnmappedPohodaLines,
   type ExportableInvoice,
   type ExportablePurchase,
 } from "@/lib/domain/exports";
@@ -22,13 +24,17 @@ import { CnbRateError, resolveCnbQuoteForDate } from "@/lib/domain/cnb";
 import { recordDocumentAudit } from "@/lib/domain/documents";
 import { resolveTaxDocHistoricalRate, type VatMode } from "@/lib/domain/money";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
+import { parsePohodaVatMap } from "@/lib/domain/vat-classification";
 import { requireWriteAccess } from "@/lib/permissions";
 
 class ExportValidationError extends Error {
   readonly status: number;
-  constructor(message: string, status = 409) {
+  /** Strojově čitelný důvod a podrobnosti pro klienta. */
+  readonly detail?: Record<string, unknown>;
+  constructor(message: string, status = 409, detail?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -41,9 +47,12 @@ async function buildAccountingExportResponse(
     scope: "sales" | "all";
     dateField: "duzp" | "issueDate";
     markExported: boolean;
+    /** Exportovat i položky, jejichž členění DPH nemá zkratku POHODY. */
+    allowUnmapped: boolean;
   },
 ): Promise<NextResponse> {
-  const { format, from, to, scope, dateField, markExported } = opts;
+  const { format, from, to, scope, dateField, markExported, allowUnmapped } = opts;
+  const vatMap = parsePohodaVatMap(ctx.activeCompany.pohodaVatMapJson);
   const companyId = ctx.activeCompany.id;
 
   const loadSnapshot = async (runner: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
@@ -92,7 +101,7 @@ async function buildAccountingExportResponse(
               ),
             )
         : Promise.resolve([]),
-      format === "pohoda" && scope === "all"
+      (format === "pohoda" && scope === "all") || format === "vat-lines"
         ? runner
             .select()
             .from(purchases)
@@ -299,6 +308,15 @@ async function buildAccountingExportResponse(
       }),
     );
 
+    // Řádkový přehled členění je v měně dokladu, kurz nepotřebuje.
+    if (format === "vat-lines") {
+      return {
+        body: buildVatLinesCsv(exportable, exportablePurchases, vatMap),
+        contentType: "text/csv; charset=utf-8",
+        filename: "manymi-cleneni-dph.csv",
+      };
+    }
+
     // Ochrana před tichým exportem nulových CZK částek nebo chybně přepočtených záloh:
     // žádný cizoměnový doklad ani zdaněná cizoměnová záloha bez ověřeného kurzu nesmí projít
     // do účetního exportu ani získat nevratný zámek `exportedAt`.
@@ -347,12 +365,23 @@ async function buildAccountingExportResponse(
     }
 
     if (format === "pohoda") {
+      const unmapped = allowUnmapped
+        ? []
+        : findUnmappedPohodaLines(exportable, exportablePurchases, vatMap);
+      if (unmapped.length > 0) {
+        const codes = [...new Set(unmapped.map((l) => l.code))].join(", ");
+        throw new ExportValidationError(
+          `Členění DPH ${codes} nemá v Nastavení zkratku pro POHODU, do XML by se nezapsalo.`,
+          409,
+          { code: "pohoda_vat_unmapped", lines: unmapped },
+        );
+      }
       const xml = buildPohodaXml(
         ctx.activeCompany.ico,
         exportable,
         scope === "all"
-          ? { purchases: exportablePurchases, cashVouchers: exportableVouchers }
-          : undefined,
+          ? { purchases: exportablePurchases, cashVouchers: exportableVouchers, vatMap }
+          : { vatMap },
       );
       return {
         body: xml,
@@ -493,7 +522,7 @@ async function buildAccountingExportResponse(
     });
   } catch (err) {
     if (err instanceof ExportValidationError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
+      return NextResponse.json({ error: err.message, ...err.detail }, { status: err.status });
     }
     if (!(err instanceof CnbRateError)) {
       console.error("[exports] Failed to build accounting export:", err);
@@ -538,6 +567,7 @@ export async function GET(req: Request) {
     scope,
     dateField,
     markExported: false,
+    allowUnmapped: url.searchParams.get("allowUnmapped") === "1",
   });
 }
 
@@ -559,6 +589,7 @@ export async function POST(req: Request) {
     scope?: string;
     dateField?: string;
     markExported?: boolean;
+    allowUnmapped?: boolean;
     csvText?: string;
   } | null;
 
@@ -587,6 +618,7 @@ export async function POST(req: Request) {
       scope,
       dateField,
       markExported,
+      allowUnmapped: body.allowUnmapped === true,
     });
   }
 

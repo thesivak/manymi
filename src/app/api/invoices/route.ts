@@ -49,6 +49,7 @@ const itemSchema = z.object({
     message: "Podporované sazby DPH jsou 0 %, 12 % a 21 %.",
   }),
   taxCategory: lineTaxCategoryEnum.optional(),
+  vatClassification: z.string().trim().max(10).nullable().optional(),
   pdpCode: z.string().trim().optional().default(""),
 });
 
@@ -290,6 +291,7 @@ export async function POST(req: Request) {
       items: input.items.map((it) => ({
         ...it,
         taxCategory: it.taxCategory as LineTaxCategory | undefined,
+        vatClassification: it.vatClassification,
       })),
     });
 

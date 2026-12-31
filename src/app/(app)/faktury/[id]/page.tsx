@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { isOwnerRole } from "@/lib/permissions";
 import { splitSettlementNote, withRegistryNoteEn } from "@/lib/domain/document-language";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
@@ -390,6 +391,7 @@ export default async function InvoiceDetailPage({
             unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
             vatRate: it.vatRate,
             taxCategory: (it.taxCategory || "standard") as LineTaxCategory,
+            vatClassification: it.vatClassification,
             catalogItemId: it.catalogItemId,
             priceType: (it.priceType === "with_vat" ? "with_vat" : "without_vat") as PriceType,
           })),
@@ -403,6 +405,7 @@ export default async function InvoiceDetailPage({
   return (
     <InvoiceDetailClient
       deleteEligibility={deleteEligibility}
+      canEditVatClassification={isOwnerRole(ctx.role)}
       invoice={{
         id: inv.id,
         docType: (inv.docType as SalesDocType) || "invoice",

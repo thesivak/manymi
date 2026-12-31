@@ -158,6 +158,24 @@ export function roundMinor(value: number): number {
 }
 
 /**
+ * Rozdělí celé haléře podle nezáporných vah. Zaokrouhluje kumulativní součet, takže podíly nikdy
+ * nejsou záporné a dají dohromady přesně `total` (i když je skupin víc než haléřů).
+ */
+export function allocateProportionally(total: number, weights: number[]): number[] {
+  const sum = weights.reduce((s, w) => s + w, 0);
+  if (sum <= 0) return weights.map((_, i) => (i === 0 ? total : 0));
+  let weight = 0;
+  let allocated = 0;
+  return weights.map((w) => {
+    weight += w;
+    const upTo = weight === sum ? total : roundMinor((total * weight) / sum);
+    const share = upTo - allocated;
+    allocated = upTo;
+    return share;
+  });
+}
+
+/**
  * Přesný přepočet z měny dokladu do CZK pomocí páru (rate, amount) z ČNB
  * (např. EUR: 25.125 / 1, HUF: 6.234 / 100 — bez ztráty přesnosti v milli).
  */

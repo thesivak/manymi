@@ -1152,6 +1152,13 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   36: [`ALTER TABLE companies ADD COLUMN IF NOT EXISTS registry_note_en TEXT`],
   // Systémová věta o vyúčtování zálohy odděleně od poznámky uživatele; NULL = starší doklad má text v note_before.
   37: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS settlement_note TEXT`],
+  // Členění DPH na položce dokladu a v ceníku, zkratky POHODY podle firmy; NULL = neurčeno (starší doklady).
+  // Verze 38 je vyhrazená pro EET (PR #45). Migrátor doplní každou chybějící verzi, na pořadí sloučení nezáleží.
+  39: [
+    `ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
+    `ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
+    `ALTER TABLE companies ADD COLUMN IF NOT EXISTS pohoda_vat_map_json TEXT`,
+  ],
   // EET 2.0: okolnost platby a příznak „podléhá EET“; NULL u existujících úhrad (neposouzeno). Skrytí upozornění v Přehledu.
   38: [
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS channel TEXT`,
@@ -1192,7 +1199,8 @@ async function migrate(sql: Sql): Promise<void> {
     if (safeDbErrorFields(err).code === "42P01") return new Set<number>();
     throw err;
   });
-  if (before.has(SCHEMA_VERSION)) return;
+  // Nestačí nejvyšší verze: nižší číslo se může do kódu dostat později (souběžné větve) a tiše by se přeskočilo.
+  if (hasBaseline(before) && DELTA_VERSIONS.every((version) => before.has(version))) return;
 
   await sql.begin(async (tx) => {
     if (hasBaseline(before)) await limitMigrationTime(tx);

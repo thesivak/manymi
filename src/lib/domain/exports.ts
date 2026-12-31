@@ -7,8 +7,10 @@
 
 import { extractCzechBankCode, extractVariableSymbol, resolveCountryCode } from "./czech";
 import {
+  allocateProportionally,
   applyAdvanceDeductionsToVatBuckets,
   calculateInvoiceTotals,
+  calculateLineItem,
   convertMinorToCzk,
   parseVatBreakdownSnapshot,
   resolveAdvanceDeductionCzk,
@@ -19,6 +21,12 @@ import {
   type VatBucket,
   type VatMode,
 } from "./money";
+import {
+  findVatClassification,
+  pohodaVatClassFor,
+  type PohodaVatClass,
+  type PohodaVatMap,
+} from "./vat-classification";
 import {
   deriveRegimeFromLegacyVatMode,
   getPohodaClassificationVat,
@@ -155,6 +163,7 @@ export interface ExportableInvoice {
     vatRate: number;
     taxCategory?: LineTaxCategory;
     pdpCode?: string;
+    vatClassification?: string | null;
     subtotalMinor: number;
     vatMinor: number;
     totalMinor: number;
@@ -954,6 +963,177 @@ function truncatePohodaText(text: string, maxLen = 90): string {
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
+type PurchaseItemRow = {
+  description: string;
+  quantityMilli: number;
+  unitPriceMinor: number;
+  priceType?: "with_vat" | "without_vat";
+  vatRate: number;
+  vatClassification: string | null;
+  /** Částky uložené při zápisu nebo importu; ručně zapsané nákupy je nemají. */
+  subtotalMinor?: number;
+  vatMinor?: number;
+};
+
+type PurchaseLine = PurchaseItemRow & { subtotalMinor: number; vatMinor: number };
+
+function parsePurchaseItems(itemsJson: string | null | undefined): PurchaseItemRow[] {
+  try {
+    const raw = JSON.parse(itemsJson || "[]") as Array<Partial<PurchaseItemRow>>;
+    if (!Array.isArray(raw)) return [];
+    return raw.map((it) => ({
+      description: it.description ?? "",
+      quantityMilli: it.quantityMilli ?? 1000,
+      unitPriceMinor: it.unitPriceMinor ?? 0,
+      priceType: it.priceType === "with_vat" ? "with_vat" : "without_vat",
+      vatRate: it.vatRate ?? 21,
+      vatClassification: it.vatClassification ?? null,
+      subtotalMinor: it.subtotalMinor,
+      vatMinor: it.vatMinor,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/** Položky nákupu se základem a daní: uložené částky mají přednost, jinak se dopočítají z ceny. */
+function purchaseLines(
+  p: Pick<ExportablePurchase, "itemsJson" | "vatMode" | "vatRegime" | "subtotalMinor">,
+): PurchaseLine[] {
+  const lines = parsePurchaseItems(p.itemsJson).map((it) => {
+    if (typeof it.subtotalMinor === "number" && typeof it.vatMinor === "number") return it as PurchaseLine;
+    const { subtotalMinor, vatMinor } = calculateLineItem(
+      it, p.vatMode as VatMode, "without_vat", 0, (p.vatRegime as VatRegime) || undefined,
+    );
+    return { ...it, subtotalMinor, vatMinor };
+  });
+  // Starší dobropisy mají zápornou hlavičku, ale kladné položky.
+  if (p.subtotalMinor < 0 && lines.reduce((s, it) => s + it.subtotalMinor, 0) > 0) {
+    return lines.map((it) => ({ ...it, subtotalMinor: -it.subtotalMinor, vatMinor: -it.vatMinor }));
+  }
+  return lines;
+}
+
+/** Zkratka POHODY pro celý doklad, pokud mají všechny položky stejné členění a to má zkratku. */
+function uniformPohodaClass(
+  items: Array<{ vatClassification?: string | null }>,
+  vatMap: PohodaVatMap,
+): PohodaVatClass | null {
+  const first = items[0]?.vatClassification;
+  if (!first || items.some((it) => it.vatClassification !== first)) return null;
+  return pohodaVatClassFor(first, vatMap);
+}
+
+const pohodaClassXml = (ns: string, c: PohodaVatClass, indent: string) =>
+  `<${ns}:classificationVAT>\n${indent}  <typ:ids>${escXml(c.ids)}</typ:ids>${
+    c.classificationVATType
+      ? `\n${indent}  <typ:classificationVATType>${c.classificationVATType}</typ:classificationVATType>`
+      : ""
+  }\n${indent}</${ns}:classificationVAT>`;
+
+type RateSums = { baseDoc: number; vatDoc: number; baseCzk: number; vatCzk: number };
+
+/**
+ * Upraví součty skupin tak, aby daly přesně `target`. Haléřový rozdíl nese největší skupina; větší
+ * rozdíl znamená, že cílový součet nevznikl z položek, a dělí se v jejich poměru.
+ */
+function reconcileParts(values: number[], target: number, tolerance: number): number[] {
+  const total = values.reduce((s, v) => s + v, 0);
+  const diff = target - total;
+  if (diff === 0) return values;
+  if (Math.abs(diff) > tolerance && (values.every((v) => v >= 0) || values.every((v) => v <= 0))) {
+    const sign = Math.sign(target) || 1;
+    return allocateProportionally(Math.abs(target), values.map(Math.abs)).map((v) => v * sign);
+  }
+  const largest = values.reduce((best, v, i) => (Math.abs(v) > Math.abs(values[best]!) ? i : best), 0);
+  return values.map((v, i) => (i === largest ? v + diff : v));
+}
+
+/** Rozdělí součty jedné sazby podle členění. Každá skupina má základ a daň svých položek. */
+function splitByClassification(
+  sums: RateSums,
+  items: PurchaseLine[],
+  toCzk: (minor: number) => number,
+): Array<{ sums: RateSums; code: string | null }> {
+  const groups = new Map<string | null, { base: number; vat: number }>();
+  for (const it of items) {
+    const group = groups.get(it.vatClassification) ?? { base: 0, vat: 0 };
+    group.base += it.subtotalMinor;
+    group.vat += it.vatMinor;
+    groups.set(it.vatClassification, group);
+  }
+  const parts = [...groups.values()];
+  if (parts.length < 2) return [{ sums, code: [...groups.keys()][0] ?? null }];
+  const tolerance = Math.max(2, items.length);
+  const baseDoc = reconcileParts(parts.map((g) => g.base), sums.baseDoc, tolerance);
+  const vatDoc = reconcileParts(parts.map((g) => g.vat), sums.vatDoc, tolerance);
+  const baseCzk = reconcileParts(baseDoc.map(toCzk), sums.baseCzk, tolerance);
+  const vatCzk = reconcileParts(vatDoc.map(toCzk), sums.vatCzk, tolerance);
+  return [...groups.keys()].map((code, i) => ({
+    sums: { baseDoc: baseDoc[i]!, vatDoc: vatDoc[i]!, baseCzk: baseCzk[i]!, vatCzk: vatCzk[i]! },
+    code,
+  }));
+}
+
+/** Řádky, jejichž členění DPH nemá zkratku POHODY (do XML by se nezapsalo). */
+export function findUnmappedPohodaLines(
+  list: ExportableInvoice[],
+  purchases: ExportablePurchase[],
+  vatMap: PohodaVatMap,
+): Array<{ number: string; code: string }> {
+  const found = new Map<string, { number: string; code: string }>();
+  const check = (number: string, items: Array<{ vatClassification?: string | null }>) => {
+    for (const { vatClassification: code } of items) {
+      if (code && !pohodaVatClassFor(code, vatMap)) found.set(`${number}|${code}`, { number, code });
+    }
+  };
+  for (const inv of list) check(inv.number, inv.items);
+  for (const p of purchases) {
+    if (p.status !== "cancelled") check(p.number, parsePurchaseItems(p.itemsJson));
+  }
+  return [...found.values()];
+}
+
+/**
+ * CSV po položkách s členěním DPH pro účetní (prodej i nákup). ISDOC pro členění nemá pole, tento
+ * přehled ho nahrazuje. Částky jsou v měně dokladu, u prodeje po slevě dokladu.
+ */
+export function buildVatLinesCsv(
+  list: ExportableInvoice[],
+  purchases: ExportablePurchase[],
+  vatMap: PohodaVatMap,
+): string {
+  const header = [
+    "Směr", "Doklad", "Číslo dodavatele", "Řádek", "DUZP", "Protistrana", "DIČ", "Popis", "Základ", "DPH",
+    "Měna", "Sazba", "Režim DPH", "Členění DPH", "Popis členění", "Zkratka POHODA",
+  ];
+  const money = (minor: number) => (minor / 100).toFixed(2).replace(".", ",");
+  const classColumns = (direction: "sale" | "purchase", code: string | null | undefined) => [
+    code ?? "",
+    findVatClassification(direction, code)?.label ?? "",
+    pohodaVatClassFor(code, vatMap)?.ids ?? "",
+  ];
+  const sales = list
+    .filter((inv) => inv.status === "issued" && inv.docType !== "quote" && inv.docType !== "proforma")
+    .flatMap((inv) =>
+      inv.items.map((it, i) => [
+        "prodej", inv.number, "", i + 1, inv.duzp, inv.customer.name, inv.customer.dic, it.description,
+        money(it.subtotalMinor), money(it.vatMinor), inv.currency || "CZK", it.vatRate, inv.vatRegime ?? inv.vatMode,
+        ...classColumns("sale", it.vatClassification),
+      ]),
+    );
+  const bought = purchases
+    .filter((p) => p.status !== "cancelled")
+    .flatMap((p) =>
+      purchaseLines(p).map((it, i) => [
+        "nákup", p.number, p.externalNumber, i + 1, p.duzp, p.supplier.name, p.supplier.dic ?? "", it.description,
+        money(it.subtotalMinor), money(it.vatMinor), p.currency || "CZK", it.vatRate,
+        p.vatRegime ?? p.vatMode, ...classColumns("purchase", it.vatClassification),
+      ]),
+    );
+  return `\uFEFF${[header, ...sales, ...bought].map((row) => row.map(escCsv).join(";")).join("\n")}\n`;
+}
+
 /**
  * Generuje Stormware POHODA XML v2.0 dávku.
  * - Vydané faktury, dobropisy/vrubopisy (`issuedCorrectiveTax` / `issuedCreditNotice`) a zálohy.
@@ -969,8 +1149,11 @@ export function buildPohodaXml(
   extra?: {
     purchases?: ExportablePurchase[];
     cashVouchers?: ExportableCashVoucher[];
+    /** Zkratky členění DPH firmy pro POHODU (Nastavení → Export). */
+    vatMap?: PohodaVatMap;
   },
 ): string {
+  const vatMap = extra?.vatMap ?? {};
   const eligibleSales = list.filter(
     (inv) => inv.status === "issued" && inv.docType !== "quote" && inv.docType !== "tax_document",
   );
@@ -1010,7 +1193,9 @@ export function buildPohodaXml(
       inv.vatRegime ??
       deriveRegimeFromLegacyVatMode(inv.vatMode, vatStatus, inv.customer.country, inv.customer.dic);
     const invType = mapPohodaInvoiceType(inv, vatStatus);
-    const classVat = getPohodaClassificationVat(vatStatus, vatRegime);
+    // Jednotné členění položek patří na hlavičku, odchylky na řádky; bez členění platí režim dokladu.
+    const classVat =
+      uniformPohodaClass(inv.items, vatMap) ?? getPohodaClassificationVat(vatStatus, vatRegime);
     const curTag = pohodaCurrencyTag(inv);
     const payType = mapPohodaPaymentType(inv.paymentMethod);
     const showTaxDate = shouldDisplayDuzp(inv.docType as SalesDocType, vatStatus, vatRegime);
@@ -1116,8 +1301,12 @@ ${(() => {
     .map((it) => {
       const isWithVat = (it.priceType ?? inv.priceType) === "with_vat";
       const rate = inv.vatMode === "standard" && it.taxCategory !== "non_vat" ? it.vatRate : 0;
-      const lineClass =
-        vatRegime === "domestic" && it.taxCategory && it.taxCategory !== "standard"
+      const itemClass = pohodaVatClassFor(it.vatClassification, vatMap);
+      const lineClass = itemClass
+        ? itemClass.ids !== classVat.ids
+          ? itemClass
+          : null
+        : vatRegime === "domestic" && it.taxCategory && it.taxCategory !== "standard"
           ? getPohodaLineClassificationVat(vatStatus, it.taxCategory)
           : null;
       const lineClassXml = lineClass
@@ -1165,7 +1354,8 @@ ${pohodaSummaryXml(inv)}
     const vatRegime: VatRegime =
       inv.vatRegime ??
       deriveRegimeFromLegacyVatMode(inv.vatMode, vatStatus, inv.customer.country, inv.customer.dic);
-    const classVat = getPohodaClassificationVat(vatStatus, vatRegime);
+    const classVat =
+      uniformPohodaClass(inv.items, vatMap) ?? getPohodaClassificationVat(vatStatus, vatRegime);
     const { buckets } = resolveVatBreakdown(inv);
     const fx = resolveFxParams(inv);
     const toCzk = (m: number) => convertMinorToCzk(m, fx.currency, fx.rateNumeric, fx.rateAmount);
@@ -1427,9 +1617,39 @@ ${pohodaSummaryXml(inv)}
       const hasHistoricalPurRate = [...purRateBuckets.keys()].some(
         (r) => mapPohodaVatRate(r, r > 0, p.duzp || p.issueDate).percentVatXml !== "",
       );
-      if (hasHistoricalPurRate) {
+      // Různé členění na jednom dokladu (např. plný a krácený odpočet) nejde vyjádřit hlavičkou,
+      // sazby se proto rozepíší i podle členění. Součty sazeb zůstávají stejné.
+      const purItems = purchaseLines(p);
+      const purHeaderClass = uniformPohodaClass(purItems, vatMap);
+      const hasMixedClassification = new Set(purItems.map((it) => it.vatClassification ?? "")).size > 1;
+      if (hasMixedClassification && purRateBuckets.size === 0) {
+        purRateBuckets.set(0, {
+          baseDoc: p.subtotalMinor !== 0 ? p.subtotalMinor : p.totalMinor,
+          vatDoc: 0,
+          baseCzk: noneBase,
+          vatCzk: 0,
+        });
+      }
+      if (hasHistoricalPurRate || hasMixedClassification) {
         const purItemCurTag = isForeign ? "foreignCurrency" : "homeCurrency";
-        for (const [r, sums] of [...purRateBuckets.entries()].sort((a, b) => b[0] - a[0])) {
+        const purLines = [...purRateBuckets.entries()]
+          .sort((a, b) => b[0] - a[0])
+          .flatMap(([r, sums]) =>
+            hasMixedClassification
+              ? splitByClassification(
+                  sums,
+                  // Přenesení a doklad bez DPH má jediný součet bez sazby, dělí se mezi všechny položky.
+                  purRateBuckets.size === 1 ? purItems : purItems.filter((it) => it.vatRate === r),
+                  toCzk,
+                ).map((part) => ({ r, ...part }))
+              : [{ r, sums, code: null as string | null }],
+          );
+        for (const { r, sums, code } of purLines) {
+          const partClass = pohodaVatClassFor(code, vatMap);
+          const partClassXml =
+            partClass && partClass.ids !== purHeaderClass?.ids
+              ? `\n          ${pohodaClassXml("inv", partClass, "          ")}`
+              : "";
           const itemBase = isForeign ? sums.baseDoc : sums.baseCzk;
           const itemVat = isForeign ? sums.vatDoc : sums.vatCzk;
           if (itemBase === 0 && itemVat === 0) continue;
@@ -1444,7 +1664,7 @@ ${pohodaSummaryXml(inv)}
             <typ:price>${fmtMoney(itemBase)}</typ:price>
             <typ:priceVAT>${fmtMoney(itemVat)}</typ:priceVAT>
             <typ:priceSum>${fmtMoney(itemBase + itemVat)}</typ:priceSum>
-          </inv:${purItemCurTag}>
+          </inv:${purItemCurTag}>${partClassXml}
         </inv:invoiceItem>`);
         }
       }
@@ -1462,7 +1682,9 @@ ${pohodaSummaryXml(inv)}
         <inv:date>${escXml(p.receivedDate)}</inv:date>
         <inv:dateTax>${escXml(p.duzp)}</inv:dateTax>
         <inv:dateAccounting>${escXml(p.duzp)}</inv:dateAccounting>
-        <inv:dateDue>${escXml(p.dueDate)}</inv:dateDue>
+        <inv:dateDue>${escXml(p.dueDate)}</inv:dateDue>${
+          purHeaderClass ? `\n        ${pohodaClassXml("inv", purHeaderClass, "        ")}` : ""
+        }
         <inv:text>${escXml(truncatePohodaText(p.description || `Přijatá faktura ${p.number}`))}</inv:text>
         <inv:partnerIdentity>
           <typ:address>

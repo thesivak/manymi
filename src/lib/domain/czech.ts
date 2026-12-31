@@ -226,8 +226,8 @@ const COUNTRY_NAME_TO_ISO: Record<string, string> = {
   "ua": "UA",
 };
 
-/** Převede název země nebo ISO kód na 2písmenný ISO 3166-1 alpha-2 kód (výchozí CZ). */
-export function resolveCountryCode(country?: string | null, fallbackDic?: string | null): string {
+/** Kód země podle názvu, ISO kódu nebo předpony DIČ; null = z údajů ji určit nelze. */
+export function findCountryCode(country?: string | null, fallbackDic?: string | null): string | null {
   if (country && country.trim()) {
     const clean = country.trim();
     if (/^[A-Z]{2}$/.test(clean)) return clean === "EL" ? "GR" : clean;
@@ -243,7 +243,12 @@ export function resolveCountryCode(country?: string | null, fallbackDic?: string
     const prefix = dic.slice(0, 2);
     if (/^[A-Z]{2}$/.test(prefix)) return prefix === "EL" ? "GR" : prefix;
   }
-  return "CZ";
+  return null;
+}
+
+/** Převede název země nebo ISO kód na 2písmenný ISO 3166-1 alpha-2 kód (výchozí CZ). */
+export function resolveCountryCode(country?: string | null, fallbackDic?: string | null): string {
+  return findCountryCode(country, fallbackDic) ?? "CZ";
 }
 
 /** Číselník aktivních kódů bank a spořitelních družstev dle ČNB. */

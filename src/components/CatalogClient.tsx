@@ -1,5 +1,8 @@
 "use client";
 
+import type { CompanyVatStatus } from "@/lib/domain/tax";
+import { usesVatClassification } from "@/lib/domain/vat-classification";
+import { VatClassificationSelect } from "@/components/VatClassificationSelect";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -60,7 +63,9 @@ export function CatalogClient({
   items,
   movements,
   salesOverview,
+  vatStatus,
 }: {
+  vatStatus: CompanyVatStatus;
   items: CatalogItem[];
   movements: StockMovementRow[];
   salesOverview: SalesOverviewRow[];
@@ -82,6 +87,7 @@ export function CatalogClient({
     priceCzk: "",
     priceType: "without_vat",
     vatRate: 21,
+    vatClassification: null as string | null,
     trackStock: false,
     initialStock: "0",
   });
@@ -104,6 +110,7 @@ export function CatalogClient({
       priceCzk: "",
       priceType: "without_vat",
       vatRate: 21,
+      vatClassification: null,
       trackStock: false,
       initialStock: "0",
     });
@@ -122,6 +129,7 @@ export function CatalogClient({
       priceCzk: (it.unitPriceMinor / 100).toFixed(2).replace(".", ","),
       priceType: it.priceType,
       vatRate: it.vatRate,
+      vatClassification: it.vatClassification,
       trackStock: it.trackStock,
       initialStock: String(it.stockQuantityMilli / 1000),
     });
@@ -157,6 +165,7 @@ export function CatalogClient({
           unitPriceMinor,
           priceType: form.priceType,
           vatRate: form.vatRate,
+          vatClassification: form.vatClassification,
           trackStock: form.trackStock,
           stockQuantityMilli: form.trackStock ? parseCzechQuantityToMilli(form.initialStock) : 0,
         }),
@@ -176,6 +185,7 @@ export function CatalogClient({
         priceCzk: "",
         priceType: "without_vat",
         vatRate: 21,
+        vatClassification: null,
         trackStock: false,
         initialStock: "0",
       });
@@ -346,6 +356,19 @@ export function CatalogClient({
                   </Select>
                 </div>
               </div>
+
+              {usesVatClassification(vatStatus) && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="cat-vat-class">Členění DPH</Label>
+                  <VatClassificationSelect
+                    id="cat-vat-class"
+                    direction="sale"
+                    value={form.vatClassification}
+                    emptyLabel="Podle režimu dokladu"
+                    onChange={(code) => setForm((p) => ({ ...p, vatClassification: code }))}
+                  />
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-5">
                 <label className="inline-flex items-center gap-2 text-sm cursor-pointer">

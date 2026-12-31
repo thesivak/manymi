@@ -1,5 +1,8 @@
 "use client";
 
+import { downloadAccountingExport, type AccountingExportRequest } from "@/lib/pohoda-export-client";
+import { usesVatClassification } from "@/lib/domain/vat-classification";
+import { PohodaVatMapCard } from "@/components/PohodaVatMapCard";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -235,38 +238,24 @@ export function SettingsClient({
   const [exportIncludeAll, setExportIncludeAll] = useState(true);
   const [exportMarkLocked, setExportMarkLocked] = useState(false);
 
-  async function downloadMarkedExport(format: "pohoda" | "csv") {
+  async function downloadExport(format: AccountingExportRequest["format"], markExported: boolean) {
     setSaving(true);
     try {
-      const res = await fetch("/api/exports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "export",
+      const done = await downloadAccountingExport(
+        {
           format,
           dateField: exportDateBasis === "issue" ? "issueDate" : "duzp",
           scope: format === "pohoda" && exportIncludeAll ? "all" : "sales",
-          markExported: true,
-        }),
-      });
-      if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
-        toast.error(json.error ?? "Export se nepodařilo vytvořit.");
-        return;
+          markExported,
+        },
+        confirm,
+      );
+      if (done && markExported) {
+        toast.success("Export stažen a exportované doklady byly označeny jako předané účetní.");
+        router.refresh();
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = format === "pohoda" ? "manymi-pohoda-export.xml" : "manymi-faktury.csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast.success("Export stažen a exportované doklady byly označeny jako předané účetní.");
-      router.refresh();
-    } catch {
-      toast.error("Chyba spojení při vytváření exportu.");
+    } catch (err) {
+      toast.error(err instanceof Error && !(err instanceof TypeError) ? err.message : "Chyba spojení při vytváření exportu.");
     } finally {
       setSaving(false);
     }
@@ -1414,7 +1403,7 @@ export function SettingsClient({
                     <Button
                       type="button"
                       disabled={saving}
-                      onClick={() => void downloadMarkedExport("pohoda")}
+                      onClick={() => void downloadExport("pohoda", true)}
                     >
                       <Download className="size-4" />
                       Stáhnout Pohoda XML a zamknout
@@ -1423,7 +1412,7 @@ export function SettingsClient({
                       type="button"
                       variant="outline"
                       disabled={saving}
-                      onClick={() => void downloadMarkedExport("csv")}
+                      onClick={() => void downloadExport("csv", true)}
                     >
                       <Download className="size-4" />
                       Stáhnout CSV a zamknout
@@ -1431,15 +1420,9 @@ export function SettingsClient({
                   </>
                 ) : (
                   <>
-                    <Button asChild>
-                      <a
-                        href={`/api/exports?format=pohoda&dateField=${
-                          exportDateBasis === "issue" ? "issueDate" : "duzp"
-                        }&scope=${exportIncludeAll ? "all" : "sales"}`}
-                      >
-                        <Download className="size-4" />
-                        Stáhnout Pohoda XML
-                      </a>
+                    <Button type="button" disabled={saving} onClick={() => void downloadExport("pohoda", false)}>
+                      <Download className="size-4" />
+                      Stáhnout Pohoda XML
                     </Button>
                     <Button asChild variant="outline">
                       <a
@@ -1453,7 +1436,22 @@ export function SettingsClient({
                     </Button>
                   </>
                 )}
+                {usesVatClassification(initialVatStatus) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() => void downloadExport("vat-lines", false)}
+                  >
+                    <Download className="size-4" />
+                    Členění DPH po položkách (CSV)
+                  </Button>
+                )}
               </div>
+
+              {usesVatClassification(initialVatStatus) && (
+                <PohodaVatMapCard mapJson={company.pohodaVatMapJson} isOwner={isOwner} />
+              )}
 
               <Card className="mt-4 border-foreground">
                 <CardHeader className="pb-3">
