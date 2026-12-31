@@ -103,17 +103,18 @@ describe("sdílená pravidla (bez DB)", () => {
     const totals = calculateInvoiceTotals({ items, vatMode: "standard", roundToWhole: false });
     const base = { totals, vatMode: "standard" as const, currency: "CZK", rateNumeric: 1, rateAmount: 1 };
     const check = (stored: { subtotalMinor: number; vatTotalMinor: number; roundingMinor: number; totalMinor: number }, lines: { vatRate: number; subtotalMinor: number; vatMinor: number; totalMinor: number }[]) => {
-      const b = storedAmountsBreakdown({ ...base, stored, lines })!;
+      const { breakdown, ...rest } = storedAmountsBreakdown({ ...base, stored, lines })!;
+      const b = { ...breakdown!, ...rest };
       const sum = b.vatBreakdown.reduce((a, r) => a + r.baseMinor + r.vatMinor, 0) - b.proformaDeductionMinor + b.roundingMinor;
       expect(sum).toBe(stored.totalMinor);
       expect(b.totalMinor).toBe(stored.totalMinor);
       return b;
     };
     expect(check({ subtotalMinor: 10000, vatTotalMinor: 2100, roundingMinor: 0, totalMinor: 12100 }, [{ vatRate: 21, subtotalMinor: 10000, vatMinor: 2100, totalMinor: 12100 }]))
-      .toMatchObject({ lineAmounts: true, roundingMinor: 0 });
+      .toMatchObject({ lineNets: [10000], roundingMinor: 0 });
     // Zdroj bez částek řádků: hlavička se doplní do sazby, řádky se tisknou z výpočtu.
     expect(check({ subtotalMinor: 10000, vatTotalMinor: 2100, roundingMinor: 0, totalMinor: 12100 }, [{ vatRate: 21, subtotalMinor: 0, vatMinor: 0, totalMinor: 0 }]))
-      .toMatchObject({ lineAmounts: false, roundingMinor: 0, vatBreakdown: [{ baseMinor: 10000, vatMinor: 2100 }] });
+      .toMatchObject({ lineNets: [9999], roundingMinor: 0, vatBreakdown: [{ baseMinor: 10000, vatMinor: 2100 }] });
     const line = totals.items[0]!;
     expect(storedAmountsBreakdown({ ...base, stored: { subtotalMinor: totals.subtotalMinor, vatTotalMinor: totals.vatTotalMinor, roundingMinor: 0, totalMinor: totals.totalMinor }, lines: [{ vatRate: 21, ...line }] })).toBeNull();
   });

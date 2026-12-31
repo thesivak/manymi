@@ -20,6 +20,7 @@ const RELEASED: Record<number, string> = {
   32: "04f969b62c21d495513c75870392b8159f6f5dfe86feff1de602c1b0c72b9f59",
   33: "08dd10e0ea72b9f84d49b366dda7c19302b0f3bd5a3592fd4eb53c68691e7699",
   34: "00452af4c9c96fa0fcff6d4b0e692a37012011c45058bd94ad2e64fe45b2a4fc",
+  35: "294da7d165bdf49923a2e988a953920a4ec318085ef0ee0bf72b681de74f518c",
 };
 
 /** Seznam superadminů se do bootstrapu vkládá z konfigurace, otisk na něm nezávisí. */

@@ -53,7 +53,7 @@ export default function Fixture() {
       {view === "contacts" && <ContactsClient initialContacts={rows.map((row) => ({
         id: row.id, name: row.customerName, ico: row.customerIco, dic: "CZ87654321", vatPayer: true,
         street: "Ukázková 123", city: "Praha", zip: "11000", country: "Česká republika", email: row.customerEmail,
-        phone: "+420 123 456 789", defaultDueDays: 14, defaultCurrency: null, defaultBankAccountId: null, note: "", aresVerifiedAt: null,
+        phone: "+420 123 456 789", defaultDueDays: 14, defaultCurrency: null, defaultBankAccountId: null, defaultLanguage: null, note: "", aresVerifiedAt: null,
         stats: { invoiceCount: 3, turnoverMinor: row.totalMinor, unpaidMinor: row.derived.remainingMinor },
       }))} />}
     </AppShell>

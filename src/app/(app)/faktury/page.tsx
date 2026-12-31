@@ -69,6 +69,7 @@ export default async function InvoicesPage() {
           city: contacts.city,
           zip: contacts.zip,
           email: contacts.email,
+          defaultLanguage: contacts.defaultLanguage,
         })
         .from(contacts)
         .where(eq(contacts.companyId, companyId))

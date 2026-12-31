@@ -512,6 +512,8 @@ export const contacts = pgTable(
     defaultBankAccountId: text("default_bank_account_id").references(() => bankAccounts.id, {
       onDelete: "set null",
     }),
+    /** Výchozí jazyk dokladů pro odběratele (cs | en); null = čeština. */
+    defaultLanguage: text("default_language"),
     note: text("note").notNull().default(""),
     aresVerifiedAt: text("ares_verified_at"),
     adisVerifiedAt: text("adis_verified_at"),

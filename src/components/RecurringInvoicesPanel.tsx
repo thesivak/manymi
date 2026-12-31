@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { formatIban, todayIso } from "@/lib/domain/czech";
+import { resolveDocumentLanguage } from "@/lib/domain/document-language";
 import {
   calculateInvoiceTotals,
   formatCzk,
@@ -67,6 +68,8 @@ interface ContactOption {
   city?: string;
   zip?: string;
   email: string;
+  /** Výchozí jazyk dokladů odběratele (null = čeština). */
+  defaultLanguage?: string | null;
 }
 
 interface CompanyMeta {
@@ -187,7 +190,7 @@ function buildInitialForm(
     currency: "CZK",
     vatMode: company.vatPayer ? "standard" : "non_vat",
     priceType: "without_vat",
-    printLanguage: "cs",
+    printLanguage: resolveDocumentLanguage({ contactDefault: contacts[0]?.defaultLanguage }).language,
     discountPercent: 0,
     noteBefore: "",
     noteAfter: company.defaultNoteAfter || "Děkujeme za spolupráci.",
@@ -810,7 +813,14 @@ export function RecurringInvoicesPanel({
                     <Select
                       value={form.contactId || NONE}
                       onValueChange={(v) =>
-                        setForm((p) => ({ ...p, contactId: v === NONE ? "" : v }))
+                        setForm((p) => ({
+                          ...p,
+                          contactId: v === NONE ? "" : v,
+                          // Nový odběratel = jeho výchozí jazyk; v podrobnostech ho lze změnit.
+                          printLanguage: resolveDocumentLanguage({
+                            contactDefault: contacts.find((c) => c.id === v)?.defaultLanguage,
+                          }).language,
+                        }))
                       }
                     >
                       <SelectTrigger id="rec-contact">

@@ -47,8 +47,14 @@ import {
   resolveDocumentBankAccount,
 } from "./bank-accounts";
 import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
-import { contactToolHandler, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
+import { contactToolHandler, CONTACT_TOOLS, parseLanguageArg, resolveInvoiceContact } from "./contacts";
 import { contactAccountCurrency } from "@/lib/domain/bank-account-choice";
+import {
+  asDocumentLanguage,
+  DEFAULT_NOTE_AFTER,
+  DOCUMENT_LANGUAGES,
+  resolveDocumentLanguage,
+} from "@/lib/domain/document-language";
 import { normalizeCurrencyCode, resolveDocumentCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 
 const VAT_REGIMES = [
@@ -214,8 +220,9 @@ export const MCP_TOOLS: McpToolDef[] = [
       "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR. " +
       "Odběratel: contactId z list_contacts (údaje se převezmou z adresáře, zadaná customer* pole je přepíší), jinak customerName / customerIco; doklad se naváže i na kontakt se shodným IČO nebo DIČ (odpovídá-li jich víc, je nutné contactId). Kontakt a údaje odběratele musí popisovat stejný subjekt. " +
       "Měna: currency > výchozí měna odběratele (jinak měna jeho výchozího účtu) > výchozí měna firmy > CZK. " +
+      "Jazyk dokladu (PDF): language > výchozí jazyk odběratele > čeština; texty položek se nepřekládají. " +
       `Bankovní účet: bankAccount (účty firmy vypíše list_bank_accounts); bez něj platí pořadí ${BANK_ACCOUNT_PRIORITY_TEXT}. ` +
-      "Splatnost a sleva bez zadání převezmou výchozí hodnoty odběratele. Odpověď vrací contactId, currencySource (explicit / contact / default), bankAccount a bankAccountSelection (explicit / contact / currency / default / none). " +
+      "Splatnost a sleva bez zadání převezmou výchozí hodnoty odběratele. Odpověď vrací contactId, currencySource a languageSource (explicit / contact / default), language, bankAccount a bankAccountSelection (explicit / contact / currency / default / none). " +
       "Koncept lze později upravit nástrojem update_invoice_draft. " +
       "Ve výsledku je total v měně dokladu (currency) a totalCzk přepočtený do Kč kurzem dokladu.",
     inputSchema: {
@@ -269,6 +276,11 @@ export const MCP_TOOLS: McpToolDef[] = [
           type: "string",
           description:
             "Kód měny: CZK nebo měna kurzovního lístku ČNB (výchozí: výchozí měna odběratele, jinak měna jeho výchozího účtu, jinak výchozí měna firmy, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
+        },
+        language: {
+          type: "string",
+          enum: [...DOCUMENT_LANGUAGES],
+          description: "Jazyk dokladu: cs nebo en (výchozí: jazyk odběratele, jinak cs). Uloží se k dokladu.",
         },
         orderNumber: { type: "string", description: "Číslo objednávky." },
         bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
@@ -392,7 +404,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "list_contacts",
     description:
-      "Vrátí adresář odběratelů firmy (id pro create_invoice / update_contact, IČO, DIČ, adresa, výchozí splatnost, výchozí měna defaultCurrency a výchozí účet firmy defaultBankAccountId).",
+      "Vrátí adresář odběratelů firmy (id pro create_invoice / update_contact, IČO, DIČ, adresa, výchozí splatnost, výchozí měna defaultCurrency, výchozí účet firmy defaultBankAccountId a jazyk dokladů language; null = čeština).",
     inputSchema: {
       type: "object",
       properties: {
@@ -788,6 +800,7 @@ async function executeMcpTool(
         id: inv.id,
         docType: inv.docType,
         number: inv.number,
+        language: asDocumentLanguage(inv.printLanguage) ?? "cs",
         status: derived.derived,
         statusLabel: derived.label,
         issueDate: inv.issueDate,
@@ -889,6 +902,7 @@ async function executeMcpTool(
       if (args.currency !== undefined && (typeof args.currency !== "string" || !normalizeCurrencyCode(args.currency))) {
         throw new Error(unsupportedCurrencyMessage(typeof args.currency === "string" ? args.currency : ""));
       }
+      const languageArg = args.language === undefined ? undefined : parseLanguageArg(args.language);
       const discountArg = optionalInteger(args, "discountPercent", 0, 100);
       if (
         args.vatMode !== undefined &&
@@ -933,6 +947,10 @@ async function executeMcpTool(
       const currencySource = resolvedCurrencySource === "explicit" || resolvedCurrencySource === "contact"
         ? resolvedCurrencySource
         : "default";
+      const { language, source: languageSource } = resolveDocumentLanguage({
+        explicit: languageArg,
+        contactDefault: contact?.defaultLanguage,
+      });
       const priceType: PriceType = args.priceType === "with_vat" ? "with_vat" : "without_vat";
 
       const normalizedItems = rawItems.map((raw, idx) => {
@@ -961,7 +979,7 @@ async function executeMcpTool(
         return {
           description,
           quantityMilli,
-          unit: typeof it.unit === "string" && it.unit.trim() ? it.unit.trim() : "ks",
+          unit: typeof it.unit === "string" && it.unit.trim() ? it.unit.trim() : language === "en" ? "pcs" : "ks",
           unitPriceMinor: Math.round(rawPrice * 100),
           priceType,
           vatRate: (it.vatRate as number | undefined) ?? company.defaultVatRate,
@@ -1046,6 +1064,7 @@ async function executeMcpTool(
         orderNumber: typeof args.orderNumber === "string" ? args.orderNumber.trim() : "",
         discountPercent: discountArg ?? contact?.defaultDiscountPercent ?? 0,
         currency,
+        printLanguage: language,
         priceType,
         vatMode: (args.vatMode as VatMode | undefined) ?? undefined,
         vatRegime,
@@ -1057,7 +1076,7 @@ async function executeMcpTool(
         noteAfter:
           typeof args.noteAfter === "string"
             ? args.noteAfter
-            : company.defaultNoteAfter || "Děkujeme za spolupráci.",
+            : company.defaultNoteAfter || DEFAULT_NOTE_AFTER.cs,
         customer,
         contactId: contact?.id ?? null,
         bankAccountId: bank?.id ?? null,
@@ -1078,6 +1097,8 @@ async function executeMcpTool(
         customerName: customer.name,
         contactId: contact?.id ?? null,
         currencySource,
+        language,
+        languageSource,
         issueDate,
         duzp,
         dueDate,
@@ -1285,6 +1306,7 @@ async function executeMcpTool(
           country: c.country,
           email: c.email,
           defaultDueDays: c.defaultDueDays,
+          language: asDocumentLanguage(c.defaultLanguage),
           defaultCurrency: c.defaultCurrency,
           defaultBankAccountId: c.defaultBankAccountId,
         }));

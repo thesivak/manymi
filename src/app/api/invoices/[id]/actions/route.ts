@@ -21,6 +21,7 @@ import {
   issueAdvanceTaxDocument,
   type BankSnapshotInput,
   type CustomerSnapshotInput,
+  followUpDocumentLanguage,
 } from "@/lib/domain/documents";
 import {
   DOC_TYPE_LABELS,
@@ -440,7 +441,7 @@ export async function POST(
       discountPercent: src.discountPercent,
       currency: src.currency,
       exchangeRateSource: "cnb",
-      printLanguage: src.printLanguage === "en" ? "en" : "cs",
+      printLanguage: await followUpDocumentLanguage(ctx.activeCompany.id, src),
       priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
       vatMode: src.vatMode as VatMode,
       vatRegime: (src.vatRegime as VatRegime) || undefined,

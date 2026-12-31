@@ -47,6 +47,7 @@ export interface ContactListItem {
   defaultDueDays: number | null;
   defaultCurrency: string | null;
   defaultBankAccountId: string | null;
+  defaultLanguage: string | null;
   note: string;
   aresVerifiedAt: string | null;
   stats: {
@@ -113,6 +114,7 @@ const EMPTY_FORM = {
   defaultDueDays: "",
   defaultCurrency: "",
   defaultBankAccountId: "",
+  defaultLanguage: "",
   note: "",
   aresVerifiedAt: null as string | null,
 };
@@ -176,6 +178,7 @@ export function ContactsClient({
       defaultDueDays: c.defaultDueDays != null ? String(c.defaultDueDays) : "",
       defaultCurrency: c.defaultCurrency ?? "",
       defaultBankAccountId: c.defaultBankAccountId ?? "",
+      defaultLanguage: c.defaultLanguage ?? "",
       note: c.note,
       aresVerifiedAt: c.aresVerifiedAt,
     });
@@ -246,6 +249,7 @@ export function ContactsClient({
         defaultDueDays: form.defaultDueDays ? Number(form.defaultDueDays) : null,
         defaultCurrency: form.defaultCurrency || null,
         defaultBankAccountId: form.defaultBankAccountId || null,
+        defaultLanguage: form.defaultLanguage || null,
         note: form.note,
         aresVerifiedAt: form.aresVerifiedAt,
       };
@@ -519,8 +523,26 @@ export function ContactsClient({
                   </Select>
                 </div>
               </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="c-lang">Jazyk dokladů</Label>
+                  <Select
+                    value={form.defaultLanguage || NONE}
+                    onValueChange={(v) => setForm((p) => ({ ...p, defaultLanguage: v === NONE ? "" : v }))}
+                  >
+                    <SelectTrigger id="c-lang">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Výchozí (čeština)</SelectItem>
+                      <SelectItem value="cs">Čeština</SelectItem>
+                      <SelectItem value="en">Angličtina</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
               <p className="text-xs text-muted-foreground">
-                Nová faktura pro tohoto odběratele převezme výchozí měnu a účet. Bez výchozí měny se použije měna účtu. Na faktuře je lze vždy ručně změnit.
+                Nový doklad pro tohoto odběratele převezme výchozí měnu, účet a jazyk. Bez výchozí měny se použije měna účtu. Na dokladu je lze vždy ručně změnit.
               </p>
 
               <div className="flex items-center gap-3 pt-2">

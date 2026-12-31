@@ -22,7 +22,7 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
   const withPattern = (dump: Awaited<ReturnType<typeof dumpTables>>) => ({
     ...dump,
     number_sequences: dump.number_sequences.map((row) => ({ ...row, pattern: "yyyy-n" })),
-    contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null })),
+    contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null, default_language: null })),
     // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.
     invoices: (dump.invoices ?? []).map((row) => ({
       ...row, bank_account_source: null, bank_account_source_ref: null, explicit_variable_symbol: null,
@@ -30,7 +30,7 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
   });
 
   it("přidá jen nové sloupce, veškerá obchodní data zůstanou beze změny", async () => {
-    // Existující odběratel: po migraci má výchozí měnu a účet NULL, ostatní údaje beze změny.
+    // Existující odběratel: po migraci má výchozí měnu, účet a jazyk NULL, ostatní údaje beze změny.
     await v29.sql`INSERT INTO contacts (id, company_id, name, dic, country, default_due_days, created_at, updated_at)
       VALUES ('zapfloor', ${V29_COMPANY_ID}, 'Zapfloor Next generation', 'BE0552588214', 'Belgie', 15, '2026-01-01', '2026-01-01')`;
     const before = await dumpTables(v29.sql);

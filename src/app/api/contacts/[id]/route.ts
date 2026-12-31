@@ -6,6 +6,7 @@ import { contacts } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { ContactDefaultsError, updateContactRow } from "@/lib/domain/contact-defaults";
 import { validateDic } from "@/lib/domain/czech";
+import { DOCUMENT_LANGUAGES } from "@/lib/domain/document-language";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const updateSchema = z.object({
@@ -33,6 +34,8 @@ const updateSchema = z.object({
     .optional(),
   defaultCurrency: z.string().trim().nullable().optional(),
   defaultBankAccountId: z.string().trim().nullable().optional(),
+  /** Výchozí jazyk dokladů odběratele; null = čeština. */
+  defaultLanguage: z.enum(DOCUMENT_LANGUAGES, { message: "Jazyk dokladů musí být cs nebo en." }).nullable().optional(),
   note: z.string().trim().optional(),
   aresVerifiedAt: z.string().nullable().optional(),
 });

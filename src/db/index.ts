@@ -1146,6 +1146,8 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   33: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source_ref TEXT`],
   // VS zadaný výslovně (platí, jen pokud se rovná variable_symbol); NULL = odvozený nebo starší doklad.
   34: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS explicit_variable_symbol TEXT`],
+  // Výchozí jazyk dokladů odběratele (cs | en); NULL = čeština. Existující kontakty se nemění.
+  35: [`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_language TEXT`],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

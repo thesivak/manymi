@@ -71,6 +71,8 @@ const patchSchema = z.object({
   expectedUpdatedAt: z.string().trim().min(1).optional(),
   /** Celková částka, se kterou uživatel potvrdil přepočet konceptu při vystavení (viz 409 `amounts_confirmation_required`). */
   confirmRecalculatedTotalMinor: z.number().int().optional(),
+  /** DPH k témuž potvrzení (stejná celková částka může mít po změně záloh jinou daň). */
+  confirmRecalculatedVatTotalMinor: z.number().int().optional(),
   sequenceId: z.string().nullable().optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   printLanguage: z.enum(["cs", "en"]).optional(),
@@ -294,6 +296,7 @@ export async function PATCH(
       actorLabel: ctx.userEmail || "web",
       action: input.action === "issue" ? "issue" : "update",
       confirmRecalculatedTotalMinor: input.confirmRecalculatedTotalMinor,
+      confirmRecalculatedVatTotalMinor: input.confirmRecalculatedVatTotalMinor,
       sequenceId: input.sequenceId,
       number: input.number,
       contactId: input.contactId,

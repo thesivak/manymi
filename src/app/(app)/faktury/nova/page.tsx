@@ -22,6 +22,7 @@ import {
 } from "@/lib/domain/bank-account-choice";
 import { resolveContact } from "@/lib/domain/contact-identity";
 import { resolveDocumentCurrency } from "@/lib/domain/currencies";
+import { resolveDocumentLanguage } from "@/lib/domain/document-language";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, formatNextNumber, previewNextNumber } from "@/lib/domain/numbering";
@@ -149,6 +150,12 @@ export default async function NewInvoicePage({
     contactDefaultBankAccountId: preselectedContact?.defaultBankAccountId,
   });
 
+  // Jazyk: vyúčtování zálohy > výchozí jazyk odběratele > čeština (stejně jako MCP a editor).
+  const initialLanguage = resolveDocumentLanguage({
+    explicit: settle?.printLanguage,
+    contactDefault: preselectedContact?.defaultLanguage,
+  }).language;
+
   const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
   const initialVatMode: VatMode = settle
     ? settle.vatMode
@@ -215,7 +222,7 @@ export default async function NewInvoicePage({
         priceType:
           (settle?.priceType ?? (tpl?.priceType as PriceType | undefined) ?? (company.defaultPriceType as PriceType)) ||
           "without_vat",
-        printLanguage: settle?.printLanguage ?? (company.defaultPrintLang === "en" ? "en" : "cs"),
+        printLanguage: initialLanguage,
         sequenceId: matchingSeq?.id ?? "",
         number: nextNumber,
         contactId: settle?.contactId ?? preselectedContact?.id ?? "",
@@ -330,7 +337,7 @@ export default async function NewInvoicePage({
                     id: "row-1",
                     description: "",
                     quantityStr: "1",
-                    unit: "ks",
+                    unit: initialLanguage === "en" ? "pcs" : "ks",
                     unitPriceStr: "",
                     vatRate: company.vatPayer ? company.defaultVatRate : 0,
                   },

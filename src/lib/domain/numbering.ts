@@ -380,7 +380,9 @@ export interface AllocatedNumber {
  *
  * Číslo ve formátu řady:
  * - n >= next → použije se n a čítač skočí na n + 1 (záměrný posun),
- * - n <  next → zastaralý náhled (číslo už někdo vzal) → přidělí se další volné.
+ * - n <  next → zastaralý náhled (číslo už někdo vzal) → přidělí se další volné,
+ * - n == next, ale číslo už má jiný doklad (např. koncept s předvyplněným číslem) → aplikace ho jen
+ *   nabídla, přidělí se další volné. Obsazené číslo za čítačem zadal uživatel, to hlásí volající.
  */
 export async function allocateDocumentNumber(
   tx: DbTransaction,
@@ -403,9 +405,10 @@ export async function allocateDocumentNumber(
       ? effectiveNextNumber(seq, await loadSequencesForType(tx, input.companyId, input.docType))
       : 0;
   const floor = Math.max(requestedN ?? 0, sharedNext);
+  const chosenByUser = requestedN !== null && requestedN > Math.max(seq.nextNumber, sharedNext);
   for (let attempt = 0; attempt < MAX_OCCUPIED_SKIPS; attempt += 1) {
     const allocated = await bumpSequence(tx, input.companyId, seq.id, floor);
-    if (requestedN !== null) return allocated;
+    if (chosenByUser) return allocated;
     const occupied = await isNumberOccupied(tx, input.companyId, input.docType, allocated.number);
     if (!occupied) return allocated;
   }
@@ -413,6 +416,31 @@ export async function allocateDocumentNumber(
 }
 
 const MAX_OCCUPIED_SKIPS = 50;
+
+/**
+ * Vystavení konceptu, který už číslo řady má (předvyplněné při dřívějším uložení). Číslo zůstane,
+ * jen se čítač posune za něj, aby ho řada nepřidělila znovu; nikdy se nevrací zpět. Číslo mimo
+ * formát řady (vlastní) čítač nemění. Vrací ID řady, do které číslo patří, jinak null.
+ * Volejte uvnitř `db.transaction` spolu s vystavením dokladu.
+ */
+export async function claimSequenceNumber(
+  tx: DbTransaction,
+  input: { companyId: string; docType: SequenceDocType; issueDate: string; number: string; sequenceId?: string | null },
+): Promise<string | null> {
+  const year = issueYearFromDate(input.issueDate);
+  const rows = await loadSequencesForType(tx, input.companyId, input.docType);
+  const matches = rows
+    .filter((s) => (s.id === input.sequenceId || s.year === year) && parseSeriesNumber(s, input.number) !== null)
+    .sort((a, b) => Number(b.id === input.sequenceId) - Number(a.id === input.sequenceId) || compareSequencesForDefault(a, b));
+  const seq = matches[0];
+  if (!seq) return null;
+  const claimed = parseSeriesNumber(seq, input.number)!;
+  await tx
+    .update(numberSequences)
+    .set({ nextNumber: sql`GREATEST(${numberSequences.nextNumber}, ${claimed + 1}::integer)` })
+    .where(and(eq(numberSequences.id, seq.id), eq(numberSequences.companyId, input.companyId)));
+  return seq.id;
+}
 
 async function bumpSequence(
   tx: DbTransaction,

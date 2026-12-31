@@ -6,6 +6,7 @@ import { lookupAresByIco } from "@/lib/domain/ares";
 import { ContactDefaultsError, resolveContactDefaults, updateContactRow } from "@/lib/domain/contact-defaults";
 import { dicKey, icoKey, resolveContact } from "@/lib/domain/contact-identity";
 import { normalizeDic, validateDic } from "@/lib/domain/czech";
+import { DOCUMENT_LANGUAGES, asDocumentLanguage, type DocumentLanguage } from "@/lib/domain/document-language";
 import { bankAccountSummary, findCompanyBankAccount, loadCompanyBankAccounts } from "./bank-accounts";
 import type { McpToolDef } from "./server";
 
@@ -25,6 +26,11 @@ const FIELD_PROPS = {
   phone: { type: "string" },
   web: { type: "string" },
   note: { type: "string" },
+  language: {
+    type: ["string", "null"],
+    enum: [...DOCUMENT_LANGUAGES, null],
+    description: "Výchozí jazyk dokladů odběratele: cs (čeština) nebo en (angličtina). null = čeština.",
+  },
   defaultDueDays: { type: ["integer", "null"], minimum: 0, maximum: 365, description: "Výchozí splatnost ve dnech (null = podle firmy)." },
   defaultCurrency: {
     type: ["string", "null"],
@@ -38,13 +44,13 @@ const FIELD_PROPS = {
 } as const;
 
 const DEFAULTS_NOTE =
-  "create_invoice pro tento kontakt (contactId, nebo shoda IČO / DIČ) bez currency a bankAccount použije výchozí měnu (jinak měnu výchozího účtu) a účet kontaktu; na dokladu je lze vždy přepsat.";
+  "create_invoice pro tento kontakt (contactId, nebo shoda IČO / DIČ) bez currency a bankAccount použije výchozí měnu (jinak měnu výchozího účtu) a účet kontaktu, bez language jazyk kontaktu; na dokladu je lze vždy přepsat.";
 
 export const CONTACT_TOOLS: McpToolDef[] = [
   {
     name: "create_contact",
     description:
-      "Založí odběratele v adresáři firmy včetně volitelné výchozí měny (defaultCurrency) a výchozího účtu firmy (defaultBankAccount). " +
+      "Založí odběratele v adresáři firmy včetně volitelné výchozí měny (defaultCurrency), výchozího účtu firmy (defaultBankAccount) a jazyka dokladů (language). " +
       "S českým IČO bez názvu se údaje načtou z ARES. Odběratele se stejným IČO nebo DIČ odmítne (použijte update_contact). " +
       DEFAULTS_NOTE,
     inputSchema: { type: "object", properties: FIELD_PROPS, additionalProperties: false },
@@ -52,7 +58,7 @@ export const CONTACT_TOOLS: McpToolDef[] = [
   {
     name: "update_contact",
     description:
-      "Upraví odběratele v adresáři firmy (contactId z list_contacts). Mění se jen zadaná pole, včetně výchozí měny (defaultCurrency) a výchozího účtu firmy (defaultBankAccount); null je vymaže. " +
+      "Upraví odběratele v adresáři firmy (contactId z list_contacts). Mění se jen zadaná pole, včetně výchozí měny (defaultCurrency), výchozího účtu firmy (defaultBankAccount) a jazyka dokladů (language); null je vymaže. " +
       "Už vystavené doklady se nemění. " +
       DEFAULTS_NOTE,
     inputSchema: {
@@ -70,6 +76,14 @@ interface ParsedContactArgs {
   defaultDueDays?: number | null;
   defaultCurrency?: string | null;
   defaultBankAccount?: string | null;
+  language?: DocumentLanguage | null;
+}
+
+/** Argument `language` (create_invoice, update_invoice_draft, kontakty): přesně cs nebo en. */
+export function parseLanguageArg(raw: unknown): DocumentLanguage {
+  const lang = typeof raw === "string" ? asDocumentLanguage(raw) : null;
+  if (!lang) throw new Error(`Neplatný argument language. Povolené: ${DOCUMENT_LANGUAGES.join(", ")}.`);
+  return lang;
 }
 
 function parseContactArgs(args: Record<string, unknown>, extraKeys: string[]): ParsedContactArgs {
@@ -100,6 +114,9 @@ function parseContactArgs(args: Record<string, unknown>, extraKeys: string[]): P
       throw new Error("Výchozí splatnost musí být celé číslo 0 až 365 dní (nebo null).");
     }
     out.defaultDueDays = v as number | null;
+  }
+  if (args.language !== undefined) {
+    out.language = args.language === null ? null : parseLanguageArg(args.language);
   }
   for (const key of ["defaultCurrency", "defaultBankAccount"] as const) {
     const v = args[key];
@@ -140,6 +157,7 @@ export async function contactSummary(company: Pick<Company, "id">, c: Contact) {
     email: c.email,
     phone: c.phone,
     defaultDueDays: c.defaultDueDays,
+    language: asDocumentLanguage(c.defaultLanguage),
     defaultCurrency: c.defaultCurrency,
     defaultBankAccountId: c.defaultBankAccountId,
     defaultBankAccount: acc ? bankAccountSummary(acc) : null,
@@ -191,6 +209,7 @@ export async function createContact(company: Company, args: Record<string, unkno
     defaultDueDays: p.defaultDueDays ?? null,
     defaultCurrency: defaults.defaultCurrency ?? null,
     defaultBankAccountId: defaults.defaultBankAccountId ?? null,
+    defaultLanguage: p.language ?? null,
     createdAt: now,
     updatedAt: now,
   });
@@ -217,6 +236,7 @@ export async function updateContact(company: Company, args: Record<string, unkno
       ...(p.defaultDueDays !== undefined ? { defaultDueDays: p.defaultDueDays } : {}),
       ...(p.defaultCurrency !== undefined ? { defaultCurrency: p.defaultCurrency } : {}),
       ...(defaultBankAccountId !== undefined ? { defaultBankAccountId } : {}),
+      ...(p.language !== undefined ? { defaultLanguage: p.language } : {}),
     });
   } catch (err) {
     if (err instanceof ContactDefaultsError) throw new Error(err.message);

@@ -57,10 +57,22 @@ import {
 } from "./contact-identity";
 import { isSupportedCurrency, resolveDocumentCurrency, unsupportedCurrencyMessage } from "./currencies";
 import {
+  advancePaymentItemText,
+  advanceTaxDocumentNote,
+  asDocumentLanguage,
+  resolveDocumentLanguage,
+  settlementNote,
+  type DocumentLanguage,
+} from "./document-language";
+import {
   amountsDifference,
   describeAmountsDifference,
+  headerAmounts,
   sameDraftCalculation,
+  type AmountsDifference,
+  type AmountsDifferenceReason,
   type DraftCalculation,
+  type StoredHeaderAmounts,
 } from "./stored-amounts";
 import {
   addDaysIso,
@@ -92,6 +104,7 @@ import {
 } from "./money";
 import {
   allocateDocumentNumber,
+  claimSequenceNumber,
   buildDraftPlaceholderNumber,
   inspectAndRollbackDocumentNumber,
   isDraftPlaceholderNumber,
@@ -1029,11 +1042,15 @@ function missingRateWarnings(currency: string, duzp: string, rateNumeric: number
   ];
 }
 
-type DirectoryContact = ContactIdentity & { defaultCurrency: string | null; defaultBankAccountId: string | null };
+type DirectoryContact = ContactIdentity & {
+  defaultCurrency: string | null;
+  defaultBankAccountId: string | null;
+  defaultLanguage: string | null;
+};
 
 /**
- * Automaticky předvyplněná měna a účet (`currencySource: "auto"`, automatický `bankAccountSource`)
- * musí odpovídat kontaktu, na který se doklad naváže. Liší-li se (kontakt mezitím přibyl nebo se
+ * Automaticky předvyplněná měna, účet a jazyk (`currencySource` / `printLanguageSource: "auto"`,
+ * automatický `bankAccountSource`) musí odpovídat kontaktu, na který se doklad naváže. Liší-li se (kontakt mezitím přibyl nebo se
  * změnil, klient ho nenašel), doklad se nevytvoří: změnit měnu za uživatele by změnilo význam cen.
  * Ručně zvolené hodnoty se neposuzují.
  */
@@ -1044,8 +1061,18 @@ async function assertAutomaticPreferences(params: {
   currencySource: "explicit" | "auto";
   bankAccountId: string | null;
   bankAccountSource: StoredBankAccountSource | null;
+  /** Automaticky předvyplněný jazyk; undefined = zvolený uživatelem nebo ho doplní server. */
+  autoLanguage?: DocumentLanguage;
 }): Promise<void> {
   const { company, contact } = params;
+  const expectedLanguage = resolveDocumentLanguage({ contactDefault: contact.defaultLanguage }).language;
+  if (params.autoLanguage && params.autoLanguage !== expectedLanguage) {
+    throw new DocumentDomainError(
+      `Odběratel odpovídá kontaktu ${contact.name} z adresáře, který má doklady ${expectedLanguage === "en" ? "anglicky" : "česky"}, doklad je ale předvyplněný jinak. ` +
+        "Vyberte kontakt z adresáře znovu, nebo jazyk dokladu zvolte ručně.",
+      409,
+    );
+  }
   const autoCurrency = params.currencySource === "auto";
   const autoBank =
     Boolean(params.bankAccountId) && params.bankAccountSource !== null && params.bankAccountSource !== "explicit";
@@ -1082,9 +1109,27 @@ async function loadContactDirectory(companyId: string): Promise<DirectoryContact
       dic: contacts.dic,
       defaultCurrency: contacts.defaultCurrency,
       defaultBankAccountId: contacts.defaultBankAccountId,
+      defaultLanguage: contacts.defaultLanguage,
     })
     .from(contacts)
     .where(eq(contacts.companyId, companyId));
+}
+
+/**
+ * Jazyk dokladu, který vzniká z jiného (dobropis, vrubopis, vyúčtování, daňový doklad k platbě,
+ * převod nabídky, duplikát): výchozí jazyk odběratele, bez něj jazyk zdrojového dokladu.
+ */
+export async function followUpDocumentLanguage(
+  companyId: string,
+  src: Pick<Invoice, "contactId" | "printLanguage">,
+): Promise<DocumentLanguage> {
+  const [contact] = src.contactId
+    ? await db
+        .select({ defaultLanguage: contacts.defaultLanguage })
+        .from(contacts)
+        .where(and(eq(contacts.id, src.contactId), eq(contacts.companyId, companyId)))
+    : [];
+  return asDocumentLanguage(contact?.defaultLanguage) ?? asDocumentLanguage(src.printLanguage) ?? "cs";
 }
 
 /**
@@ -1245,7 +1290,10 @@ export interface CreateDocumentInput {
   exchangeRateDate?: string | null;
   exchangeRateSource?: string | null;
   exchangeRateMilli?: number | null;
-  printLanguage?: "cs" | "en";
+  /** Jazyk dokladu; bez něj výchozí jazyk navázaného odběratele, jinak čeština. */
+  printLanguage?: DocumentLanguage;
+  /** Jazyk předvyplněný automaticky (`auto`), nebo zvolený uživatelem (`explicit`, výchozí). */
+  printLanguageSource?: "explicit" | "auto";
   priceType?: PriceType;
   vatMode?: VatMode;
   vatRegime?: VatRegime;
@@ -1256,6 +1304,11 @@ export interface CreateDocumentInput {
   advanceDeductions?: AdvanceDeductionInput[];
   advanceDeductionTargets?: AdvanceDeductionTargetInput[];
   relatedDocumentId?: string | null;
+  /**
+   * Částky, které uživatel při vystavení viděl (vyúčtování zálohy v editoru). Liší-li se konečný
+   * výpočet pod zámkem zálohy, vystavení skončí 409 a editor si vyžádá potvrzení nových částek.
+   */
+  expectedAmounts?: StoredHeaderAmounts;
   sourcePaymentId?: string | null;
   originalDocumentNumber?: string;
   originalDuzp?: string | null;
@@ -1507,8 +1560,13 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
       currencySource: input.currencySource ?? "explicit",
       bankAccountId: input.bankAccountId || null,
       bankAccountSource: input.bankAccountSource ?? null,
+      autoLanguage: input.printLanguageSource === "auto" ? input.printLanguage : undefined,
     });
   }
+  const { language: printLanguage } = resolveDocumentLanguage({
+    explicit: input.printLanguage,
+    contactDefault: contactDirectory.find((c) => c.id === linkedContactId)?.defaultLanguage,
+  });
   if (!input.copiedFromDocument) assertItemSigns(docType, input.items);
 
   let bankSnapshot: BankSnapshotInput = {
@@ -1651,7 +1709,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
     vatStatus,
     vatRegime,
     normalizedItems.map((i) => i.taxCategory),
-    input.printLanguage === "en" ? "en" : "cs",
+    printLanguage,
     input.pdpCode ?? "",
   );
   const vatClause = clauses.join(" ");
@@ -2134,6 +2192,14 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
           }
         }
 
+        // Doklad se vystaví jen s částkami, které uživatel viděl (platby zálohy se mohly mezitím změnit).
+        if (input.expectedAmounts) {
+          assertAmountsConfirmed(amountsDifference(input.expectedAmounts, effectiveTotals), {
+            currency,
+            reason: "changed",
+          });
+        }
+
         const closedThrough = await getClosedThroughDuzp(tx, company.id);
         assertSupplyNotNegative(docType, effectiveTotals);
         const validation = validateForIssue({
@@ -2305,7 +2371,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         exchangeRateAmount: effectiveFx.amount,
         exchangeRateDate: effectiveFx.date || null,
         exchangeRateSource: effectiveFx.source,
-        printLanguage: input.printLanguage ?? "cs",
+        printLanguage,
         priceType,
         vatMode,
         vatRegime,
@@ -3687,7 +3753,7 @@ export async function createCorrectiveDocumentDraft(params: {
         : srcHist?.historicalRate
           ? rateToMilli(srcHist.historicalRate, srcHist.historicalRateAmount ?? 1)
           : undefined,
-    printLanguage: src.printLanguage === "en" ? "en" : "cs",
+    printLanguage: await followUpDocumentLanguage(company.id, src),
     priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
     vatMode: src.vatMode as VatMode,
     vatRegime: (src.vatRegime as VatRegime) || undefined,
@@ -3908,6 +3974,7 @@ export async function issueAdvanceTaxDocument(params: {
     grossByRate.set(it.vatRate, prev);
   }
 
+  const printLanguage = await followUpDocumentLanguage(company.id, proforma);
   const uncoveredMinor = uncoveredByPayment.get(targetAlloc.paymentId) ?? 0;
   const receivedGross = Math.min(targetAlloc.amountMinor, uncoveredMinor);
   if (receivedGross <= 0) {
@@ -3921,9 +3988,9 @@ export async function issueAdvanceTaxDocument(params: {
 
   if (rateEntries.length === 0 || totalProformaGross <= 0) {
     taxDocItems.push({
-      description: `Přijatá platba k zálohové faktuře č. ${proforma.number}`,
+      description: advancePaymentItemText(printLanguage, proforma.number),
       quantityMilli: 1000,
-      unit: "ks",
+      unit: printLanguage === "en" ? "pcs" : "ks",
       unitPriceMinor: receivedGross,
       priceType: "with_vat",
       vatRate: company.defaultVatRate,
@@ -3939,9 +4006,9 @@ export async function issueAdvanceTaxDocument(params: {
       allocated += share;
       if (share <= 0) return;
       taxDocItems.push({
-        description: `Přijatá platba k zálohové faktuře č. ${proforma.number} (sazba DPH ${rate} %)`,
+        description: advancePaymentItemText(printLanguage, proforma.number, rate),
         quantityMilli: 1000,
-        unit: "ks",
+        unit: printLanguage === "en" ? "pcs" : "ks",
         unitPriceMinor: share,
         priceType: "with_vat",
         vatRate: rate,
@@ -3990,7 +4057,7 @@ export async function issueAdvanceTaxDocument(params: {
     currency: proforma.currency,
     // Kurz ČNB se načte čerstvý ke dni přijetí platby (`paymentDate`)
     exchangeRateSource: "cnb",
-    printLanguage: proforma.printLanguage === "en" ? "en" : "cs",
+    printLanguage,
     priceType: "with_vat",
     vatMode: proforma.vatMode as VatMode,
     vatRegime: (proforma.vatRegime as VatRegime) || undefined,
@@ -3999,7 +4066,12 @@ export async function issueAdvanceTaxDocument(params: {
     showQr: false,
     relatedDocumentId: proforma.id,
     sourcePaymentId: targetAlloc.paymentId,
-    noteBefore: `Daňový doklad k přijaté platbě ${formatCzk(receivedGross, { currency: proforma.currency })} ze dne ${paymentDate} k zálohové faktuře č. ${proforma.number}. Doklad je již uhrazen — neplaťte.`,
+    noteBefore: advanceTaxDocumentNote(printLanguage, {
+      amountMinor: receivedGross,
+      currency: proforma.currency,
+      paymentDate,
+      proformaNumber: proforma.number,
+    }),
     noteAfter: proforma.noteAfter,
     items: taxDocItems,
   });
@@ -4034,7 +4106,7 @@ export type ProformaSettlementPrefill =
       orderNumber: string;
       discountPercent: number;
       currency: string;
-      printLanguage: "cs" | "en";
+      printLanguage: DocumentLanguage;
       priceType: PriceType;
       vatMode: VatMode;
       vatRegime: VatRegime;
@@ -4117,9 +4189,15 @@ export async function prepareProformaSettlementPrefill(
   const taxedNumbers = [
     ...new Set(advanceDeductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber)),
   ];
+  const printLanguage = await followUpDocumentLanguage(company.id, src);
   const noteBefore =
     totalDeducted > 0
-      ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zálohy ${formatCzk(totalDeducted, { currency: src.currency })}${taxedNumbers.length ? `, daňový doklad č. ${taxedNumbers.join(", ")}` : ""}).`
+      ? settlementNote(printLanguage, {
+          proformaNumber: src.number,
+          deductedMinor: totalDeducted,
+          currency: src.currency,
+          taxDocumentNumbers: taxedNumbers,
+        })
       : src.noteBefore;
 
   const rawBank = JSON.parse(src.bankSnapshotJson) as BankSnapshotInput;
@@ -4156,7 +4234,7 @@ export async function prepareProformaSettlementPrefill(
     orderNumber: src.orderNumber ?? "",
     discountPercent: src.discountPercent,
     currency: src.currency || company.defaultCurrency || "CZK",
-    printLanguage: src.printLanguage === "en" ? "en" : "cs",
+    printLanguage,
     priceType: (src.priceType as PriceType) || "without_vat",
     vatMode: (src.vatMode as VatMode) || (vatStatus === "vat_payer" ? "standard" : "non_vat"),
     vatRegime,
@@ -4329,9 +4407,15 @@ export async function convertToInvoiceDraft(params: {
 
   const totalDeducted = advanceDeductions.reduce((a, d) => a + d.totalMinor, 0);
   const taxedNumbers = [...new Set(advanceDeductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber))];
+  const printLanguage = await followUpDocumentLanguage(company.id, src);
   const noteBefore =
     totalDeducted > 0
-      ? `Vyúčtování zálohové faktury č. ${src.number} (odpočet zálohy ${formatCzk(totalDeducted, { currency: src.currency })}${taxedNumbers.length ? `, daňový doklad č. ${taxedNumbers.join(", ")}` : ""}).`
+      ? settlementNote(printLanguage, {
+          proformaNumber: src.number,
+          deductedMinor: totalDeducted,
+          currency: src.currency,
+          taxDocumentNumbers: taxedNumbers,
+        })
       : src.noteBefore;
 
   const created = await createOrIssueDocument({
@@ -4360,7 +4444,7 @@ export async function convertToInvoiceDraft(params: {
     currency: src.currency,
     // Aktuální kurz ČNB ke dni nového DUZP (nikoli zastaralý kurz nabídky/zálohy)
     exchangeRateSource: "cnb",
-    printLanguage: src.printLanguage === "en" ? "en" : "cs",
+    printLanguage,
     priceType: src.priceType === "with_vat" ? "with_vat" : "without_vat",
     vatMode: src.vatMode as VatMode,
     vatRegime: (src.vatRegime as VatRegime) || undefined,
@@ -4571,10 +4655,11 @@ export interface UpdateDraftInput {
   actorApiKeyId?: string | null;
   action: "update" | "issue";
   /**
-   * Potvrzení přepočtu při vystavení konceptu, jehož uložené částky se liší od výpočtu z položek:
-   * celková částka po přepočtu, kterou uživatel odsouhlasil. Bez ní vystavení skončí 409.
+   * Potvrzení přepočtu při vystavení: celková částka (a DPH), kterou uživatel odsouhlasil. Porovnává
+   * se s konečnými částkami dokladu pod zámkem; bez shody vystavení skončí 409 s aktuálními částkami.
    */
   confirmRecalculatedTotalMinor?: number;
+  confirmRecalculatedVatTotalMinor?: number;
   /** Vazba na kontakt z adresáře (null = bez vazby); ověří se proti firmě a uloží se se snapshotem odběratele. */
   contactId?: string | null;
   sequenceId?: string | null;
@@ -4603,7 +4688,7 @@ export interface UpdateDraftInput {
   exchangeRateDate?: string | null;
   exchangeRateSource?: string | null;
   exchangeRateMilli?: number | null;
-  printLanguage?: "cs" | "en";
+  printLanguage?: DocumentLanguage;
   priceType?: PriceType;
   vatMode?: VatMode;
   vatRegime?: VatRegime;
@@ -4623,6 +4708,32 @@ export interface UpdateDraftInput {
 
 /** Kód chyby 409 (`details.code`): vystavení čeká na potvrzení přepočtených částek. */
 export const AMOUNTS_CONFIRMATION_REQUIRED = "amounts_confirmation_required";
+
+/** Odmítne vystavení (409), když se konečné částky liší od těch, které uživatel viděl a nepotvrdil je. */
+function assertAmountsConfirmed(
+  difference: AmountsDifference | null,
+  p: {
+    currency: string;
+    reason: AmountsDifferenceReason;
+    confirmedTotalMinor?: number;
+    confirmedVatTotalMinor?: number;
+  },
+): void {
+  if (!difference) return;
+  const { totalMinor, vatTotalMinor } = difference.calculated;
+  if (
+    p.confirmedTotalMinor === totalMinor &&
+    (p.confirmedVatTotalMinor === undefined || p.confirmedVatTotalMinor === vatTotalMinor)
+  ) {
+    return;
+  }
+  throw new DocumentDomainError(
+    `${describeAmountsDifference(difference, p.currency, p.reason)} Vystavený doklad bude mít celkem ${formatCzk(totalMinor, { currency: p.currency })}, vystavení proto potvrďte.`,
+    409,
+    [],
+    { code: AMOUNTS_CONFIRMATION_REQUIRED, amounts: difference, reason: p.reason },
+  );
+}
 
 type DraftTotals = ReturnType<typeof calculateInvoiceTotals>;
 
@@ -4725,7 +4836,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     | "card";
   const nextDiscount = input.discountPercent ?? existing.discountPercent;
   const nextShowQr = input.showQr ?? existing.showQr;
-  const nextPrintLang = input.printLanguage ?? (existing.printLanguage === "en" ? "en" : "cs");
+  const nextPrintLang = input.printLanguage ?? asDocumentLanguage(existing.printLanguage) ?? "cs";
 
   const currentBank = JSON.parse(existing.bankSnapshotJson) as BankSnapshotInput;
   let nextBank: BankSnapshotInput = currentBank;
@@ -5085,6 +5196,8 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         : (input.exchangeRateMilli ?? existing.exchangeRateMilli),
     strict: input.action === "issue" && (isTax || currency !== "CZK") && !isLinkedCorrective,
   });
+  // Korunový doklad kurz nemá; úprava bez změny měny a DUZP mu nedoplňuje ani jeho datum (import).
+  if (input.action === "update" && currency === "CZK" && !duzpOrCurrencyChanged) fx.date = existing.exchangeRateDate ?? "";
   const fxWarnings = input.action === "update" ? missingRateWarnings(currency, nextDuzp, fx.rateNumeric) : [];
 
   const calculation: DraftCalculation = {
@@ -5134,19 +5247,8 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     currency: existing.currency.trim().toUpperCase(),
   };
   const calculationUnchanged = sameDraftCalculation(storedCalculation, calculation);
+  // Rozdíl při vystavení se posuzuje až proti konečným částkám v transakci (platby zálohy se mohly změnit).
   const storedDifference = calculationUnchanged ? amountsDifference(existing, totals) : null;
-  if (
-    input.action === "issue" &&
-    storedDifference &&
-    input.confirmRecalculatedTotalMinor !== totals.totalMinor
-  ) {
-    throw new DocumentDomainError(
-      `${describeAmountsDifference(storedDifference, currency)} Vystavený doklad bude mít vypočtené částky, vystavení proto potvrďte (confirmRecalculatedTotalMinor: ${totals.totalMinor}), nebo upravte položky.`,
-      409,
-      [],
-      { code: AMOUNTS_CONFIRMATION_REQUIRED, amounts: storedDifference },
-    );
-  }
   const storedCategories = calculationUnchanged
     ? calculateInvoiceTotals(storedCalculation).items.map((it) => it.taxCategory)
     : [];
@@ -5595,6 +5697,17 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           }
         }
 
+        // Konečné částky po všech přepočtech pod zámkem musí odpovídat tomu, co uživatel viděl
+        // (uložené částky, nebo výpočet z upraveného konceptu), jinak je musí výslovně potvrdit.
+        // Odmítnutí vrátí celou transakci: číslo se nespotřebuje a odpočty záloh zůstanou.
+        const recalculated = amountsDifference(calculationUnchanged ? existing : headerAmounts(totals), effectiveTotals);
+        assertAmountsConfirmed(recalculated, {
+          currency,
+          reason: calculationUnchanged && !lockedParentProforma ? "stored" : "changed",
+          confirmedTotalMinor: input.confirmRecalculatedTotalMinor,
+          confirmedVatTotalMinor: input.confirmRecalculatedVatTotalMinor,
+        });
+
         const closedThrough = await getClosedThroughDuzp(tx, company.id);
         assertSupplyNotNegative(docType, effectiveTotals);
         const validation = validateForIssue({
@@ -5659,11 +5772,20 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
             : !isDraftPlaceholderNumber(locked.number)
               ? locked.number
               : "";
-        if (
-          isDraftPlaceholderNumber(locked.number) ||
-          !locked.sequenceId ||
-          (input.number && input.number.trim() !== locked.number)
-        ) {
+        // Koncept, který už číslo řady má (uložené dříve z editoru), si ho nechá a čítač se posune za něj.
+        const keepsNumber = !isDraftPlaceholderNumber(locked.number) && requestedNum === locked.number;
+        const claimedSeqId = keepsNumber
+          ? await claimSequenceNumber(tx, {
+              companyId: company.id,
+              docType,
+              issueDate: nextIssueDate,
+              number: locked.number,
+              sequenceId: nextSeqId,
+            })
+          : null;
+        if (claimedSeqId) {
+          nextSeqId = claimedSeqId;
+        } else if (!keepsNumber || !locked.sequenceId) {
           const allocated = await allocateDocumentNumber(tx, {
             companyId: company.id,
             docType,

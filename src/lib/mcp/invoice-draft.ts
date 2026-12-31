@@ -13,6 +13,7 @@ import {
   trustedBankAccountSource,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
+import { asDocumentLanguage, DOCUMENT_LANGUAGES } from "@/lib/domain/document-language";
 import { normalizeCurrencyCode, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import {
   BANK_ACCOUNT_ARG_DESCRIPTION,
@@ -23,6 +24,7 @@ import {
   optionalBankAccountArg,
   type BankAccountSelection,
 } from "./bank-accounts";
+import { parseLanguageArg } from "./contacts";
 import type { McpToolContext, McpToolDef } from "./server";
 
 const DOC_TYPES = [
@@ -49,6 +51,7 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
     ", účet zvolený výslovně (v aplikaci nebo přes bankAccount) zůstane, dokud ho nezměníte), " +
     "bankAccount (id / číslo účtu / IBAN účtu firmy, viz list_bank_accounts), variableSymbol (max. 10 číslic, prázdný = při vystavení se odvodí z čísla; " +
     "u EUR se QR platba tvoří podle EPC/SEPA, které pole pro VS nemá, proto obsahuje číslo dokladu v textu platby), constantSymbol (max. 4 číslice), specificSymbol (max. 10 číslic), " +
+    "language (cs / en: jazyk PDF a zákonných textů dokladu; částky, měna, účet, symboly ani texty položek se nezmění), " +
     "orderNumber, noteBefore, noteAfter, internalNote, dueDate (YYYY-MM-DD) nebo dueDays (od data vystavení), discountPercent, showQr " +
     "a items: úpravy existujících položek podle id (z get_invoice, doporučeno) nebo index (0 = první) — description, quantity, unit, unitPrice (v měně dokladu). " +
     "Volitelné expectedUpdatedAt (z get_invoice) odmítne úpravu, pokud se koncept mezitím změnil. " +
@@ -71,6 +74,7 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
         description: "Nová měna dokladu (CZK nebo měna kurzovního lístku ČNB, např. EUR). Přepočte kurz, součty a QR.",
       },
       bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
+      language: { type: "string", enum: [...DOCUMENT_LANGUAGES], description: "Jazyk dokladu: cs nebo en." },
       variableSymbol: { type: "string", description: "Variabilní symbol, 0–10 číslic." },
       constantSymbol: { type: "string", description: "Konstantní symbol, 0–4 číslice." },
       specificSymbol: { type: "string", description: "Specifický symbol, 0–10 číslic." },
@@ -108,6 +112,7 @@ const LOOKUP_KEYS = ["invoiceId", "number", "docType", "expectedUpdatedAt"] as c
 const CHANGE_KEYS = [
   "currency",
   "bankAccount",
+  "language",
   "variableSymbol",
   "constantSymbol",
   "specificSymbol",
@@ -280,6 +285,7 @@ export async function updateInvoiceDraft(
   if (args.expectedUpdatedAt !== undefined && (typeof args.expectedUpdatedAt !== "string" || !args.expectedUpdatedAt.trim())) {
     throw new Error("Argument expectedUpdatedAt musí být neprázdný text (updatedAt z get_invoice).");
   }
+  const language = args.language === undefined ? undefined : parseLanguageArg(args.language);
   const variableSymbol = digits(args, "variableSymbol", 10);
   const constantSymbol = digits(args, "constantSymbol", 4);
   const specificSymbol = digits(args, "specificSymbol", 10);
@@ -451,6 +457,7 @@ export async function updateInvoiceDraft(
       : {}),
     bankAccountId,
     bankAccountSource,
+    printLanguage: language,
     variableSymbol,
     variableSymbolSource: variableSymbol !== undefined ? "explicit" : undefined,
     constantSymbol,
@@ -500,6 +507,7 @@ function draftSummary(
     docType: inv.docType,
     number: inv.number,
     status: inv.status,
+    language: asDocumentLanguage(inv.printLanguage) ?? "cs",
     updatedAt: inv.updatedAt,
     changed,
     issueDate: inv.issueDate,

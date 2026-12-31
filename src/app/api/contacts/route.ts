@@ -7,6 +7,7 @@ import { contacts, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { ContactDefaultsError, resolveContactDefaults } from "@/lib/domain/contact-defaults";
 import { validateDic } from "@/lib/domain/czech";
+import { DOCUMENT_LANGUAGES } from "@/lib/domain/document-language";
 import { isReceivableDocType, isRevenueDocType, resolveStoredCzkMinor } from "@/lib/domain/money";
 import { requireWriteAccess } from "@/lib/permissions";
 
@@ -36,6 +37,8 @@ const contactSchema = z.object({
     .optional(),
   defaultCurrency: z.string().trim().nullable().optional(),
   defaultBankAccountId: z.string().trim().nullable().optional(),
+  /** Výchozí jazyk dokladů odběratele; null = čeština. */
+  defaultLanguage: z.enum(DOCUMENT_LANGUAGES, { message: "Jazyk dokladů musí být cs nebo en." }).nullable().optional(),
   note: z.string().trim().optional().default(""),
   aresVerifiedAt: z.string().nullable().optional(),
 });
@@ -170,6 +173,7 @@ export async function POST(req: Request) {
     defaultDueDays: d.defaultDueDays ?? null,
     defaultCurrency: defaults.defaultCurrency ?? null,
     defaultBankAccountId: defaults.defaultBankAccountId ?? null,
+    defaultLanguage: d.defaultLanguage ?? null,
     note: d.note,
     aresVerifiedAt: d.aresVerifiedAt ?? null,
     createdAt: now,

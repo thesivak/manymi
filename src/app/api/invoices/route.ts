@@ -111,7 +111,10 @@ const createInvoiceSchema = z.object({
   exchangeRateSource: z
     .enum(["czk", "cnb", "fixed", "manual", "inherited"])
     .optional(),
-  printLanguage: z.enum(["cs", "en"]).optional().default("cs"),
+  /** Jazyk dokladu; bez něj výchozí jazyk navázaného odběratele, jinak čeština. */
+  printLanguage: z.enum(["cs", "en"]).optional(),
+  /** Jazyk předvyplněný automaticky (`auto`), nebo zvolený uživatelem; bez uvedení se bere jako zvolený. */
+  printLanguageSource: z.enum(["explicit", "auto"]).optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional().default("without_vat"),
   vatMode: z.enum(["standard", "reverse_charge", "non_vat"]).optional().default("standard"),
   vatRegime: vatRegimeEnum.optional(),
@@ -131,6 +134,15 @@ const createInvoiceSchema = z.object({
     .max(50)
     .optional(),
   relatedDocumentId: z.string().nullable().optional(),
+  /** Částky zobrazené při vystavení vyúčtování; jiný konečný výpočet = 409 `amounts_confirmation_required`. */
+  expectedAmounts: z
+    .object({
+      subtotalMinor: z.number().int(),
+      vatTotalMinor: z.number().int(),
+      roundingMinor: z.number().int(),
+      totalMinor: z.number().int(),
+    })
+    .optional(),
   originalDocumentNumber: z.string().trim().optional().default(""),
   originalDuzp: z.string().nullable().optional(),
   correctionReason: z.string().trim().optional().default(""),
@@ -228,6 +240,7 @@ export async function POST(req: Request) {
       exchangeRateSource: input.exchangeRateSource,
       exchangeRateMilli: input.exchangeRateMilli,
       printLanguage: input.printLanguage,
+      printLanguageSource: input.printLanguageSource,
       priceType: input.priceType as PriceType,
       vatMode: input.vatMode as VatMode,
       vatRegime: input.vatRegime as VatRegime | undefined,
@@ -237,6 +250,7 @@ export async function POST(req: Request) {
       proformaDeductionMinor: input.proformaDeductionMinor,
       advanceDeductionTargets: input.advanceDeductionTargets,
       relatedDocumentId: input.relatedDocumentId,
+      expectedAmounts: input.expectedAmounts,
       originalDocumentNumber: input.originalDocumentNumber,
       originalDuzp: input.originalDuzp,
       correctionReason: input.correctionReason,
@@ -264,7 +278,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (err instanceof DocumentDomainError) {
       return NextResponse.json(
-        { error: err.message, warnings: err.warnings },
+        { error: err.message, warnings: err.warnings, ...err.details },
         { status: err.status },
       );
     }
