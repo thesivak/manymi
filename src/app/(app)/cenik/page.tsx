@@ -1,4 +1,5 @@
 import { and, asc, desc, eq } from "drizzle-orm";
+import { normalizeCompanyVatStatus } from "@/lib/domain/tax";
 import { db } from "@/db";
 import { catalogItems, invoiceItems, invoices, stockMovements } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -56,6 +57,7 @@ export default async function CatalogPage() {
 
   return (
     <CatalogClient
+      vatStatus={normalizeCompanyVatStatus(ctx.activeCompany.vatStatus, ctx.activeCompany.vatPayer)}
       items={items}
       movements={movements}
       salesOverview={aggregateSalesOverview(soldRows)}

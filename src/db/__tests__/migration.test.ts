@@ -22,7 +22,10 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
   const withPattern = (dump: Awaited<ReturnType<typeof dumpTables>>) => ({
     ...dump,
     // Migrace 36: anglické znění zápisu v rejstříku je u existujících firem NULL.
-    companies: (dump.companies ?? []).map((row) => ({ ...row, registry_note_en: null })),
+    companies: (dump.companies ?? []).map((row) => ({ ...row, registry_note_en: null, pohoda_vat_map_json: null })),
+    // Migrace 38: členění DPH je u existujících položek neurčené, nic se nedopočítává.
+    invoice_items: (dump.invoice_items ?? []).map((row) => ({ ...row, vat_classification: null })),
+    catalog_items: (dump.catalog_items ?? []).map((row) => ({ ...row, vat_classification: null })),
     number_sequences: dump.number_sequences.map((row) => ({ ...row, pattern: "yyyy-n" })),
     contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null, default_language: null })),
     // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.

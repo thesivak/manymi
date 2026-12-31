@@ -1,5 +1,7 @@
 "use client";
 
+import { findVatClassification, usesVatClassification } from "@/lib/domain/vat-classification";
+import { VatClassificationDialog } from "@/components/VatClassificationDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -118,6 +120,7 @@ interface AuditEventRow {
 
 const AUDIT_ACTION_LABELS: Record<string, string> = {
   issued: "Vystaveno",
+  vat_classification_changed: "Změněno členění DPH",
   sent: "Odesláno e-mailem",
   exported: "Exportováno",
   cancelled: "Stornováno",
@@ -174,7 +177,7 @@ interface InvoiceDetailProps {
     supplier: PartySnapshot;
     customer: PartySnapshot;
     bank: BankSnapshot;
-    items: InvoicePdfItem[];
+    items: Array<InvoicePdfItem & { vatClassification?: string | null }>;
     payments: RecordedPayment[];
     attachments: AttachmentRow[];
     emails: EmailRow[];
@@ -188,9 +191,21 @@ interface InvoiceDetailProps {
     reason: string;
     willRollbackSequence: boolean;
   };
+  canEditVatClassification?: boolean;
 }
 
-export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetailProps) {
+export function InvoiceDetailClient({
+  invoice,
+  deleteEligibility,
+  canEditVatClassification = false,
+}: InvoiceDetailProps) {
+  const [vatClassificationOpen, setVatClassificationOpen] = useState(false);
+  const showVatClassification =
+    invoice.vatRegime !== undefined &&
+    invoice.vatRegime !== "non_vat" &&
+    invoice.docType !== "quote" &&
+    invoice.docType !== "proforma" &&
+    usesVatClassification(normalizeCompanyVatStatus(invoice.supplier.vatStatus, invoice.supplier.vatPayer));
   const router = useRouter();
   const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1201,6 +1216,46 @@ export function InvoiceDetailClient({ invoice, deleteEligibility }: InvoiceDetai
                   </strong>
                   {invoice.pdpCode ? ` (kód PDP ${invoice.pdpCode})` : ""}
                 </p>
+              )}
+              {showVatClassification && (
+                <div>
+                  <p>
+                    Členění DPH:
+                    {canEditVatClassification && invoice.status === "issued" && (
+                      <Button
+                        type="button"
+                        variant="link"
+                        className="ml-2 h-auto p-0 text-xs"
+                        onClick={() => setVatClassificationOpen(true)}
+                      >
+                        Upravit
+                      </Button>
+                    )}
+                  </p>
+                  <ul className="space-y-0.5">
+                    {invoice.items.map((it, i) => (
+                      <li key={i}>
+                        {it.description}:{" "}
+                        <strong className="num text-foreground">{it.vatClassification ?? "neurčeno"}</strong>{" "}
+                        {findVatClassification("sale", it.vatClassification)?.label ?? ""}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {vatClassificationOpen && invoice.vatRegime && (
+                <VatClassificationDialog
+                  direction="sale"
+                  documentId={invoice.id}
+                  number={invoice.number}
+                  vatRegime={invoice.vatRegime}
+                  exported={Boolean(invoice.exportedAt)}
+                  items={invoice.items.map((it) => ({
+                    description: it.description,
+                    vatClassification: it.vatClassification ?? null,
+                  }))}
+                  onClose={() => setVatClassificationOpen(false)}
+                />
               )}
               {invoice.currency !== "CZK" && Boolean(invoice.exchangeRate && invoice.exchangeRate > 0) && (
                 <p className="num">

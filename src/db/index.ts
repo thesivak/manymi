@@ -1152,6 +1152,12 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   36: [`ALTER TABLE companies ADD COLUMN IF NOT EXISTS registry_note_en TEXT`],
   // Systémová věta o vyúčtování zálohy odděleně od poznámky uživatele; NULL = starší doklad má text v note_before.
   37: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS settlement_note TEXT`],
+  // Členění DPH na položce dokladu a v ceníku, zkratky POHODY podle firmy; NULL = neurčeno (starší doklady).
+  38: [
+    `ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
+    `ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS vat_classification TEXT`,
+    `ALTER TABLE companies ADD COLUMN IF NOT EXISTS pohoda_vat_map_json TEXT`,
+  ],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

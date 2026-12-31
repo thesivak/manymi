@@ -1,5 +1,6 @@
 "use client";
 
+import { downloadAccountingExport } from "@/lib/pohoda-export-client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -415,11 +416,19 @@ export function InvoicesClient({
                       Export CSV
                     </a>
                   </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <a href="/api/exports?format=pohoda">
-                      <Download />
-                      Pohoda XML
-                    </a>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void downloadAccountingExport({ format: "pohoda" }, confirm).catch((err: unknown) =>
+                        toast.error(
+                          err instanceof Error && !(err instanceof TypeError)
+                            ? err.message
+                            : "Chyba spojení při vytváření exportu.",
+                        ),
+                      )
+                    }
+                  >
+                    <Download />
+                    Pohoda XML
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>

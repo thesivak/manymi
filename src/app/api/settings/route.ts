@@ -7,6 +7,7 @@ import { bankAccounts, closedPeriods, companies, numberSequences } from "@/db/sc
 import { getAuthContext } from "@/lib/auth";
 import { isRealIsoDate, NUMBER_PATTERNS, validateBankAccountInput } from "@/lib/domain/czech";
 import { recordDocumentAudit } from "@/lib/domain/documents";
+import { MAX_POHODA_IDS_LENGTH, parsePohodaVatMap } from "@/lib/domain/vat-classification";
 import { requireOwner } from "@/lib/permissions";
 
 const companyPatchSchema = z.object({
@@ -105,6 +106,13 @@ const settingsActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("reopen_period"),
     id: z.string().min(1),
+  }),
+  z.object({
+    kind: z.literal("pohoda_vat_map"),
+    map: z.record(
+      z.string(),
+      z.string().trim().max(MAX_POHODA_IDS_LENGTH, `Zkratka POHODY smí mít nejvýše ${MAX_POHODA_IDS_LENGTH} znaků.`),
+    ),
   }),
 ]);
 
@@ -237,6 +245,16 @@ export async function POST(req: Request) {
   const companyId = ctx.activeCompany.id;
   const now = new Date().toISOString();
   const data = parsed.data;
+
+  if (data.kind === "pohoda_vat_map") {
+    // Neznámé kódy a prázdná pole se zahodí; prázdná mapa = výchozí zkratky.
+    const map = parsePohodaVatMap(JSON.stringify(data.map));
+    await db
+      .update(companies)
+      .set({ pohodaVatMapJson: Object.keys(map).length > 0 ? JSON.stringify(map) : null, updatedAt: now })
+      .where(eq(companies.id, companyId));
+    return NextResponse.json({ ok: true, map });
+  }
 
   if (data.kind === "add_bank") {
     const check = validateBankAccountInput({

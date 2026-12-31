@@ -1,4 +1,6 @@
 import { desc, eq } from "drizzle-orm";
+import { normalizeCompanyVatStatus, type VatRegime } from "@/lib/domain/tax";
+import { isOwnerRole } from "@/lib/permissions";
 import { db } from "@/db";
 import { inboxItems, purchases } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -32,6 +34,8 @@ export default async function PurchasesPage() {
 
   return (
     <PurchasesClient
+      vatStatus={normalizeCompanyVatStatus(ctx.activeCompany.vatStatus, ctx.activeCompany.vatPayer)}
+      canEdit={isOwnerRole(ctx.role)}
       initialPurchases={purchaseRows.map((p) => {
         const sup = JSON.parse(p.supplierSnapshotJson) as { name?: string; ico?: string };
         return {
@@ -51,6 +55,13 @@ export default async function PurchasesPage() {
           vatTotalMinor: p.vatTotalMinor,
           totalMinor: p.totalMinor,
           paidMinor: p.paidMinor,
+          vatRegime: p.vatRegime as VatRegime,
+          items: (
+            JSON.parse(p.itemsJson || "[]") as Array<{ description?: string; vatClassification?: string | null }>
+          ).map((it) => ({
+            description: it.description || p.description,
+            vatClassification: it.vatClassification ?? null,
+          })),
         };
       })}
       initialInbox={inboxRows.map((i) => ({

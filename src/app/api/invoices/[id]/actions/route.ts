@@ -22,6 +22,7 @@ import {
   type BankSnapshotInput,
   type CustomerSnapshotInput,
   followUpDocumentLanguage,
+  carriedVatClassification,
 } from "@/lib/domain/documents";
 import {
   DOC_TYPE_LABELS,
@@ -145,6 +146,7 @@ export async function POST(
           priceType: it.priceType,
           vatRate: it.vatRate,
           taxCategory: it.taxCategory,
+          vatClassification: carriedVatClassification(ctx.activeCompany, src, it),
         })),
       ),
       noteBefore: src.noteBefore,
@@ -460,6 +462,7 @@ export async function POST(
         vatRate: it.vatRate,
         taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
         pdpCode: it.pdpCode,
+        vatClassification: carriedVatClassification(ctx.activeCompany, src, it),
       })),
     });
 

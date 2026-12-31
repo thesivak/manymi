@@ -67,6 +67,7 @@ export async function POST(req: Request) {
             unit: String(it.unit ?? "ks"),
             unitPriceMinor: Number(it.unitPriceMinor) || 0,
             vatRate: Number(it.vatRate) === 0 || Number(it.vatRate) === 12 ? Number(it.vatRate) : 21,
+            vatClassification: typeof it.vatClassification === "string" ? it.vatClassification : null,
           };
         })
       : [
@@ -76,6 +77,7 @@ export async function POST(req: Request) {
             unit: "ks",
             unitPriceMinor: Number(body.unitPriceMinor) || 0,
             vatRate: Number(body.vatRate) === 0 || Number(body.vatRate) === 12 ? Number(body.vatRate) : 21,
+            vatClassification: typeof body.vatClassification === "string" ? body.vatClassification : null,
           },
         ];
 

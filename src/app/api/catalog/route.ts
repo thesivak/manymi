@@ -6,7 +6,21 @@ import { catalogItems, invoiceItems, invoices, stockMovements } from "@/db/schem
 import { getAuthContext } from "@/lib/auth";
 import { aggregateSalesOverview } from "@/lib/domain/sales-overview";
 import { todayIso } from "@/lib/domain/czech";
+import { normalizeCompanyVatStatus } from "@/lib/domain/tax";
+import { usesVatClassification, validateVatClassification } from "@/lib/domain/vat-classification";
 import { requireWriteAccess } from "@/lib/permissions";
+
+/** Výchozí členění DPH položky; `undefined` = klient ho neposlal, neplátce ho nemá. */
+function parseVatClassification(
+  company: { vatStatus: string; vatPayer: boolean },
+  raw: unknown,
+): { value: string | null | undefined } | { error: string } {
+  if (raw === undefined) return { value: undefined };
+  const code = typeof raw === "string" ? raw.trim() || null : null;
+  if (!usesVatClassification(normalizeCompanyVatStatus(company.vatStatus, company.vatPayer))) return { value: null };
+  const error = validateVatClassification("sale", code);
+  return error ? { error } : { value: code };
+}
 
 export async function GET() {
   const ctx = await getAuthContext();
@@ -126,6 +140,8 @@ export async function POST(req: Request) {
     );
   }
   const unitPriceMinor = Math.round(rawPriceMinor);
+  const classification = parseVatClassification(ctx.activeCompany, body.vatClassification);
+  if ("error" in classification) return NextResponse.json({ error: classification.error }, { status: 400 });
 
   const id = crypto.randomUUID();
   const initialStock = Number(body.stockQuantityMilli) || 0;
@@ -139,6 +155,7 @@ export async function POST(req: Request) {
     unitPriceMinor,
     priceType: body.priceType === "with_vat" ? "with_vat" : "without_vat",
     vatRate: Number(body.vatRate) === 0 || Number(body.vatRate) === 12 ? Number(body.vatRate) : 21,
+    vatClassification: classification.value ?? null,
     currency: typeof body.currency === "string" ? body.currency : "CZK",
     trackStock: Boolean(body.trackStock),
     stockQuantityMilli: initialStock,
@@ -185,6 +202,8 @@ export async function PATCH(req: Request) {
     );
   }
   const unitPriceMinor = Math.round(rawPriceMinor);
+  const classification = parseVatClassification(ctx.activeCompany, body.vatClassification);
+  if ("error" in classification) return NextResponse.json({ error: classification.error }, { status: 400 });
   const now = new Date().toISOString();
 
   const [existing] = await db
@@ -206,6 +225,7 @@ export async function PATCH(req: Request) {
       unitPriceMinor,
       priceType: body.priceType === "with_vat" ? "with_vat" : "without_vat",
       vatRate: Number(body.vatRate) === 0 || Number(body.vatRate) === 12 ? Number(body.vatRate) : 21,
+      ...(classification.value !== undefined ? { vatClassification: classification.value } : {}),
       currency: typeof body.currency === "string" && body.currency.trim() ? body.currency.trim() : existing.currency,
       trackStock: Boolean(body.trackStock),
       note: typeof body.note === "string" ? body.note : existing.note,

@@ -42,8 +42,12 @@ describe.skipIf(!localTestDbEnabled())("create_received_invoice na databázi z v
     // Nový modul = prázdná paměťová cache kurzů, scénáře na sobě nezávisí.
     vi.resetModules();
     const { callMcpTool } = await import("../server");
-    // Databáze verze 29 ještě nemá sloupec z migrace 36.
-    const v29Columns = { ...getTableColumns(companies), registryNoteEn: sql<string | null>`NULL` };
+    // Databáze verze 29 ještě nemá sloupce z migrací 36 a 38.
+    const v29Columns = {
+      ...getTableColumns(companies),
+      registryNoteEn: sql<string | null>`NULL`,
+      pohodaVatMapJson: sql<string | null>`NULL`,
+    };
     const [company] = await db.select(v29Columns).from(companies).where(eq(companies.id, V29_COMPANY_ID));
     const res = await callMcpTool(company, "create_received_invoice", args);
     const text = res.content[0].text ?? "";

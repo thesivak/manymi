@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, purchases, type Purchase } from "@/db/schema";
+import { companies, payments, purchases, type Purchase } from "@/db/schema";
 import { insertDocumentAttachment, type AttachmentFile } from "./attachments";
 import { checkDailyCashLimit, normalizePartyIco, normalizePartyKey } from "./cash-limit";
 import { findOrCreateContact } from "./contacts";
@@ -30,7 +30,12 @@ import {
   SettlementError,
   validatePaymentAmount,
 } from "./settlement";
-import type { VatRegime } from "./tax";
+import { normalizeCompanyVatStatus, type CompanyVatStatus, type VatRegime } from "./tax";
+import {
+  defaultPurchaseVatClassification,
+  usesVatClassification,
+  validateVatClassification,
+} from "./vat-classification";
 
 export const PURCHASE_PAYMENT_METHODS = ["bank_transfer", "cash", "card"] as const;
 export type PurchasePaymentMethod = (typeof PURCHASE_PAYMENT_METHODS)[number];
@@ -52,6 +57,32 @@ export interface PurchaseItem {
   unitPriceMinor: number;
   vatRate: number;
   priceType?: PriceType;
+  /** Členění DPH; bez uvedení se doplní podle režimu. Neplátce ho nemá. */
+  vatClassification?: string | null;
+}
+
+/** Nákup nemá koncepty, členění se proto doplní hned při zápisu. Neplátci se klíč do položek nepíše. */
+export function withPurchaseClassification<T extends { description: string; vatRate: number; vatClassification?: string | null }>(
+  items: T[],
+  ctx: { vatStatus: CompanyVatStatus; vatRegime: VatRegime; supplier: { country?: string; dic?: string } },
+): T[] {
+  return items.map((it) => {
+    const { vatClassification, ...rest } = it;
+    if (!usesVatClassification(ctx.vatStatus)) return rest as T;
+    const explicit = vatClassification?.trim() || null;
+    const error = validateVatClassification("purchase", explicit);
+    if (error) throw new DocumentDomainError(`Položka „${it.description}“: ${error}`, 400);
+    const code =
+      explicit ??
+      defaultPurchaseVatClassification({
+        vatStatus: ctx.vatStatus,
+        vatRegime: ctx.vatRegime,
+        vatRate: it.vatRate,
+        supplierCountry: ctx.supplier.country,
+        supplierDic: ctx.supplier.dic,
+      });
+    return { ...rest, vatClassification: code } as T;
+  });
 }
 
 export interface CreatePurchaseInput {
@@ -116,6 +147,15 @@ export async function createPurchase(input: CreatePurchaseInput): Promise<{ id: 
   const now = new Date().toISOString();
 
   assertExactPurchaseItems(input.items);
+  const [company] = await db
+    .select({ vatStatus: companies.vatStatus, vatPayer: companies.vatPayer })
+    .from(companies)
+    .where(eq(companies.id, companyId));
+  const items = withPurchaseClassification(input.items, {
+    vatStatus: normalizeCompanyVatStatus(company?.vatStatus, company?.vatPayer),
+    vatRegime: input.vatRegime,
+    supplier,
+  });
   const fx = await resolveDocumentFx({
     currency,
     duzp,
@@ -238,7 +278,7 @@ export async function createPurchase(input: CreatePurchaseInput): Promise<{ id: 
         totalCzkMinor: totals.totalCzkMinor,
         paidMinor: paid ? totals.totalMinor : 0,
         paidAt: paid ? paidAt : null,
-        itemsJson: JSON.stringify(input.items),
+        itemsJson: JSON.stringify(items),
         note: input.note,
         createdAt: now,
         updatedAt: now,

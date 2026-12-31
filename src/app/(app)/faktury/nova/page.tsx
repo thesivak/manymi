@@ -178,6 +178,7 @@ export default async function NewInvoicePage({
         unit: string;
         unitPriceMinor: number;
         vatRate: number;
+        vatClassification?: string | null;
       }>)
     : [];
 
@@ -326,6 +327,7 @@ export default async function NewInvoicePage({
                 vatRate: it.vatRate,
                 taxCategory: it.taxCategory,
                 pdpCode: it.pdpCode,
+                vatClassification: it.vatClassification,
                 catalogItemId: it.catalogItemId,
               }))
             : tplItems.length > 0
@@ -336,6 +338,7 @@ export default async function NewInvoicePage({
                   unit: it.unit,
                   unitPriceStr: String(it.unitPriceMinor / 100).replace(".", ","),
                   vatRate: it.vatRate,
+                  vatClassification: it.vatClassification ?? null,
                 }))
               : [
                   {
