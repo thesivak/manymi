@@ -116,6 +116,22 @@ describe("patička PDF", () => {
     }
   });
 
+  it("dlouhý text patičky se měří jen tolikrát, kolik je potřeba", () => {
+    // Měření šířky písma je drahé: postup po jednom znaku zdržel PDF o sekundy (selhání CI na 788900b).
+    for (const registry of ["W".repeat(1000), "W".repeat(100_000), "slovo ".repeat(20_000)]) {
+      let calls = 0;
+      let chars = 0;
+      layoutFooter(registry, ["m".repeat(5000), PHONE], (text) => {
+        calls++;
+        // První měření zkouší celou patičku na jeden řádek.
+        if (calls > 1) chars += text.length;
+        return text.length <= 100;
+      });
+      expect(calls).toBeLessThan(150);
+      expect(chars).toBeLessThan(25_000);
+    }
+  });
+
   it("rozložení řádků", () => {
     const fits = (text: string) => text.length <= 20;
     expect(layoutFooter("", [], fits)).toEqual([]);

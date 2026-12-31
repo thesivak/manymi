@@ -316,28 +316,42 @@ export function layoutFooter(registry: string, contacts: string[], fits: (text: 
   /** Nejdelší začátek textu, který se s příponou vejde (aspoň jeden znak). */
   const prefix = (text: string, suffix = "") => {
     const chars = [...text];
-    let n = chars.length;
-    while (n > 1 && !fits(chars.slice(0, n).join("").trimEnd() + suffix)) n--;
-    return chars.slice(0, n).join("");
+    const fitsFirst = (n: number) => fits(chars.slice(0, n).join("").trimEnd() + suffix);
+    // Měření šířky je drahé a roste s délkou textu: horní mez se hledá zdvojováním, pak půlením.
+    let low = 1;
+    let high = 2;
+    while (high <= chars.length && fitsFirst(high)) {
+      low = high;
+      high *= 2;
+    }
+    high = Math.min(high, chars.length + 1);
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (fitsFirst(mid)) low = mid;
+      else high = mid;
+    }
+    return chars.slice(0, low).join("");
   };
   const shorten = (text: string) => (fits(text) ? text : `${prefix(text, "…").trimEnd()}…`);
 
   const joined = contacts.join(sep);
   const contactLines = !joined ? [] : fits(joined) ? [joined] : contacts.map(shorten);
+  const maxRegistry = MAX_FOOTER_LINES - contactLines.length;
   const lines: string[] = [];
   for (const word of registry.split(/\s+/).filter(Boolean)) {
+    // Řádek navíc stačí k poznání, že se text nevejde; zbytek už se neměří.
+    if (lines.length > maxRegistry) break;
     const last = lines.at(-1);
     if (last !== undefined && fits(`${last} ${word}`)) {
       lines[lines.length - 1] = `${last} ${word}`;
       continue;
     }
-    for (let rest = word; rest; ) {
+    for (let rest = word; rest && lines.length <= maxRegistry; ) {
       const part = prefix(rest);
       lines.push(part);
       rest = rest.slice(part.length);
     }
   }
-  const maxRegistry = MAX_FOOTER_LINES - contactLines.length;
   if (lines.length > maxRegistry) {
     lines.length = maxRegistry;
     const last = lines[maxRegistry - 1]!;
