@@ -12,7 +12,7 @@ Plnohodnotná clean-room online fakturační aplikace pro české OSVČ a malé 
 - **Finance (`/finance`)** — Bankovní pohyby s **importem CSV výpisu**, automatickým párováním faktur a záloh podle VS, částky a účtu protistrany, návrhy k ručnímu výběru a historií akcí. Volitelný [Gmail bridge pro oznámení České spořitelny](docs/bank-payments.md), více účtů a měn odděleně pro každou firmu. **Pokladna** (PPD / VPD se zůstatkem) a centrální přehled všech úhrad.
 - **Kontakty (`/kontakty`)** — Adresář odběratelů s živým MFČR ARES (validace IČO mod 11), přehled obratu a **Historie e-mailů**.
 - **Nastavení (`/nastaveni`)** — Firma a fakturace, Bankovní účty (automatický ISO 13616 IBAN), Číselné řady, Export & import (Pohoda XML, CSV, import kontaktů), Uživatelé & pozvánky pro účetní + multi-company přepínač, **MCP & API**.
-- **Vestavěný MCP server (`https://app.manymi.cz/mcp`)** — Streamable HTTP JSON-RPC 2.0 endpoint chráněný firemními Bearer API klíči (SHA-256 hash) s 11 nástroji pro AI agenty (vydané i přijaté faktury).
+- **Vestavěný MCP server (`https://app.manymi.cz/mcp`)** — Streamable HTTP JSON-RPC 2.0 endpoint chráněný firemními Bearer API klíči (SHA-256 hash) se 16 nástroji pro AI agenty (vydané i přijaté faktury, úprava konceptů, odběratelé s výchozí měnou a účtem, bankovní účty, PDF s odkazem ke stažení).
 
 > Poznámka: Aplikace záměrně **negeneruje daňová přiznání** (ani daň z příjmů FO ani přiznání k DPH).
 
@@ -39,7 +39,7 @@ pnpm build && pnpm start     # produkční build a spuštění
 
 ## AI asistenti (MCP)
 
-- **MCP server:** `https://app.manymi.cz/mcp` (Streamable HTTP, 12 nástrojů). Middleware ho interně přepisuje (rewrite, ne redirect) na route handler `/api/mcp`, který zůstává dostupný pro stávající klienty.
+- **MCP server:** `https://app.manymi.cz/mcp` (Streamable HTTP, 16 nástrojů). Middleware ho interně přepisuje (rewrite, ne redirect) na route handler `/api/mcp`, který zůstává dostupný pro stávající klienty.
 - **Přístup jen přes API klíč:** firemní klíč `mnm_live_…` (Nastavení → MCP & API) v hlavičce `Authorization: Bearer …`.
   - OAuth na MCP záměrně neinzerujeme: žádné `/.well-known/oauth-protected-resource` ani `/.well-known/oauth-authorization-server` a 401 nese jen `WWW-Authenticate: Bearer realm="Manymi MCP"` bez `resource_metadata`. Codex ani mcp-remote proto nespouští OAuth s callbackem na localhost (na serveru bez prohlížeče selže).
   - Přihlašování do webové aplikace (Better Auth pod `/api/auth`) se nemění.
@@ -66,6 +66,8 @@ pnpm build && pnpm start     # produkční build a spuštění
   }
   ```
 
+- **Vydané doklady:** `create_invoice` přijímá volitelně `contactId`, `currency` a `bankAccount` (id, číslo účtu nebo IBAN z `list_bank_accounts`). Bez nich převezme výchozí měnu a účet odběratele; účet se vybírá v pořadí výslovný účet > výchozí účet odběratele (v měně dokladu) > účet firmy v měně dokladu > výchozí účet firmy. `update_invoice_draft` upraví jen koncept (měna, účet, symboly, poznámky, splatnost, sleva, popis / množství / cena položek) se stejným přepočtem kurzu, součtů a QR jako aplikace; vystavený doklad odmítne.
+- **Odběratelé:** `create_contact` a `update_contact` nastaví i výchozí měnu (`defaultCurrency`) a účet, na který odběratel platí (`defaultBankAccount`), např. Zapfloor → EUR, 2217426263/0800. Totéž jde v aplikaci v Kontaktech; nová faktura obě hodnoty po výběru odběratele předvyplní a na faktuře je lze ručně změnit. `get_invoice_pdf` vrací PDF jako vložený zdroj (base64) i podepsaný odkaz `downloadUrl` platný 15 minut bez přihlášení.
 - **Přijaté faktury:** `list_received_invoices`, `get_received_invoice`, `create_received_invoice` (i zahraniční dodavatel bez IČO, cizí měna, přenesení daňové povinnosti a PDF do 2 MB) a `record_received_payment`. Stávající API klíče je mají hned, klíč není potřeba generovat znovu. Parametry popisuje [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#5-mcp).
 - Snippety v Nastavení se skládají v `src/lib/mcp/connect.ts`.
 

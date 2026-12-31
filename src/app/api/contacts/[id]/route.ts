@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { contacts } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { ContactDefaultsError, resolveContactDefaults } from "@/lib/domain/contact-defaults";
 import { validateDic } from "@/lib/domain/czech";
 import { requireWriteAccess } from "@/lib/permissions";
 
@@ -30,6 +31,8 @@ const updateSchema = z.object({
     .max(365, "Výchozí splatnost musí být 0 až 365 dní.")
     .nullable()
     .optional(),
+  defaultCurrency: z.string().trim().nullable().optional(),
+  defaultBankAccountId: z.string().trim().nullable().optional(),
   note: z.string().trim().optional(),
   aresVerifiedAt: z.string().nullable().optional(),
 });
@@ -62,6 +65,20 @@ export async function PATCH(
     return NextResponse.json({ error: "Kontakt nenalezen." }, { status: 404 });
   }
 
+  let defaults: Awaited<ReturnType<typeof resolveContactDefaults>>;
+  try {
+    defaults = await resolveContactDefaults(
+      ctx.activeCompany.id,
+      { defaultCurrency: parsed.data.defaultCurrency, defaultBankAccountId: parsed.data.defaultBankAccountId },
+      existing,
+    );
+  } catch (err) {
+    if (err instanceof ContactDefaultsError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    throw err;
+  }
+
   const dicChanged =
     parsed.data.dic !== undefined &&
     parsed.data.dic.replace(/[\s\-./]+/g, "").toUpperCase() !==
@@ -71,6 +88,11 @@ export async function PATCH(
     .update(contacts)
     .set({
       ...parsed.data,
+      // Normalizované hodnoty (velká písmena měny, ověřený účet firmy) přepíší vstup.
+      ...(defaults.defaultCurrency !== undefined ? { defaultCurrency: defaults.defaultCurrency } : {}),
+      ...(defaults.defaultBankAccountId !== undefined
+        ? { defaultBankAccountId: defaults.defaultBankAccountId }
+        : {}),
       ...(dicChanged
         ? {
             adisVerifiedAt: null,

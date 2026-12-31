@@ -506,6 +506,12 @@ export const contacts = pgTable(
     deliveryAddress: text("delivery_address").notNull().default(""),
     defaultDueDays: integer("default_due_days"),
     defaultDiscountPercent: integer("default_discount_percent").notNull().default(0),
+    /** Výchozí měna dokladů pro odběratele (ISO 4217); null = měna firmy / CZK. */
+    defaultCurrency: text("default_currency"),
+    /** Výchozí účet firmy, na který odběratel platí; null = podle měny dokladu / výchozí účet. */
+    defaultBankAccountId: text("default_bank_account_id").references(() => bankAccounts.id, {
+      onDelete: "set null",
+    }),
     note: text("note").notNull().default(""),
     aresVerifiedAt: text("ares_verified_at"),
     adisVerifiedAt: text("adis_verified_at"),

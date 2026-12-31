@@ -51,6 +51,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Hint } from "@/components/ui/tooltip";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
+import { chooseDocumentBankAccount } from "@/lib/domain/bank-account-choice";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface ContactOption {
@@ -65,16 +66,33 @@ interface ContactOption {
   country: string;
   email: string;
   defaultDueDays: number | null;
+  /** Výchozí měna odběratele (předvyplní se po výběru z adresáře). */
+  defaultCurrency?: string | null;
+  /** Výchozí účet firmy, na který odběratel platí. */
+  defaultBankAccountId?: string | null;
 }
 
 interface BankOption {
   id: string;
   label: string;
   accountNumber: string;
+  bankCode?: string | null;
   iban: string;
   swift: string;
+  currency?: string | null;
   isDefault: boolean;
+  createdAt?: string;
 }
+
+const BASE_CURRENCIES: Array<{ code: string; label: string }> = [
+  { code: "CZK", label: "CZK (Kč)" },
+  { code: "EUR", label: "EUR (€)" },
+  { code: "USD", label: "USD ($)" },
+  { code: "GBP", label: "GBP (£)" },
+  { code: "PLN", label: "PLN (zł)" },
+  { code: "CHF", label: "CHF (Fr.)" },
+  { code: "HUF", label: "HUF (Ft)" },
+];
 
 interface SequenceOption {
   id: string;
@@ -151,6 +169,12 @@ export interface InvoiceEditorProps {
     proformaDeductionMinor?: number;
     advanceDeductions?: AdvanceDeductionInput[];
     currency: string;
+    /**
+     * Měna / účet jsou výslovně dané (uložený doklad, šablona, vyúčtování zálohy) — výběr
+     * odběratele je pak nepřepíše. Jinak se předvyplní z výchozích hodnot odběratele.
+     */
+    currencyExplicit?: boolean;
+    bankExplicit?: boolean;
     vatMode: VatMode;
     vatRegime?: VatRegime;
     pdpCode?: string;
@@ -289,6 +313,11 @@ export function InvoiceEditorClient({
   const [bankAccountNumber, setBankAccountNumber] = useState(initialData.bankAccountNumber);
   const [bankIban, setBankIban] = useState(initialData.bankIban);
   const [bankSwift, setBankSwift] = useState(initialData.bankSwift);
+  // Priorita: ručně zvolená hodnota na dokladu > výchozí odběratele > účet v měně dokladu > výchozí účet.
+  const [currencyTouched, setCurrencyTouched] = useState(
+    mode === "edit" || Boolean(initialData.currencyExplicit),
+  );
+  const [bankTouched, setBankTouched] = useState(mode === "edit" || Boolean(initialData.bankExplicit));
   const [vsTouched, setVsTouched] = useState(false);
   const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
@@ -355,6 +384,22 @@ export function InvoiceEditorClient({
 
   // § 36 odst. 5 ZDPH: zaokrouhlování na celé koruny pouze pro CZK (hotovost automaticky, jinak volitelně).
   const effectiveRound = currency === "CZK" ? (paymentMethod === "cash" ? true : roundToWhole) : false;
+
+  // Měna odběratele mimo základní nabídku (např. SEK) se v nabídce musí objevit.
+  const currencyOptions = useMemo(
+    () =>
+      BASE_CURRENCIES.some((c) => c.code === currency)
+        ? BASE_CURRENCIES
+        : [...BASE_CURRENCIES, { code: currency, label: currency }],
+    [currency],
+  );
+
+  // Nový doklad předvyplněný v cizí měně (výchozí měna odběratele nebo firmy) bez kurzu: načíst kurz ČNB k DUZP.
+  useEffect(() => {
+    if (mode === "create" && currency !== "CZK" && exchangeRateSource === "cnb" && !cnbDate) {
+      void fetchCnbRateForDate(currency, duzp);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const allowedVatRegimes = useMemo<VatRegime[]>(() => {
     if (supplierVatStatus === "non_vat_payer") return ["non_vat"];
@@ -584,7 +629,27 @@ export function InvoiceEditorClient({
     }
   }
 
+  /** Účet podle pravidla priority (bez ručního výběru): výchozí odběratele > měna dokladu > výchozí. */
+  function autoSelectBank(targetCurrency: string, contactDefaultBankAccountId: string | null | undefined) {
+    if (bankTouched || bankAccounts.length === 0) return;
+    const { account } = chooseDocumentBankAccount(bankAccounts, {
+      currency: targetCurrency,
+      contactDefaultBankAccountId,
+    });
+    if (account && account.id !== bankAccountId) applyBank(account.id);
+  }
+
+  function selectedContactDefaultBank(): string | null {
+    return contacts.find((c) => c.id === contactId)?.defaultBankAccountId ?? null;
+  }
+
   async function handleCurrencyChange(nextCurrency: string) {
+    setCurrencyTouched(true);
+    autoSelectBank(nextCurrency, selectedContactDefaultBank());
+    await applyCurrency(nextCurrency);
+  }
+
+  async function applyCurrency(nextCurrency: string) {
     setCurrency(nextCurrency);
     if (nextCurrency !== "CZK") {
       setExchangeRate(0);
@@ -716,10 +781,23 @@ export function InvoiceEditorClient({
       setDueDays(found.defaultDueDays);
       setDueDate(addDaysIso(issueDate, found.defaultDueDays));
     }
+    // Výchozí měna a účet odběratele; ručně zvolené hodnoty na dokladu mají přednost.
+    // Navázaný doklad (vyúčtování zálohy, opravný doklad) musí zůstat v měně zdroje.
+    const currencyLocked =
+      currencyTouched || Boolean(initialData.relatedDocumentId) || advanceDeductions.length > 0;
+    const contactCurrency = (found.defaultCurrency ?? "").trim().toUpperCase();
+    const nextCurrency = !currencyLocked && contactCurrency ? contactCurrency : currency;
+    autoSelectBank(nextCurrency, found.defaultBankAccountId);
+    if (nextCurrency !== currency) void applyCurrency(nextCurrency);
     setAresStatus(null);
   }
 
   function handleSelectBank(id: string) {
+    setBankTouched(true);
+    applyBank(id);
+  }
+
+  function applyBank(id: string) {
     setBankAccountId(id);
     const found = bankAccounts.find((b) => b.id === id);
     if (!found) return;
@@ -1295,13 +1373,11 @@ export function InvoiceEditorClient({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="CZK">CZK (Kč)</SelectItem>
-                      <SelectItem value="EUR">EUR (€)</SelectItem>
-                      <SelectItem value="USD">USD ($)</SelectItem>
-                      <SelectItem value="GBP">GBP (£)</SelectItem>
-                      <SelectItem value="PLN">PLN (zł)</SelectItem>
-                      <SelectItem value="CHF">CHF (Fr.)</SelectItem>
-                      <SelectItem value="HUF">HUF (Ft)</SelectItem>
+                      {currencyOptions.map((c) => (
+                        <SelectItem key={c.code} value={c.code}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   {currency !== "CZK" && (
@@ -1621,6 +1697,7 @@ export function InvoiceEditorClient({
                         {bankAccounts.map((b) => (
                           <SelectItem key={b.id} value={b.id}>
                             {b.label} ({b.accountNumber})
+                            {b.currency && b.currency.toUpperCase() !== "CZK" ? ` · ${b.currency.toUpperCase()}` : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>

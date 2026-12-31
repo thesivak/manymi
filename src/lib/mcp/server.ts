@@ -3,7 +3,6 @@ import { and, asc, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import { db, ensureDatabaseReady } from "@/db";
 import {
   apiKeys,
-  bankAccounts,
   companies,
   contacts,
   invoiceItems,
@@ -37,6 +36,18 @@ import type { VatRegime } from "@/lib/domain/tax";
 import { reportDatabaseError } from "./db-error";
 import { RECEIVED_INVOICE_TOOLS, receivedInvoiceTool } from "./received-invoices";
 import { getInvoicePdf, INVOICE_PDF_TOOL, McpContentResult, type McpContent } from "./invoice-pdf";
+import {
+  BANK_ACCOUNT_ARG_DESCRIPTION,
+  BANK_ACCOUNT_PRIORITY_TEXT,
+  bankAccountSummary,
+  LIST_BANK_ACCOUNTS_TOOL,
+  listBankAccounts,
+  optionalBankAccountArg,
+  resolveDocumentBankAccount,
+} from "./bank-accounts";
+import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
+import { CONTACT_TOOL_HANDLERS, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
+import { normalizeCurrencyCode } from "@/lib/domain/bank-account-choice";
 
 const VAT_REGIMES = [
   "domestic",
@@ -199,6 +210,11 @@ export const MCP_TOOLS: McpToolDef[] = [
     name: "create_invoice",
     description:
       "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR. " +
+      "Odběratel: contactId z list_contacts (údaje se převezmou z adresáře, zadaná customer* pole je přepíší), jinak customerName / customerIco; doklad se naváže i na kontakt se shodným IČO nebo DIČ. " +
+      "Měna: currency > výchozí měna odběratele > CZK. " +
+      `Bankovní účet: bankAccount (účty firmy vypíše list_bank_accounts); bez něj platí pořadí ${BANK_ACCOUNT_PRIORITY_TEXT}. ` +
+      "Splatnost a sleva bez zadání převezmou výchozí hodnoty odběratele. Odpověď vrací contactId, currencySource (explicit / contact / default), bankAccount a bankAccountSelection (explicit / contact / currency / default / none). " +
+      "Koncept lze později upravit nástrojem update_invoice_draft. " +
       "Ve výsledku je total v měně dokladu (currency) a totalCzk přepočtený do Kč kurzem dokladu.",
     inputSchema: {
       type: "object",
@@ -214,6 +230,10 @@ export const MCP_TOOLS: McpToolDef[] = [
           type: "string",
           enum: ["invoice", "proforma", "quote", "sales_receipt"],
           description: "Typ dokladu (výchozí invoice).",
+        },
+        contactId: {
+          type: "string",
+          description: "ID odběratele z list_contacts. Převezme jeho údaje, výchozí měnu, účet, splatnost a slevu.",
         },
         customerIco: {
           type: "string",
@@ -245,9 +265,11 @@ export const MCP_TOOLS: McpToolDef[] = [
         },
         currency: {
           type: "string",
-          description: "ISO 4217 kód měny (výchozí CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
+          description:
+            "ISO 4217 kód měny (výchozí: výchozí měna odběratele, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
         },
         orderNumber: { type: "string", description: "Číslo objednávky." },
+        bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
         priceType: {
           type: "string",
           enum: ["without_vat", "with_vat"],
@@ -311,6 +333,8 @@ export const MCP_TOOLS: McpToolDef[] = [
       additionalProperties: false,
     },
   },
+  UPDATE_INVOICE_DRAFT_TOOL,
+  LIST_BANK_ACCOUNTS_TOOL,
   {
     name: "record_payment",
     description:
@@ -365,7 +389,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: "list_contacts",
-    description: "Vrátí adresář odběratelů firmy včetně jejich IČO, DIČ, adresy a celkového obratu.",
+    description:
+      "Vrátí adresář odběratelů firmy (id pro create_invoice / update_contact, IČO, DIČ, adresa, výchozí splatnost, výchozí měna defaultCurrency a výchozí účet firmy defaultBankAccountId).",
     inputSchema: {
       type: "object",
       properties: {
@@ -387,6 +412,7 @@ export const MCP_TOOLS: McpToolDef[] = [
       additionalProperties: false,
     },
   },
+  ...CONTACT_TOOLS,
   ...RECEIVED_INVOICE_TOOLS,
 ];
 
@@ -479,6 +505,8 @@ async function executeMcpTool(
 ): Promise<unknown> {
   const receivedInvoice = receivedInvoiceTool(name);
   if (receivedInvoice) return receivedInvoice(company, args);
+  const contactTool = CONTACT_TOOL_HANDLERS[name];
+  if (contactTool) return contactTool(company, args);
 
   const today = todayIso();
 
@@ -776,7 +804,8 @@ async function executeMcpTool(
         currency: inv.currency,
         customer: JSON.parse(inv.customerSnapshotJson),
         bank: JSON.parse(inv.bankSnapshotJson),
-        items: items.map((it) => ({
+        items: items.map((it, index) => ({
+          index,
           description: it.description,
           quantity: it.quantityMilli / 1000,
           unit: it.unit,
@@ -805,6 +834,12 @@ async function executeMcpTool(
     case "get_invoice_pdf":
       return getInvoicePdf(company, args);
 
+    case "list_bank_accounts":
+      return listBankAccounts(company, args);
+
+    case "update_invoice_draft":
+      return updateInvoiceDraft(company, args);
+
     case "create_invoice": {
       // E01: bez action vzniká koncept; neznámá action je chyba (nikdy tiché vystavení).
       let action: (typeof CREATE_ACTIONS)[number] = "draft";
@@ -832,6 +867,14 @@ async function executeMcpTool(
       }
 
       const dueDaysArg = optionalInteger(args, "dueDays", 0, 365);
+      const bankAccountArg = optionalBankAccountArg(args);
+      if (args.contactId !== undefined && (typeof args.contactId !== "string" || !args.contactId.trim())) {
+        throw new Error("Argument contactId musí být neprázdný text (id z list_contacts).");
+      }
+      const contactIdArg = typeof args.contactId === "string" ? args.contactId.trim() : undefined;
+      if (args.currency !== undefined && (typeof args.currency !== "string" || !normalizeCurrencyCode(args.currency))) {
+        throw new Error("Argument currency musí být třípísmenný kód ISO 4217 (např. CZK, EUR).");
+      }
       const discountArg = optionalInteger(args, "discountPercent", 0, 100);
       if (
         args.vatMode !== undefined &&
@@ -850,10 +893,16 @@ async function executeMcpTool(
         throw new Error("Argument roundToWhole musí být true nebo false.");
       }
 
-      const currency =
-        typeof args.currency === "string" && args.currency.trim()
-          ? args.currency.trim().toUpperCase()
-          : "CZK";
+      // Odběratel z adresáře: výslovné contactId, jinak shoda IČO / DIČ (jeho výchozí měna, účet, splatnost a sleva).
+      const { contact, match: contactMatch } = await resolveInvoiceContact(company, {
+        contactId: contactIdArg,
+        ico: typeof args.customerIco === "string" ? args.customerIco : undefined,
+        dic: typeof args.customerDic === "string" ? args.customerDic : undefined,
+      });
+      const explicitCurrency = typeof args.currency === "string" ? normalizeCurrencyCode(args.currency) : null;
+      const contactCurrency = contact?.defaultCurrency ? normalizeCurrencyCode(contact.defaultCurrency) : null;
+      const currency = explicitCurrency ?? contactCurrency ?? "CZK";
+      const currencySource = explicitCurrency ? "explicit" : contactCurrency ? "contact" : "default";
       const priceType: PriceType = args.priceType === "with_vat" ? "with_vat" : "without_vat";
 
       const normalizedItems = rawItems.map((raw, idx) => {
@@ -895,17 +944,33 @@ async function executeMcpTool(
         typeof args.customerCountry === "string" && args.customerCountry.trim()
           ? args.customerCountry.trim()
           : "Česká republika";
-      let customer = {
-        name: typeof args.customerName === "string" ? args.customerName.trim() : "",
-        ico: customerIco,
-        dic: customerDicArg,
-        vatPayer: Boolean(customerDicArg),
-        street: typeof args.customerStreet === "string" ? args.customerStreet.trim() : "",
-        city: typeof args.customerCity === "string" ? args.customerCity.trim() : "",
-        zip: typeof args.customerZip === "string" ? args.customerZip.trim() : "",
-        country: customerCountryArg,
-        email: typeof args.customerEmail === "string" ? args.customerEmail.trim() : "",
-      };
+      const argText = (key: string) =>
+        typeof args[key] === "string" && (args[key] as string).trim() ? (args[key] as string).trim() : "";
+      let customer =
+        contactMatch === "explicit" && contact
+          ? {
+              // Údaje z adresáře; výslovně zadaná customer* pole mají přednost.
+              name: argText("customerName") || contact.name,
+              ico: customerIco || contact.ico,
+              dic: customerDicArg || contact.dic,
+              vatPayer: customerDicArg ? true : contact.vatPayer,
+              street: argText("customerStreet") || contact.street,
+              city: argText("customerCity") || contact.city,
+              zip: argText("customerZip") || contact.zip,
+              country: argText("customerCountry") || contact.country || "Česká republika",
+              email: argText("customerEmail") || contact.email,
+            }
+          : {
+              name: argText("customerName"),
+              ico: customerIco,
+              dic: customerDicArg,
+              vatPayer: Boolean(customerDicArg),
+              street: argText("customerStreet"),
+              city: argText("customerCity"),
+              zip: argText("customerZip"),
+              country: customerCountryArg,
+              email: argText("customerEmail"),
+            };
 
       if (customerIco && !customer.name) {
         const ares = await lookupAresByIco(customerIco);
@@ -925,12 +990,12 @@ async function executeMcpTool(
         throw new Error("Zadejte customerName nebo platné customerIco (pro načtení z ARES).");
       }
 
-      const [bank] = await db
-        .select()
-        .from(bankAccounts)
-        .where(eq(bankAccounts.companyId, company.id))
-        .orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.createdAt), asc(bankAccounts.id))
-        .limit(1);
+      // Výslovný účet (id / číslo / IBAN) > výchozí účet odběratele > účet v měně dokladu > výchozí účet firmy.
+      const { account: bank, selection: bankAccountSelection } = await resolveDocumentBankAccount(
+        company,
+        bankAccountArg,
+        { currency, contactDefaultBankAccountId: contact?.defaultBankAccountId },
+      );
 
       const issueDate = today;
       let duzp = issueDate;
@@ -940,7 +1005,7 @@ async function executeMcpTool(
         }
         duzp = args.duzp;
       }
-      const dueDays = dueDaysArg ?? company.defaultDueDays;
+      const dueDays = dueDaysArg ?? contact?.defaultDueDays ?? company.defaultDueDays;
       const dueDate = addDaysIso(issueDate, dueDays);
 
       const result = await createOrIssueDocument({
@@ -954,7 +1019,7 @@ async function executeMcpTool(
         paymentMethod: docType === "sales_receipt" ? "cash" : "bank_transfer",
         constantSymbol: "0308",
         orderNumber: typeof args.orderNumber === "string" ? args.orderNumber.trim() : "",
-        discountPercent: discountArg ?? 0,
+        discountPercent: discountArg ?? contact?.defaultDiscountPercent ?? 0,
         currency,
         priceType,
         vatMode: (args.vatMode as VatMode | undefined) ?? undefined,
@@ -969,6 +1034,7 @@ async function executeMcpTool(
             ? args.noteAfter
             : company.defaultNoteAfter || "Děkujeme za spolupráci.",
         customer,
+        contactId: contact?.id ?? null,
         bankAccountId: bank?.id ?? null,
         items: normalizedItems,
       });
@@ -984,12 +1050,16 @@ async function executeMcpTool(
         exchangeRateAmount: result.exchangeRateAmount,
         exchangeRateDate: result.exchangeRateDate,
         customerName: customer.name,
+        contactId: contact?.id ?? null,
+        currencySource,
         issueDate,
         duzp,
         dueDate,
         total: result.totalMinor / 100,
         totalCzk: result.totalCzkMinor / 100,
         formattedTotal: formatCzk(result.totalMinor, { currency: result.currency }),
+        bankAccount: bank ? bankAccountSummary(bank) : null,
+        bankAccountSelection,
         spaydString: result.spaydString,
         warnings: result.warnings,
         pdfPath: `/api/invoices/${result.id}/pdf`,
@@ -1186,7 +1256,11 @@ async function executeMcpTool(
           street: c.street,
           city: c.city,
           zip: c.zip,
+          country: c.country,
           email: c.email,
+          defaultDueDays: c.defaultDueDays,
+          defaultCurrency: c.defaultCurrency,
+          defaultBankAccountId: c.defaultBankAccountId,
         }));
 
       return { count: filtered.length, contacts: filtered };

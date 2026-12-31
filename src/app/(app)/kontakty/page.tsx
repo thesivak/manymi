@@ -1,7 +1,8 @@
 import { asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { contacts, emailLogs, invoices } from "@/db/schema";
+import { bankAccounts, contacts, emailLogs, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { formattedAccountNumber, sortBankAccounts } from "@/lib/domain/bank-account-choice";
 import { isReceivableDocType, isRevenueDocType, resolveStoredCzkMinor } from "@/lib/domain/money";
 import { ContactsClient, type ContactListItem } from "@/components/ContactsClient";
 
@@ -11,7 +12,7 @@ export default async function ContactsPage() {
   const ctx = await getAuthContext();
   if (!ctx) return null;
 
-  const [list, companyInvoices, emails] = await Promise.all([
+  const [list, companyInvoices, emails, bankRows] = await Promise.all([
     db
       .select()
       .from(contacts)
@@ -38,6 +39,7 @@ export default async function ContactsPage() {
       .from(emailLogs)
       .where(eq(emailLogs.companyId, ctx.activeCompany.id))
       .orderBy(desc(emailLogs.sentAt)),
+    db.select().from(bankAccounts).where(eq(bankAccounts.companyId, ctx.activeCompany.id)),
   ]);
 
   const statsMap = new Map<
@@ -87,5 +89,16 @@ export default async function ContactsPage() {
     },
   }));
 
-  return <ContactsClient initialContacts={enriched} emailLogs={emails} />;
+  return (
+    <ContactsClient
+      initialContacts={enriched}
+      emailLogs={emails}
+      bankAccounts={sortBankAccounts(bankRows).map((b) => ({
+        id: b.id,
+        label: b.label,
+        accountNumber: formattedAccountNumber(b),
+        currency: (b.currency || "CZK").toUpperCase(),
+      }))}
+    />
+  );
 }

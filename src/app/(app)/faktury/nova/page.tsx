@@ -15,6 +15,7 @@ import {
   extractVariableSymbol,
   todayIso,
 } from "@/lib/domain/czech";
+import { chooseDocumentBankAccount } from "@/lib/domain/bank-account-choice";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, formatNextNumber, previewNextNumber } from "@/lib/domain/numbering";
@@ -96,7 +97,6 @@ export default async function NewInvoicePage({
       ? ((tpl.docType as SalesDocType) || "invoice")
       : requestedDocType;
 
-  const defaultBank = bankRows.find((b) => b.isDefault) ?? bankRows[0];
   const today = todayIso();
   const year = Number(today.slice(0, 4));
   // Stejný výběr jako při vystavení: řada pro firmu + typ + rok data vystavení.
@@ -128,6 +128,16 @@ export default async function NewInvoicePage({
           (settle.bankAccountNumber && b.accountNumber === settle.bankAccountNumber),
       )
     : undefined;
+
+  // Měna: vyúčtování / šablona > výchozí měna odběratele > výchozí měna firmy.
+  const contactCurrency = preselectedContact?.defaultCurrency?.trim().toUpperCase() || "";
+  const initialCurrency =
+    settle?.currency || tpl?.currency || contactCurrency || company.defaultCurrency || "CZK";
+  // Účet: výchozí účet odběratele (v měně dokladu) > účet v měně dokladu > výchozí účet firmy.
+  const { account: defaultBank } = chooseDocumentBankAccount(bankRows, {
+    currency: initialCurrency,
+    contactDefaultBankAccountId: preselectedContact?.defaultBankAccountId,
+  });
 
   const vatStatus = normalizeCompanyVatStatus(company.vatStatus, company.vatPayer);
   const initialVatMode: VatMode = settle
@@ -263,13 +273,15 @@ export default async function NewInvoicePage({
           0,
         proformaDeductionMinor: settle?.proformaDeductionMinor ?? 0,
         advanceDeductions: settle?.advanceDeductions,
-        currency: settle?.currency || tpl?.currency || company.defaultCurrency || "CZK",
+        currency: initialCurrency,
+        currencyExplicit: Boolean(settle?.currency || tpl?.currency),
+        bankExplicit: Boolean(settle),
         vatMode: initialVatMode,
         vatRegime: initialVatRegime,
         pdpCode: settle?.pdpCode ?? "",
         roundToWhole: settle
           ? settle.roundToWhole
-          : (tpl?.currency || company.defaultCurrency || "CZK") === "CZK"
+          : initialCurrency === "CZK"
             ? company.defaultRounding
             : false,
         showQr: docType !== "quote" && docType !== "credit_note" && docType !== "tax_document",

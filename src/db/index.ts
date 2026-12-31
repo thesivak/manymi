@@ -1135,6 +1135,11 @@ export const BOOTSTRAP_STATEMENTS = [
  */
 export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
   30: [`ALTER TABLE number_sequences ADD COLUMN IF NOT EXISTS pattern TEXT NOT NULL DEFAULT 'yyyy-n'`],
+  // Výchozí měna a účet odběratele; nullable, existující kontakty se nemění. Bez nové tabulky (RLS beze změny).
+  31: [
+    `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_currency TEXT`,
+    `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_bank_account_id TEXT REFERENCES bank_accounts(id) ON DELETE SET NULL`,
+  ],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

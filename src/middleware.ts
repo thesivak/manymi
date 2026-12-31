@@ -38,6 +38,18 @@ const PUBLIC_PATHS = [
   "/api/cron",
 ];
 
+// PDF dokladu s podepsaným tokenem (odkaz z MCP get_invoice_pdf) funguje bez cookie;
+// token (firma, doklad, vypršení) ověřuje až route handler, middleware jen nepřesměruje na přihlášení.
+const SIGNED_PDF_PATH = /^\/api\/invoices\/[^/]+\/pdf$/;
+
+function isSignedPdfRequest(request: NextRequest): boolean {
+  return (
+    SAFE_METHODS.has(request.method) &&
+    SIGNED_PDF_PATH.test(request.nextUrl.pathname) &&
+    request.nextUrl.searchParams.has("token")
+  );
+}
+
 function isPublicPath(pathname: string): boolean {
   // Discovery sondy (i vložené za cestu, např. /mcp/.well-known/…) končí 404, ne přihlášením.
   if (pathname.includes("/.well-known/")) return true;
@@ -136,7 +148,7 @@ export default function middleware(request: NextRequest) {
     return NextResponse.rewrite(url, { request: { headers: forwarded } });
   }
 
-  if (isPublicPath(pathname)) {
+  if (isPublicPath(pathname) || isSignedPdfRequest(request)) {
     return next();
   }
 

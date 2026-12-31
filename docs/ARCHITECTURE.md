@@ -6,7 +6,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 
 - **Next.js 15 (App Router), React 19, TypeScript**, Tailwind CSS 4 a komponenty Radix UI.
 - **Better Auth** (`better-auth`) spravuje identity a sessions přímo v naší EU databázi (tabulky `auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`, `auth_rate_limits`). Konfigurace je v `src/lib/better-auth.ts` (e-mail + heslo s povinným ověřením e-mailu, volitelně Google, rate limiting v DB, telemetrie vypnutá), handler na `/api/auth/[...all]`. Stránky: `/sign-in`, `/sign-up`, `/zapomenute-heslo`, `/nove-heslo`, `/souhlas`, `/ucet`.
-- `src/middleware.ts` dělá optimistickou kontrolu session cookie (`manymi.session_token`) a CSRF kontrolu originu u zápisových `/api/*` požadavků. Veřejné cesty jsou v jednom seznamu `PUBLIC_PATHS` (přihlášení, právní stránky, `/api/auth`, `/api/health`, `/api/mcp`); MCP má vlastní Bearer autentizaci. Veřejnou adresu MCP `/mcp` middleware interně přepisuje (rewrite, ne redirect) na `/api/mcp`, ještě před kontrolou přihlášení.
+- `src/middleware.ts` dělá optimistickou kontrolu session cookie (`manymi.session_token`) a CSRF kontrolu originu u zápisových `/api/*` požadavků. Veřejné cesty jsou v jednom seznamu `PUBLIC_PATHS` (přihlášení, právní stránky, `/api/auth`, `/api/health`, `/api/mcp`); MCP má vlastní Bearer autentizaci. Bez cookie projde i `GET /api/invoices/:id/pdf?token=…` (podepsaný odkaz z `get_invoice_pdf`), token ověřuje route. Veřejnou adresu MCP `/mcp` middleware interně přepisuje (rewrite, ne redirect) na `/api/mcp`, ještě před kontrolou přihlášení.
 - `src/lib/auth.ts` ověří session (`getSessionUser`), propojí `userId` s členstvím ve firmách (`owner` / `accountant`), přijímá pozvánky (atomicky, jednorázově), vytváří výchozí firmu a načítá aktivní firmu z preferencí. `(app)/layout.tsx` vyžaduje souhlas s aktuální verzí právních dokumentů (`legal_acceptances`). `src/lib/access.ts` kontroluje `ALLOWED_EMAILS` (`*` = otevřená registrace), `src/lib/permissions.ts` role a vlastnictví odkazovaných záznamů. API handlery kontrolují firemní kontext přes `getAuthContext()`.
 - **PostgreSQL (Supabase), Drizzle ORM a `postgres`**. Klient v `src/db/index.ts` vzniká líně; `ensureDatabaseReady()` inicializuje schéma pomocí SQL pod advisory lockem. Pro serverless se používá transaction pooler s `prepare: false`.
 - **PDFKit + lokální fonty** generují vektorové A4 PDF; `qrcode` kóduje skutečný SPAYD QR. ČNB poskytuje měnové kurzy, ARES údaje firem, `mailer.ts` odesílání e-mailů. Vitest pokrývá doménu, PDF a MCP.
@@ -22,7 +22,7 @@ Technický přehled současné implementace české fakturace. Design systém je
 | Finance | `/finance`: banka (CSV import, automatické i ruční párování), pokladna a úhrady. |
 | Kontakty | `/kontakty`: adresář, obrat, historie e-mailů; `/api/ares/[ico]` ověřuje IČO a načítá ARES. |
 | Nastavení | `/nastaveni`: firma, účty, číselné řady, export/import, firmy a pozvánky, MCP & API. `?tab=` přijímá `company`, `bank`, `sequences`, `export`, `companies`, `mcp`. |
-| MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní s jedenácti nástroji (viz níže). |
+| MCP | `/mcp` (rewrite na `/api/mcp`): firemní JSON-RPC rozhraní se šestnácti nástroji (viz níže). |
 
 ### API inventář
 
@@ -116,11 +116,15 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 | --- | --- |
 | `get_dashboard_summary` | Měsíční/roční fakturace, neuhrazené a po splatnosti, informativní DPH na výstupu. |
 | `list_invoices` | Seznam s filtrem stavu (`draft`/`issued`/`cancelled` i odvozené `sent`/`partial`/`overdue`/`paid`), rozsahem data vystavení a DUZP (`issueDateFrom/To`, `duzpFrom/To`, v SQL), hledáním a limitem. |
-| `get_invoice` | Detail podle ID/čísla, položky, úhrady a cesta k PDF. |
-| `get_invoice_pdf` | PDF dokladu podle `id` nebo `number` jako vložený zdroj (`application/pdf`, base64) + metadata; celá odpověď nejvýše 4 MB (PDF asi do 2,9 MB). |
-| `create_invoice` | Koncept nebo vystavení, volitelně ARES, výpočet DPH a QR. |
+| `get_invoice` | Detail podle ID/čísla, položky (s `index` pro `update_invoice_draft`), úhrady a cesta k PDF. |
+| `get_invoice_pdf` | PDF dokladu podle `id` nebo `number` jako vložený zdroj (`application/pdf`, base64) + metadata s podepsaným odkazem `downloadUrl` (15 min); celá odpověď nejvýše 4 MB, větší PDF jen odkazem. |
+| `create_invoice` | Koncept nebo vystavení, odběratel z adresáře (`contactId`) nebo ARES, měna a bankovní účet (výslovně, jinak výchozí odběratele), výpočet DPH a QR. |
+| `update_invoice_draft` | Úprava konceptu: měna (nový kurz ČNB), bankovní účet, VS/KS/SS, číslo objednávky, poznámky, splatnost, sleva, QR a popis / množství / jednotka / cena položek. Vystavené a stornované doklady odmítne. |
+| `list_bank_accounts` | Bankovní účty firmy (id, číslo, IBAN, SWIFT, měna, výchozí) pro `bankAccount`. |
 | `record_payment` | Plná nebo částečná úhrada vystavené faktury. |
-| `list_contacts` | Firemní kontakty s hledáním a obratem. |
+| `list_contacts` | Firemní kontakty s hledáním, výchozí splatností, měnou a účtem. |
+| `create_contact` | Nový odběratel (ARES podle IČO), včetně výchozí měny a výchozího účtu firmy; duplicitní IČO / DIČ odmítne. |
+| `update_contact` | Úprava odběratele včetně výchozí měny a účtu (`null` je vymaže). |
 | `lookup_ares` | Validace IČO a načtení veřejných údajů ARES. |
 | `list_received_invoices` | Přijaté faktury: filtr stavu úhrady, dodavatele, vystavení a splatnosti, stránkování (`limit`, `offset`). |
 | `get_received_invoice` | Detail přijaté faktury: položky, DPH, kurz, úhrady a metadata příloh (bez obsahu). |
@@ -129,7 +133,18 @@ Migrace běží v jedné transakci pod advisory lockem. Delta čeká na zámky n
 
 **Měny v odpovědích:** pole bez přípony (`subtotal`, `vatTotal`, `total`, `paid`, `remaining`, `unitPrice`, …) jsou v měně dokladu (`currency`). Pole s příponou `Czk` jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (`resolveStoredCzkMinor`); u CZK dokladů jsou shodná, u cizí měny bez platného kurzu 0.
 
-**PDF:** `get_invoice_pdf`, stažení z UI (`/api/invoices/[id]/pdf`) i příloha e-mailu používají jediný loader `buildStoredInvoicePdf` v `src/lib/pdf/invoice-pdf-loader.ts`, takže PDF je všude stejné. Koncept se vrací jako v aplikaci s vodotiskem KONCEPT, storno s vodotiskem STORNOVÁNO; metadata nesou uložený `status`. Rozpočet `MAX_MCP_RESPONSE_BYTES` (4 000 000 B) hlídá celou serializovanou JSON-RPC odpověď včetně base64 a obálky, aby zůstala s rezervou pod limitem Vercelu 4,5 MB; jinak nástroj vrátí srozumitelnou chybu. Záloha je v PDF „vyúčtovaná“, právě když k ní existuje vystavená vyúčtovací faktura (`effectiveQuoteStatus`, stejně jako detail).
+**Výchozí měna a účet odběratele:** kontakt má volitelné `default_currency` (ISO 4217) a `default_bank_account_id` (účet firmy, `ON DELETE SET NULL`; delta migrace 31, nové sloupce nullable, bez nové tabulky). Validace je společná pro web (`/api/contacts`) i MCP (`src/lib/domain/contact-defaults.ts`): účet musí patřit firmě a je-li zadaná i měna, musí být v ní. Pořadí pro doklad sdílí editor, stránka nové faktury i MCP (`src/lib/domain/bank-account-choice.ts`):
+
+- **Měna:** výslovná hodnota na dokladu > výchozí měna odběratele > výchozí měna firmy (web) / CZK (MCP).
+- **Účet:** výslovný účet na dokladu > výchozí účet odběratele, pokud je v měně dokladu > účet firmy v měně dokladu (jen cizí měna) > výchozí účet firmy.
+- **Editor:** výběr odběratele předvyplní jeho měnu a účet, dokud je uživatel na dokladu ručně nezměnil. U uloženého konceptu, šablony a vyúčtování zálohy se hodnoty nepřepisují a navázaný doklad měnu nemění. Ruční změna měny vybere účet znovu podle pravidla výše, pokud účet nebyl zvolen ručně.
+- **MCP:** `create_invoice` najde odběratele podle `contactId`, jinak podle jednoznačné shody IČO a pak DIČ, a doklad na něj naváže (výchozí splatnost a sleva odběratele platí také). `update_invoice_draft` s `currency` načte kurz ČNB k DUZP znovu (CZK = 1:1), ceny položek nechá číselně stejné a bez `bankAccount` vybere účet znovu. Navázaný doklad (záloha, původní doklad) měnu změnit nesmí.
+
+**Bankovní účet dokladu:** `bankAccount` v `create_invoice` a `update_invoice_draft` je id účtu, číslo účtu (s kódem banky, bez něj jen pokud je jednoznačné; úvodní nuly nevadí) nebo IBAN (mezery nevadí). Hledá se jen mezi účty firmy API klíče (`src/lib/mcp/bank-accounts.ts`); cizí, neexistující nebo nejednoznačný účet je chyba a nic se neuloží. Bez `bankAccount` platí pořadí výše; mezi více účty v měně dokladu má přednost výchozí účet, pak účet ve stejné bance jako výchozí účet firmy, pak nejstarší. Odpověď nese `bankAccount` a `bankAccountSelection` (`explicit` / `contact` / `currency` / `default` / `none`), `create_invoice` navíc `contactId` a `currencySource` (`explicit` / `contact` / `default`). Snímek účtu (číslo, IBAN, SWIFT) a QR skládá doména stejně jako při výběru účtu v editoru.
+
+**Úprava konceptu:** `update_invoice_draft` (`src/lib/mcp/invoice-draft.ts`) volá `updateOrIssueDraft` s `action: "update"`, tedy stejnou funkci jako uložení konceptu v aplikaci (`PATCH /api/invoices/:id`). Mění jen zadaná pole; položky se upravují podle `index` a ostatní jejich vlastnosti (sazba, typ ceny, ceník, kategorie DPH) zůstávají. Součty, DPH, přepočet do Kč, slevu a QR (SPAYD / SEPA QR) přepočítá doména, včetně optimistické kontroly souběžné změny. Validace odpovídá editoru: VS do 10 číslic, KS do 4, SS do 10, nenulové množství, splatnost nejdříve v den vystavení. Úprava konceptu se v aplikaci do auditu nezapisuje (audit nese vystavení a další události), MCP to drží stejně.
+
+**PDF:** `get_invoice_pdf`, stažení z UI (`/api/invoices/[id]/pdf`) i příloha e-mailu používají jediný loader `buildStoredInvoicePdf` v `src/lib/pdf/invoice-pdf-loader.ts`, takže PDF je všude stejné. Koncept se vrací jako v aplikaci s vodotiskem KONCEPT, storno s vodotiskem STORNOVÁNO; metadata nesou uložený `status`. Rozpočet `MAX_MCP_RESPONSE_BYTES` (4 000 000 B) hlídá celou serializovanou JSON-RPC odpověď včetně base64 a obálky, aby zůstala s rezervou pod limitem Vercelu 4,5 MB; jinak nástroj vrátí jen metadata s odkazem ke stažení (`pdfEmbedded: false`). Odkaz `downloadUrl` vede na `/api/invoices/:id/pdf?download=1&token=…`; token (`src/lib/invoice-pdf-link.ts`) nese firmu, doklad a vypršení za 15 minut a je podepsaný HMAC-SHA256 klíčem odvozeným z `BETTER_AUTH_SECRET`. Middleware takový požadavek pustí bez session cookie a route ho ověří; firmu pak určuje jen token, ne cookie. Neplatný, cizí nebo prošlý token vrací 403. Záloha je v PDF „vyúčtovaná“, právě když k ní existuje vystavená vyúčtovací faktura (`effectiveQuoteStatus`, stejně jako detail).
 
 ### Přijaté faktury přes MCP
 

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { contacts, invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { ContactDefaultsError, resolveContactDefaults } from "@/lib/domain/contact-defaults";
 import { validateDic } from "@/lib/domain/czech";
 import { isReceivableDocType, isRevenueDocType, resolveStoredCzkMinor } from "@/lib/domain/money";
 import { requireWriteAccess } from "@/lib/permissions";
@@ -33,6 +34,8 @@ const contactSchema = z.object({
     .max(365, "Výchozí splatnost musí být 0 až 365 dní.")
     .nullable()
     .optional(),
+  defaultCurrency: z.string().trim().nullable().optional(),
+  defaultBankAccountId: z.string().trim().nullable().optional(),
   note: z.string().trim().optional().default(""),
   aresVerifiedAt: z.string().nullable().optional(),
 });
@@ -137,6 +140,18 @@ export async function POST(req: Request) {
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
   const d = parsed.data;
+  let defaults: Awaited<ReturnType<typeof resolveContactDefaults>>;
+  try {
+    defaults = await resolveContactDefaults(ctx.activeCompany.id, {
+      defaultCurrency: d.defaultCurrency,
+      defaultBankAccountId: d.defaultBankAccountId,
+    });
+  } catch (err) {
+    if (err instanceof ContactDefaultsError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    throw err;
+  }
 
   await db.insert(contacts).values({
     id,
@@ -153,6 +168,8 @@ export async function POST(req: Request) {
     phone: d.phone,
     web: d.web,
     defaultDueDays: d.defaultDueDays ?? null,
+    defaultCurrency: defaults.defaultCurrency ?? null,
+    defaultBankAccountId: defaults.defaultBankAccountId ?? null,
     note: d.note,
     aresVerifiedAt: d.aresVerifiedAt ?? null,
     createdAt: now,
