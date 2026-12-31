@@ -56,7 +56,10 @@ export async function GET(
     .from(invoices)
     .where(and(eq(invoices.id, id), eq(invoices.companyId, companyId)));
   if (!inv) {
-    return NextResponse.json({ error: "Faktura nenalezena." }, { status: 404 });
+    return NextResponse.json(
+      { error: "Faktura nenalezena." },
+      { status: 404, headers: token !== null ? TOKEN_RESPONSE_HEADERS : undefined },
+    );
   }
 
   const pdfBuffer = await buildStoredInvoicePdf(companyId, inv);

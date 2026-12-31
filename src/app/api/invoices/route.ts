@@ -92,6 +92,7 @@ const createInvoiceSchema = z.object({
   bankIban: z.string().trim().optional().default(""),
   bankSwift: z.string().trim().optional().default(""),
   variableSymbol: z.string().trim().optional().default(""),
+  variableSymbolSource: z.enum(["explicit", "auto"]).optional(),
   constantSymbol: z.string().trim().optional().default(""),
   specificSymbol: z.string().trim().optional().default(""),
   orderNumber: z.string().trim().optional().default(""),
@@ -101,6 +102,8 @@ const createInvoiceSchema = z.object({
     .trim()
     .default("CZK")
     .refine((v) => isSupportedCurrency(v), { error: (iss) => unsupportedCurrencyMessage(String(iss.input ?? "")) }),
+  /** Měna předvyplněná automaticky (`auto`), nebo zvolená uživatelem; bez uvedení se bere jako zvolená. */
+  currencySource: z.enum(["explicit", "auto"]).optional(),
   exchangeRateMilli: z.number().int().positive().optional(),
   exchangeRate: z.union([z.string(), z.number()]).optional(),
   exchangeRateAmount: z.number().int().positive().optional(),
@@ -212,11 +215,13 @@ export async function POST(req: Request) {
       bankIban: input.bankIban,
       bankSwift: input.bankSwift,
       variableSymbol: input.variableSymbol,
+      variableSymbolSource: input.variableSymbolSource,
       constantSymbol: input.constantSymbol,
       specificSymbol: input.specificSymbol,
       orderNumber: input.orderNumber,
       discountPercent: input.discountPercent,
       currency: input.currency,
+      currencySource: input.currencySource,
       exchangeRate: input.exchangeRate,
       exchangeRateAmount: input.exchangeRateAmount,
       exchangeRateDate: input.exchangeRateDate,

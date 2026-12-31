@@ -63,6 +63,15 @@ const previewSchema = z.object({
     )
     .max(50)
     .optional(),
+  storedAmounts: z
+    .object({
+      subtotalMinor: z.number().int(),
+      vatTotalMinor: z.number().int(),
+      roundingMinor: z.number().int(),
+      totalMinor: z.number().int(),
+    })
+    .nullable()
+    .optional(),
   issueDate: str(32),
   duzp: str(32),
   dueDate: str(32),
@@ -118,6 +127,9 @@ const previewSchema = z.object({
         unitPriceMinor: z.number().int(),
         priceType: z.enum(["without_vat", "with_vat"]).optional(),
         vatRate: z.number().int().min(0).max(100),
+        subtotalMinor: z.number().int().optional(),
+        vatMinor: z.number().int().optional(),
+        totalMinor: z.number().int().optional(),
         taxCategory: z
           .enum([
             "standard",

@@ -25,13 +25,21 @@ export function dicKey(raw: string | null | undefined): string {
   return normalizeDic(raw ?? "");
 }
 
+/** Název bez velikosti písmen, diakritiky a interpunkce („Novák s. r. o.“ = „NOVAK s.r.o.“). */
 function nameKey(raw: string | null | undefined): string {
-  return (raw ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const v = (raw ?? "").trim().toLowerCase();
+  return v.normalize("NFD").replace(/[^\p{L}\p{N}]+/gu, "") || v;
 }
 
 /** Stejné IČO i DIČ (po normalizaci), tj. úprava nezměnila totožnost odběratele. */
 export function sameIdentifiers(a: PartyIdentity, b: PartyIdentity): boolean {
   return icoKey(a.ico) === icoKey(b.ico) && dicKey(a.dic) === dicKey(b.dic);
+}
+
+/** Stejný subjekt na dokladu: stejné identifikátory; bez IČO i DIČ rozhoduje název. */
+export function samePartyIdentity(a: PartyIdentity, b: PartyIdentity): boolean {
+  if (!sameIdentifiers(a, b)) return false;
+  return Boolean(icoKey(a.ico) || dicKey(a.dic)) || nameKey(a.name) === nameKey(b.name);
 }
 
 /** Dva záznamy adresáře téhož subjektu (duplicitní kontakt, pobočka): sdílí IČO nebo DIČ. */
@@ -59,7 +67,7 @@ export function identifiersConflict(party: PartyIdentity, directory: ContactIden
  * Rozpor údajů odběratele s navázaným kontaktem, jinak null:
  * - jiné IČO nebo DIČ, než má kontakt,
  * - IČO / DIČ, které kontakt nemá, ale patří jinému kontaktu v adresáři,
- * - žádný společný identifikátor a jiný název (kontakt nebo doklad přitom identifikátor má).
+ * - žádný společný identifikátor a jiný název (i když identifikátor nemá ani jeden).
  */
 export function contactIdentityConflict(
   contact: ContactIdentity,
@@ -86,10 +94,57 @@ export function contactIdentityConflict(
     return `DIČ ${dic} nepatří ke kontaktu ${contact.name} (contactId ${contact.id}), má ho kontakt ${describe(dicOwner)}.`;
   }
   const matched = (ico && ico === contactIco) || (dic && dic === contactDic);
-  const hasIdentifier = Boolean(ico || dic || contactIco || contactDic);
   const name = nameKey(party.name);
-  if (!matched && hasIdentifier && name && name !== nameKey(contact.name)) {
+  if (!matched && name && name !== nameKey(contact.name)) {
     return `Odběratel ${(party.name ?? "").trim()} neodpovídá kontaktu ${contact.name} (contactId ${contact.id}).`;
   }
   return null;
+}
+
+export type ContactResolution<T extends ContactIdentity> =
+  | { kind: "match"; contact: T; by: "explicit" | "ico" | "dic" }
+  | { kind: "none" }
+  /** Údajům odpovídá víc kontaktů; volající musí kontakt určit výslovně. */
+  | { kind: "ambiguous"; message: string }
+  | { kind: "conflict"; message: string };
+
+/**
+ * Kontakt pro odběratele na dokladu. Jediné pravidlo pro doménu (POST i MCP) a editor, výsledek
+ * určuje vazbu i výchozí měnu a účet:
+ *
+ *   výslovný kontakt (nesmí údajům odporovat) > shoda IČO i DIČ > jediný kontakt se stejným IČO nebo
+ *   DIČ, který údajům neodporuje.
+ *
+ * Víc možných kontaktů se nerozhoduje podle stáří ani pořadí, název sám o sobě kontakt neurčí.
+ */
+export function resolveContact<T extends ContactIdentity>(
+  directory: T[],
+  party: PartyIdentity,
+  contactId?: string | null,
+): ContactResolution<T> {
+  const explicit = contactId ? directory.find((c) => c.id === contactId) : undefined;
+  const explicitConflict = explicit ? contactIdentityConflict(explicit, party, directory) : null;
+  const conflict = explicitConflict ?? identifiersConflict(party, directory);
+  if (conflict) return { kind: "conflict", message: conflict };
+  if (explicit) return { kind: "match", contact: explicit, by: "explicit" };
+
+  const ico = icoKey(party.ico);
+  const dic = dicKey(party.dic);
+  const sameIco = (c: T) => Boolean(ico) && icoKey(c.ico) === ico;
+  const sameDic = (c: T) => Boolean(dic) && dicKey(c.dic) === dic;
+  const candidates = directory.filter((c) => sameIco(c) || sameDic(c));
+  if (candidates.length === 0) return { kind: "none" };
+  const exact = candidates.filter((c) => sameIco(c) && sameDic(c));
+  const matches =
+    exact.length > 0 ? exact : candidates.filter((c) => !contactIdentityConflict(c, party, directory));
+  if (matches.length === 1) {
+    return { kind: "match", contact: matches[0]!, by: sameIco(matches[0]!) ? "ico" : "dic" };
+  }
+  if (matches.length === 0) {
+    return { kind: "conflict", message: contactIdentityConflict(candidates[0]!, party, directory)! };
+  }
+  return {
+    kind: "ambiguous",
+    message: `Odběrateli odpovídá v adresáři víc kontaktů: ${matches.map(describe).join(", ")}.`,
+  };
 }

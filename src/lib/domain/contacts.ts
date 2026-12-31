@@ -25,7 +25,7 @@ export async function findOrCreateContact(
   tx: DbTransaction,
   params: { companyId: string; party: ContactParty; now: string; matchDicOrName?: boolean },
 ): Promise<string> {
-  const { companyId, party, now } = params;
+  const { companyId, party } = params;
   if (party.ico) {
     const [byIco] = await tx
       .select({ id: contacts.id })
@@ -48,6 +48,14 @@ export async function findOrCreateContact(
     if (match) return match.id;
   }
 
+  return insertContact(tx, params);
+}
+
+/** Založí odběratele z dokladu do adresáře (volající už ověřil, že v něm není). */
+export async function insertContact(
+  tx: DbTransaction,
+  { companyId, party, now }: { companyId: string; party: ContactParty; now: string },
+): Promise<string> {
   const id = crypto.randomUUID();
   await tx.insert(contacts).values({
     ...party,

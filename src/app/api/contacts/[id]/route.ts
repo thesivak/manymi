@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { contacts } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { ContactDefaultsError, resolveContactDefaults } from "@/lib/domain/contact-defaults";
+import { ContactDefaultsError, updateContactRow } from "@/lib/domain/contact-defaults";
 import { validateDic } from "@/lib/domain/czech";
 import { requireWriteAccess } from "@/lib/permissions";
 
@@ -57,60 +57,16 @@ export async function PATCH(
     );
   }
 
-  const [existing] = await db
-    .select()
-    .from(contacts)
-    .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
-  if (!existing) {
-    return NextResponse.json({ error: "Kontakt nenalezen." }, { status: 404 });
-  }
-
-  let defaults: Awaited<ReturnType<typeof resolveContactDefaults>>;
   try {
-    defaults = await resolveContactDefaults(
-      ctx.activeCompany.id,
-      { defaultCurrency: parsed.data.defaultCurrency, defaultBankAccountId: parsed.data.defaultBankAccountId },
-      existing,
-    );
+    const updated = await updateContactRow(ctx.activeCompany.id, id, parsed.data);
+    if (!updated) return NextResponse.json({ error: "Kontakt nenalezen." }, { status: 404 });
+    return NextResponse.json({ data: updated });
   } catch (err) {
     if (err instanceof ContactDefaultsError) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }
     throw err;
   }
-
-  const dicChanged =
-    parsed.data.dic !== undefined &&
-    parsed.data.dic.replace(/[\s\-./]+/g, "").toUpperCase() !==
-      existing.dic.replace(/[\s\-./]+/g, "").toUpperCase();
-
-  await db
-    .update(contacts)
-    .set({
-      ...parsed.data,
-      // Normalizované hodnoty (velká písmena měny, ověřený účet firmy) přepíší vstup.
-      ...(defaults.defaultCurrency !== undefined ? { defaultCurrency: defaults.defaultCurrency } : {}),
-      ...(defaults.defaultBankAccountId !== undefined
-        ? { defaultBankAccountId: defaults.defaultBankAccountId }
-        : {}),
-      ...(dicChanged
-        ? {
-            adisVerifiedAt: null,
-            unreliableVatPayer: false,
-            publishedBankAccountsJson: "[]",
-            viesVerifiedAt: null,
-            viesConsultationNumber: "",
-          }
-        : {}),
-      updatedAt: new Date().toISOString(),
-    })
-    .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
-
-  const [updated] = await db
-    .select()
-    .from(contacts)
-    .where(and(eq(contacts.id, id), eq(contacts.companyId, ctx.activeCompany.id)));
-  return NextResponse.json({ data: updated });
 }
 
 export async function DELETE(

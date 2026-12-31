@@ -1,6 +1,7 @@
 import path from "node:path";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
+import { storedAmountsBreakdown, type StoredHeaderAmounts } from "@/lib/domain/stored-amounts";
 import { buildEpcSepaQr, buildSpayd, formatIban } from "@/lib/domain/czech";
 import {
   calculateInvoiceTotals,
@@ -73,6 +74,11 @@ export interface InvoicePdfData {
   proformaDeductionMinor?: number;
   advanceDeductions?: AdvanceDeductionInput[];
   storedBreakdown?: StoredVatBreakdownSnapshot | null;
+  /**
+   * Uložené částky dokladu bez zmrazeného rozpisu (import, koncept). Liší-li se od výpočtu z položek,
+   * vytisknou se uložené, stejně jako v seznamu, QR a MCP; vyžaduje uložené částky i u položek.
+   */
+  storedAmounts?: StoredHeaderAmounts | null;
   issueDate: string;
   duzp: string;
   dueDate: string;
@@ -354,11 +360,33 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
     exchangeRateMilli: data.exchangeRateMilli,
   });
 
-  // Pro uložený vystavený doklad vykreslíme přímo zamražený rozpis DPH (nulový rozpor s DB/XML).
-  const stored =
+  // Uložený doklad vykreslíme přímo ze zmrazeného rozpisu DPH (nulový rozpor s DB/XML), bez něj
+  // z uložených částek; jinak (rozepsaný doklad) z výpočtu.
+  const frozen =
     data.storedBreakdown && data.storedBreakdown.vatBreakdown.length > 0
       ? data.storedBreakdown
       : null;
+  const fromAmounts =
+    !frozen && data.storedAmounts
+      ? storedAmountsBreakdown({
+          stored: data.storedAmounts,
+          lines: data.items.map((it) => ({
+            vatRate: it.vatRate,
+            subtotalMinor: it.subtotalMinor ?? 0,
+            vatMinor: it.vatMinor ?? 0,
+            totalMinor: it.totalMinor ?? 0,
+          })),
+          totals: computedTotals,
+          vatMode: data.vatMode,
+          advanceDeductions: data.advanceDeductions,
+          duzp: data.duzp || data.issueDate,
+          currency,
+          rateNumeric: Number(exchangeRateStr) || 0,
+          rateAmount: exchangeRateAmount,
+        })
+      : null;
+  const stored = frozen ?? fromAmounts;
+  const storedLineAmounts = Boolean(frozen || fromAmounts?.lineAmounts);
   const vatBreakdown = stored ? stored.vatBreakdown : computedTotals.vatBreakdown;
   const rawSubtotalMinor = stored ? stored.rawSubtotalMinor : computedTotals.rawSubtotalMinor;
   const discountMinor = stored ? stored.discountMinor : computedTotals.discountMinor;
@@ -840,7 +868,7 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       const calc = computedTotals.items[idx];
       const desc = item.description || "—";
       const lineNet =
-        stored && typeof item.subtotalMinor === "number" ? item.subtotalMinor : calc.subtotalMinor;
+        storedLineAmounts && typeof item.subtotalMinor === "number" ? item.subtotalMinor : calc.subtotalMinor;
       // § 29 odst. 1 písm. j) ZDPH: jednotková cena bez daně!
       const effectiveMode = item.priceType ?? data.priceType ?? "without_vat";
       const displayUnitPrice =

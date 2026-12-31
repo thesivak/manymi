@@ -39,21 +39,29 @@ import { reconcileProformaTaxDocsToSlots, resolveTaxDocumentGrossMinor } from ".
 import { normalizeVs } from "./bank-matching";
 import { checkDailyCashLimit } from "./cash-limit";
 import { CnbRateError, resolveCnbQuoteForDate } from "./cnb";
-import { findOrCreateContact } from "./contacts";
+import { insertContact } from "./contacts";
 import {
   bankSnapshotRef,
+  chooseDocumentBankAccount,
+  contactAccountCurrency,
+  formattedAccountNumber,
   isStoredBankAccountSource,
   trustedBankAccountSource,
   type StoredBankAccountSource,
 } from "./bank-account-choice";
 import {
-  contactIdentityConflict,
-  icoKey,
   identifiersConflict,
-  sameIdentifiers,
+  resolveContact,
+  samePartyIdentity,
   type ContactIdentity,
 } from "./contact-identity";
-import { isSupportedCurrency, unsupportedCurrencyMessage } from "./currencies";
+import { isSupportedCurrency, resolveDocumentCurrency, unsupportedCurrencyMessage } from "./currencies";
+import {
+  amountsDifference,
+  describeAmountsDifference,
+  sameDraftCalculation,
+  type DraftCalculation,
+} from "./stored-amounts";
 import {
   addDaysIso,
   buildEpcSepaQr,
@@ -805,6 +813,8 @@ export class DocumentDomainError extends Error {
     message: string,
     public readonly status = 400,
     public readonly warnings: string[] = [],
+    /** Strojově čitelné údaje pro klienta (např. částky k potvrzení). */
+    public readonly details: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = "DocumentDomainError";
@@ -1019,10 +1029,60 @@ function missingRateWarnings(currency: string, duzp: string, rateNumeric: number
   ];
 }
 
+type DirectoryContact = ContactIdentity & { defaultCurrency: string | null; defaultBankAccountId: string | null };
+
+/**
+ * Automaticky předvyplněná měna a účet (`currencySource: "auto"`, automatický `bankAccountSource`)
+ * musí odpovídat kontaktu, na který se doklad naváže. Liší-li se (kontakt mezitím přibyl nebo se
+ * změnil, klient ho nenašel), doklad se nevytvoří: změnit měnu za uživatele by změnilo význam cen.
+ * Ručně zvolené hodnoty se neposuzují.
+ */
+async function assertAutomaticPreferences(params: {
+  company: Company;
+  contact: DirectoryContact;
+  currency: string;
+  currencySource: "explicit" | "auto";
+  bankAccountId: string | null;
+  bankAccountSource: StoredBankAccountSource | null;
+}): Promise<void> {
+  const { company, contact } = params;
+  const autoCurrency = params.currencySource === "auto";
+  const autoBank =
+    Boolean(params.bankAccountId) && params.bankAccountSource !== null && params.bankAccountSource !== "explicit";
+  if (!autoCurrency && !autoBank) return;
+  const accounts = await db.select().from(bankAccounts).where(eq(bankAccounts.companyId, company.id));
+  const expectedCurrency = autoCurrency
+    ? resolveDocumentCurrency({
+        contactDefault: contact.defaultCurrency,
+        contactAccountCurrency: contactAccountCurrency(accounts, contact.defaultBankAccountId),
+        companyDefault: company.defaultCurrency,
+      }).currency
+    : params.currency;
+  const expectedBank = chooseDocumentBankAccount(accounts, {
+    currency: expectedCurrency,
+    contactDefaultBankAccountId: contact.defaultBankAccountId,
+  }).account;
+  const bankDiffers = autoBank && expectedBank !== null && expectedBank.id !== params.bankAccountId;
+  if (expectedCurrency === params.currency && !bankDiffers) return;
+  throw new DocumentDomainError(
+    `Odběratel odpovídá kontaktu ${contact.name} z adresáře, pro kterého platí měna ${expectedCurrency}` +
+      `${expectedBank ? ` a účet ${formattedAccountNumber(expectedBank)}` : ""}, doklad je ale předvyplněný jinak. ` +
+      "Vyberte kontakt z adresáře znovu, nebo měnu a účet zvolte ručně.",
+    409,
+  );
+}
+
 /** Adresář firmy pro kontrolu, že doklad a navázaný kontakt popisují stejný subjekt. */
-async function loadContactDirectory(companyId: string): Promise<ContactIdentity[]> {
+async function loadContactDirectory(companyId: string): Promise<DirectoryContact[]> {
   return db
-    .select({ id: contacts.id, name: contacts.name, ico: contacts.ico, dic: contacts.dic })
+    .select({
+      id: contacts.id,
+      name: contacts.name,
+      ico: contacts.ico,
+      dic: contacts.dic,
+      defaultCurrency: contacts.defaultCurrency,
+      defaultBankAccountId: contacts.defaultBankAccountId,
+    })
     .from(contacts)
     .where(eq(contacts.companyId, companyId));
 }
@@ -1055,6 +1115,27 @@ function assertItemSigns(
       );
     }
   });
+}
+
+/**
+ * Je zadaný VS výslovný (nesmí ho přepsat číslo dokladu)? Bez uvedeného původu (starší klient, přímé
+ * volání API) je výslovný každý nový VS, který není jen opsaný z čísla v témže požadavku.
+ */
+function isExplicitVariableSymbol(params: {
+  variableSymbol: string;
+  source: "explicit" | "auto" | undefined;
+  requestedNumber: string;
+  docType: SalesDocType;
+  stored?: Pick<Invoice, "variableSymbol" | "explicitVariableSymbol">;
+}): boolean {
+  const { variableSymbol: vs, stored } = params;
+  if (!vs || params.source === "auto") return false;
+  if (params.source === "explicit") return true;
+  if (stored && stored.variableSymbol === vs) return stored.explicitVariableSymbol === vs;
+  return (
+    vs !== extractVariableSymbol(params.requestedNumber, params.docType) &&
+    vs !== extractVariableSymbol(params.requestedNumber)
+  );
 }
 
 /** Vystavit lze jen doklad s nezápornou hodnotou plnění (kromě dobropisu; ten hlídá validateForIssue). */
@@ -1150,11 +1231,15 @@ export interface CreateDocumentInput {
   bankIban?: string;
   bankSwift?: string;
   variableSymbol?: string;
+  /** Zadal VS uživatel (`explicit`), nebo se odvodí z čísla (`auto`)? Viz `isExplicitVariableSymbol`. */
+  variableSymbolSource?: "explicit" | "auto";
   constantSymbol?: string;
   specificSymbol?: string;
   orderNumber?: string;
   discountPercent?: number;
   currency?: string;
+  /** Měna předvyplněná automaticky (`auto`), nebo zvolená uživatelem (`explicit`, výchozí). */
+  currencySource?: "explicit" | "auto";
   exchangeRate?: string | number | null;
   exchangeRateAmount?: number | null;
   exchangeRateDate?: string | null;
@@ -1382,23 +1467,47 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
     Boolean(
       related &&
         related.contactId === (input.contactId || null) &&
-        sameIdentifiers(JSON.parse(related.customerSnapshotJson || "{}"), input.customer),
+        samePartyIdentity(JSON.parse(related.customerSnapshotJson || "{}"), input.customer),
     );
+  // Jeden výsledek pro kontrolu totožnosti, vazbu i výchozí měnu a účet (stejné pravidlo jako MCP a editor).
   const contactDirectory =
-    !inheritsCustomer && (input.contactId || input.customer.ico || input.customer.dic)
+    !input.copiedFromDocument && (input.contactId || input.customer.ico || input.customer.dic)
       ? await loadContactDirectory(company.id)
       : [];
+  const contactMatch = resolveContact(contactDirectory, input.customer, input.contactId);
+  let linkedContactId = input.contactId || null;
   if (!inheritsCustomer) {
-    const linked = input.contactId ? contactDirectory.find((c) => c.id === input.contactId) : undefined;
-    const conflict =
-      identifiersConflict(input.customer, contactDirectory) ??
-      (linked ? contactIdentityConflict(linked, input.customer, contactDirectory) : null);
-    if (conflict) {
+    const refuse =
+      contactMatch.kind === "conflict"
+        ? Boolean(input.contactId || identifiersConflict(input.customer, contactDirectory))
+        : contactMatch.kind === "ambiguous" && Boolean(input.saveContact);
+    if (refuse && "message" in contactMatch) {
       throw new DocumentDomainError(
-        `${conflict} Vyberte správný kontakt, nebo doklad uložte bez vazby na kontakt.`,
+        `${contactMatch.message} Vyberte správný kontakt z adresáře, nebo doklad uložte bez vazby na kontakt.`,
         400,
       );
     }
+  }
+  if (!linkedContactId && input.saveContact && contactMatch.kind === "match") {
+    linkedContactId = contactMatch.contact.id;
+  }
+  // Kontakt se stejným IČO, ale jiným DIČ: doklad zůstane bez vazby (ručně změněné údaje).
+  const createsContact = !linkedContactId && Boolean(input.saveContact) && contactMatch.kind === "none";
+  if (
+    linkedContactId &&
+    contactMatch.kind === "match" &&
+    !inheritsCustomer &&
+    !related &&
+    !(input.advanceDeductions && input.advanceDeductions.length > 0)
+  ) {
+    await assertAutomaticPreferences({
+      company,
+      contact: contactMatch.contact,
+      currency,
+      currencySource: input.currencySource ?? "explicit",
+      bankAccountId: input.bankAccountId || null,
+      bankAccountSource: input.bankAccountSource ?? null,
+    });
   }
   if (!input.copiedFromDocument) assertItemSigns(docType, input.items);
 
@@ -2073,21 +2182,10 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
       }
 
       // Kontakt: při uložení/vystavení volitelně založit do adresáře
-      let contactId = input.contactId || null;
-      if (!contactId && input.saveContact && customerSnapshot.name) {
-        // Kontakt se stejným IČO, ale jiným DIČ: doklad zůstane bez vazby (ručně změněné údaje).
-        const ico = icoKey(customerSnapshot.ico);
-        const sameIco = ico ? contactDirectory.filter((c) => icoKey(c.ico) === ico) : [];
-        const contradicts =
-          sameIco.length > 0 && sameIco.every((c) => contactIdentityConflict(c, customerSnapshot, contactDirectory));
-        if (!contradicts) {
-          contactId = await findOrCreateContact(tx, {
-            companyId: company.id,
-            party: customerSnapshot,
-            now,
-          });
-        }
-      }
+      const contactId =
+        createsContact && customerSnapshot.name
+          ? await insertContact(tx, { companyId: company.id, party: customerSnapshot, now })
+          : linkedContactId;
 
       // Číslo dokladu: koncept nespotřebovává řadu; vystavení přiděluje atomicky.
       let number: string;
@@ -2132,8 +2230,15 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         Boolean(requestedNumTrim) &&
         (rawInputVs === extractVariableSymbol(requestedNumTrim, docType) ||
           rawInputVs === extractVariableSymbol(requestedNumTrim));
+      const explicitVs = isExplicitVariableSymbol({
+        variableSymbol: rawInputVs,
+        source: input.variableSymbolSource,
+        requestedNumber: requestedNumTrim,
+        docType,
+      });
       const shouldAutoDeriveVs =
         status === "issued" &&
+        !explicitVs &&
         (!rawInputVs || (wasDerivedFromRequestedNumber && number !== requestedNumTrim));
 
       let variableSymbol = shouldAutoDeriveVs
@@ -2142,7 +2247,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
 
       // Pokud prohlížeč poslal VS odvozený z čísla (které se nezměnilo), stejně jej prověříme
       // pod firemním zámkem proti kolizím napříč řadami a kanonickým duplicitám.
-      if (status === "issued" && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
+      if (status === "issued" && !explicitVs && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
         variableSymbol = await resolveUniqueAutoVs(tx, company.id, number, docType);
       }
       const constantSymbol = (input.constantSymbol ?? "").trim();
@@ -2189,6 +2294,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         dueDate: input.dueDate,
         paymentMethod: input.paymentMethod,
         variableSymbol,
+        explicitVariableSymbol: explicitVs ? variableSymbol : null,
         constantSymbol,
         specificSymbol,
         orderNumber: (input.orderNumber ?? "").trim(),
@@ -4464,6 +4570,11 @@ export interface UpdateDraftInput {
   /** ID API klíče (MCP), uloží se do auditní stopy úpravy konceptu. */
   actorApiKeyId?: string | null;
   action: "update" | "issue";
+  /**
+   * Potvrzení přepočtu při vystavení konceptu, jehož uložené částky se liší od výpočtu z položek:
+   * celková částka po přepočtu, kterou uživatel odsouhlasil. Bez ní vystavení skončí 409.
+   */
+  confirmRecalculatedTotalMinor?: number;
   /** Vazba na kontakt z adresáře (null = bez vazby); ověří se proti firmě a uloží se se snapshotem odběratele. */
   contactId?: string | null;
   sequenceId?: string | null;
@@ -4480,6 +4591,8 @@ export interface UpdateDraftInput {
   bankIban?: string;
   bankSwift?: string;
   variableSymbol?: string;
+  /** Zadal VS uživatel (`explicit`), nebo se odvodí z čísla (`auto`)? Viz `isExplicitVariableSymbol`. */
+  variableSymbolSource?: "explicit" | "auto";
   constantSymbol?: string;
   specificSymbol?: string;
   orderNumber?: string;
@@ -4508,97 +4621,36 @@ export interface UpdateDraftInput {
   items?: DocumentItemInput[];
 }
 
+/** Kód chyby 409 (`details.code`): vystavení čeká na potvrzení přepočtených částek. */
+export const AMOUNTS_CONFIRMATION_REQUIRED = "amounts_confirmation_required";
+
 type DraftTotals = ReturnType<typeof calculateInvoiceTotals>;
 
 /**
- * Uložené částky konceptu, pokud úprava nemění jejich výpočet, jinak null (doklad se přepočítá).
- * Rozhoduje výpočet, ne přítomnost polí v požadavku (editor posílá vždy celý doklad): stejné
- * množství, ceny, sleva, měna a režim DPH a stejný výsledek z původních i nových vstupů.
- * Změní-li se jen kurz, zůstanou částky v měně dokladu a přepočte se jejich hodnota v Kč.
+ * Uložené částky konceptu pro úpravu, která nemění jejich výpočet (`sameDraftCalculation`). Změní-li
+ * se jen kurz, zůstanou částky v měně dokladu a přepočte se jejich hodnota v Kč (null = lze použít
+ * přímo výpočet).
  */
 function keepStoredDraftAmounts(p: {
-  company: Company;
   existing: Invoice;
-  existingCustomer: CustomerSnapshotInput;
   storedItems: Array<typeof invoiceItems.$inferSelect>;
   storedDeductions: AdvanceDeductionInput[];
-  advanceDeductions: AdvanceDeductionInput[];
-  items: Array<{ quantityMilli: number; unitPriceMinor: number; priceType: PriceType }>;
   totals: DraftTotals;
-  vatMode: VatMode;
-  vatRegime: VatRegime;
-  discountPercent: number;
-  roundToWhole: boolean;
+  /** Výsledek výpočtu z uložených vstupů; pozná změnu daňové kategorie řádku. */
+  storedCategories: LineTaxCategory[];
   currency: string;
   fx: ResolvedFx;
 }): { totals: DraftTotals; vatBreakdownJson: string | null } | null {
   const { existing, storedItems, totals, fx } = p;
-  const headerPriceType: PriceType = existing.priceType === "with_vat" ? "with_vat" : "without_vat";
-  const linePriceType = (raw: string): PriceType =>
-    raw === "with_vat" || raw === "without_vat" ? raw : headerPriceType;
-  if (
-    p.currency !== existing.currency.trim().toUpperCase() ||
-    p.discountPercent !== existing.discountPercent ||
-    p.items.length !== storedItems.length ||
-    p.items.some((it, i) => {
-      const prev = storedItems[i]!;
-      return (
-        it.quantityMilli !== prev.quantityMilli ||
-        it.unitPriceMinor !== prev.unitPriceMinor ||
-        it.priceType !== linePriceType(prev.priceType)
-      );
-    })
-  ) {
-    return null;
-  }
-
-  const before = resolveEffectiveRegime(
-    p.company,
-    (existing.vatRegime as VatRegime) || undefined,
-    existing.vatMode as VatMode,
-    p.existingCustomer.country,
-    p.existingCustomer.dic,
-  );
-  if (before.vatMode !== p.vatMode || before.vatRegime !== p.vatRegime) return null;
-  const storedRound =
-    p.currency === "CZK" && existing.docType !== "tax_document"
-      ? existing.paymentMethod === "cash" || existing.roundToWhole
-      : false;
-  if (storedRound !== p.roundToWhole) return null;
-
-  const storedTotals = calculateInvoiceTotals({
-    items: storedItems.map((it) => ({
-      ...it,
-      priceType: linePriceType(it.priceType),
-      taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
-    })),
-    vatMode: before.vatMode,
-    vatRegime: before.vatRegime,
-    roundToWhole: storedRound,
-    discountPercent: existing.discountPercent,
-    priceType: headerPriceType,
-    proformaDeductionMinor: existing.proformaDeductionMinor,
-    advanceDeductions: p.storedDeductions.length > 0 ? p.storedDeductions : undefined,
-    duzp: existing.duzp,
-    currency: p.currency,
-    exchangeRate: fx.rateNumeric,
-    exchangeRateAmount: fx.amount,
-  });
-  const documentAmounts = (t: DraftTotals, deductions: AdvanceDeductionInput[]) =>
-    JSON.stringify([
-      t.items.map((it) => [it.effectiveVatRate, it.taxCategory, it.subtotalMinor, it.vatMinor, it.totalMinor]),
-      [t.discountMinor, t.subtotalMinor, t.vatTotalMinor, t.taxableSubtotalMinor, t.taxableVatTotalMinor],
-      [t.proformaDeductionMinor, t.roundingMinor, t.totalMinor],
-      deductions.map((d) => d.targetTaxRate ?? null),
-    ]);
-  if (documentAmounts(storedTotals, p.storedDeductions) !== documentAmounts(totals, p.advanceDeductions)) return null;
-
   const kept: DraftTotals = {
     ...totals,
     items: totals.items.map((calc, i) => ({
       ...calc,
       effectiveVatRate: storedItems[i]!.vatRate,
-      taxCategory: (storedItems[i]!.taxCategory as LineTaxCategory) || calc.taxCategory,
+      taxCategory:
+        calc.taxCategory === p.storedCategories[i]
+          ? (storedItems[i]!.taxCategory as LineTaxCategory) || calc.taxCategory
+          : calc.taxCategory,
       subtotalMinor: storedItems[i]!.subtotalMinor,
       vatMinor: storedItems[i]!.vatMinor,
       totalMinor: storedItems[i]!.totalMinor,
@@ -4619,12 +4671,7 @@ function keepStoredDraftAmounts(p: {
   if (sameRate) return { totals: kept, vatBreakdownJson: existing.vatBreakdownJson };
 
   // Jiný kurz: přesný rozpis z výpočtu, pokud odpovídá uloženým částkám; jinak přepočet uložených.
-  const matchesCalculation =
-    existing.subtotalMinor === totals.subtotalMinor &&
-    existing.vatTotalMinor === totals.taxableVatTotalMinor &&
-    existing.roundingMinor === totals.roundingMinor &&
-    existing.totalMinor === totals.totalMinor;
-  if (matchesCalculation || p.storedDeductions.length > 0) return null;
+  if (!amountsDifference(existing, totals) || p.storedDeductions.length > 0) return null;
   const toCzk = (minor: number) => convertMinorToCzk(minor, p.currency, fx.rateNumeric, fx.amount);
   return {
     totals: {
@@ -4806,16 +4853,13 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   // Kontroluje se jen změna: koncept, jehož kontakt se v adresáři upravil později, jde dál ukládat.
   if (
     (nextContactId && nextContactId !== existing.contactId) ||
-    !sameIdentifiers(nextCustomer, existingCustomer)
+    !samePartyIdentity(nextCustomer, existingCustomer)
   ) {
     const directory = await loadContactDirectory(company.id);
-    const linked = nextContactId ? directory.find((c) => c.id === nextContactId) : undefined;
-    const conflict =
-      identifiersConflict(nextCustomer, directory) ??
-      (linked ? contactIdentityConflict(linked, nextCustomer, directory) : null);
-    if (conflict) {
+    const match = resolveContact(directory, nextCustomer, nextContactId);
+    if (match.kind === "conflict" && (nextContactId || identifiersConflict(nextCustomer, directory))) {
       throw new DocumentDomainError(
-        `${conflict} Vyberte správný kontakt, nebo vazbu na kontakt zrušte (contactId: null).`,
+        `${match.message} Vyberte správný kontakt, nebo vazbu na kontakt zrušte (contactId: null).`,
         400,
       );
     }
@@ -4869,11 +4913,17 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     };
   });
 
-  // Nezměněný řádek (např. záporná sleva z importu) úpravu jiných polí neblokuje.
+  // Nezměněný řádek (např. záporná sleva z importu) úpravu jiných polí neblokuje. Poznává se jen podle
+  // ID skutečně uložené položky a každá platí jednou: jinak by šlo výjimkou přidat další záporné řádky.
+  const itemRefs = normalizedItems.map((it) => it.id).filter((id): id is string => Boolean(id));
+  const repeatedItemId = itemRefs.find((id, i) => itemRefs.indexOf(id) !== i);
+  if (repeatedItemId) {
+    throw new DocumentDomainError(`Položka s id ${repeatedItemId} je v požadavku vícekrát.`, 400);
+  }
   const storedItemById = new Map(storedItems.map((it) => [it.id, it]));
   assertItemSigns(docType, normalizedItems, (i) => {
     const it = normalizedItems[i]!;
-    const prev = (it.id ? storedItemById.get(it.id) : undefined) ?? storedItems[i];
+    const prev = it.id ? storedItemById.get(it.id) : undefined;
     return prev?.quantityMilli === it.quantityMilli && prev.unitPriceMinor === it.unitPriceMinor;
   });
 
@@ -5037,7 +5087,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   });
   const fxWarnings = input.action === "update" ? missingRateWarnings(currency, nextDuzp, fx.rateNumeric) : [];
 
-  const totals = calculateInvoiceTotals({
+  const calculation: DraftCalculation = {
     items: normalizedItems,
     vatMode,
     vatRegime,
@@ -5050,30 +5100,69 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     currency,
     exchangeRate: fx.rateNumeric,
     exchangeRateAmount: fx.amount,
-  });
+  };
+  const totals = calculateInvoiceTotals(calculation);
 
-  // Úprava, která nemění výpočet (poznámka, účet, VS…), ponechá uložené částky i položky: částky
-  // z importu mohou být zaokrouhlené jinak než náš výpočet (100,00 místo 3 × 33,33 = 99,99).
-  // Při vystavení se doklad vždy přepočítá, vystavené částky musí odpovídat položkám a sazbám.
+  // Částky z importu mohou být zaokrouhlené jinak než náš výpočet (100,00 místo 3 × 33,33 = 99,99).
+  // Úprava, která nemění výpočet (poznámka, účet, VS…), ponechá uložené částky i položky. Vystavený
+  // doklad musí odpovídat položkám a sazbám, proto se přepočítá, ale nikdy potichu.
+  const storedPriceType: PriceType = existing.priceType === "with_vat" ? "with_vat" : "without_vat";
+  const storedRegime = resolveEffectiveRegime(
+    company,
+    (existing.vatRegime as VatRegime) || undefined,
+    existing.vatMode as VatMode,
+    existingCustomer.country,
+    existingCustomer.dic,
+  );
+  const storedCalculation: DraftCalculation = {
+    ...calculation,
+    items: storedItems.map((it) => ({
+      ...it,
+      priceType: it.priceType === "with_vat" || it.priceType === "without_vat" ? it.priceType : storedPriceType,
+      taxCategory: (it.taxCategory as LineTaxCategory) || "standard",
+    })),
+    vatMode: storedRegime.vatMode,
+    vatRegime: storedRegime.vatRegime,
+    roundToWhole:
+      currency === "CZK" && docType !== "tax_document"
+        ? existing.paymentMethod === "cash" || existing.roundToWhole
+        : false,
+    discountPercent: existing.discountPercent,
+    priceType: storedPriceType,
+    advanceDeductions: rawStoredDeductions.length > 0 ? rawStoredDeductions : undefined,
+    duzp: existing.duzp,
+    currency: existing.currency.trim().toUpperCase(),
+  };
+  const calculationUnchanged = sameDraftCalculation(storedCalculation, calculation);
+  const storedDifference = calculationUnchanged ? amountsDifference(existing, totals) : null;
+  if (
+    input.action === "issue" &&
+    storedDifference &&
+    input.confirmRecalculatedTotalMinor !== totals.totalMinor
+  ) {
+    throw new DocumentDomainError(
+      `${describeAmountsDifference(storedDifference, currency)} Vystavený doklad bude mít vypočtené částky, vystavení proto potvrďte (confirmRecalculatedTotalMinor: ${totals.totalMinor}), nebo upravte položky.`,
+      409,
+      [],
+      { code: AMOUNTS_CONFIRMATION_REQUIRED, amounts: storedDifference },
+    );
+  }
+  const storedCategories = calculationUnchanged
+    ? calculateInvoiceTotals(storedCalculation).items.map((it) => it.taxCategory)
+    : [];
   const keptAmounts =
-    input.action === "update"
+    input.action === "update" && calculationUnchanged
       ? keepStoredDraftAmounts({
-          company,
           existing,
-          existingCustomer,
           storedItems,
           storedDeductions: rawStoredDeductions,
-          advanceDeductions,
-          items: normalizedItems,
           totals,
-          vatMode,
-          vatRegime,
-          discountPercent: nextDiscount,
-          roundToWhole: effectiveRound,
+          storedCategories,
           currency,
           fx,
         })
       : null;
+  const taxCategoriesChanged = totals.items.some((it, i) => it.taxCategory !== storedCategories[i]);
 
   const supplierSnapshot = buildSupplierSnapshot(company);
   const originalDocumentNumber =
@@ -5108,7 +5197,10 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   const nextVatRegime = keptAmounts ? existing.vatRegime : vatRegime;
   const nextRoundToWhole = keptAmounts ? existing.roundToWhole : effectiveRound;
   const nextVatClause =
-    keptAmounts && nextPrintLang === existing.printLanguage && nextPdpCode === existing.pdpCode
+    keptAmounts &&
+    !taxCategoriesChanged &&
+    nextPrintLang === existing.printLanguage &&
+    nextPdpCode === existing.pdpCode
       ? existing.vatClause
       : vatClause;
 
@@ -5122,7 +5214,12 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       : existing.description;
 
   const nextStatus: "draft" | "issued" = input.action === "issue" ? "issued" : "draft";
-  let warnings: string[] = [];
+  let warnings: string[] =
+    keptAmounts && storedDifference
+      ? [
+          `${describeAmountsDifference(storedDifference, currency)} Koncept si uložené částky ponechal, přepočet se potvrzuje při vystavení.`,
+        ]
+      : [];
 
   const catalogIds = [
     ...new Set(normalizedItems.map((it) => it.catalogItemId).filter((v): v is string => Boolean(v))),
@@ -5582,6 +5679,13 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       }
 
       const rawInputVs = input.variableSymbol !== undefined ? input.variableSymbol.trim() : existing.variableSymbol;
+      const explicitVs = isExplicitVariableSymbol({
+        variableSymbol: rawInputVs,
+        source: input.variableSymbol !== undefined ? input.variableSymbolSource : undefined,
+        requestedNumber: (input.number ?? "").trim(),
+        docType,
+        stored: existing,
+      });
       const isPlaceholderVs =
         isDraftPlaceholderNumber(locked.number) &&
         Boolean(rawInputVs) &&
@@ -5595,6 +5699,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           rawInputVs === extractVariableSymbol(requestedNumTrim));
       const shouldAutoDeriveVs =
         nextStatus === "issued" &&
+        !explicitVs &&
         (!rawInputVs ||
           isPlaceholderVs ||
           (wasDerivedFromRequestedNumber && nextNumber !== requestedNumTrim));
@@ -5602,7 +5707,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         ? await resolveUniqueAutoVs(tx, company.id, nextNumber, docType, locked.id)
         : rawInputVs;
 
-      if (nextStatus === "issued" && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
+      if (nextStatus === "issued" && !explicitVs && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
         nextVs = await resolveUniqueAutoVs(tx, company.id, nextNumber, docType, locked.id);
       }
       const nextKs = input.constantSymbol ?? existing.constantSymbol;
@@ -5647,6 +5752,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           dueDate: nextDueDate,
           paymentMethod: nextPaymentMethod,
           variableSymbol: nextVs,
+          explicitVariableSymbol: explicitVs ? nextVs : null,
           constantSymbol: nextKs,
           specificSymbol: nextSs,
           orderNumber: input.orderNumber ?? existing.orderNumber,
@@ -5733,16 +5839,10 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         }
       }
 
-      // ID položek zůstávají stabilní (MCP i UI na ně odkazují); cizí nebo zdvojené ID dostane nové.
-      const storedItemIds = new Set(storedItems.map((it) => it.id));
-      const usedItemIds = new Set<string>();
-      const itemIds = normalizedItems.map((it) => {
-        if (it.id && storedItemIds.has(it.id) && !usedItemIds.has(it.id)) {
-          usedItemIds.add(it.id);
-          return it.id;
-        }
-        return crypto.randomUUID();
-      });
+      // ID položek zůstávají stabilní (MCP i UI na ně odkazují); cizí ID dostane nové.
+      const itemIds = normalizedItems.map((it) =>
+        it.id && storedItemById.has(it.id) ? it.id : crypto.randomUUID(),
+      );
       const nextItemRows = normalizedItems.map((it, i) => {
         const calc = effectiveTotals.items[i];
         return {

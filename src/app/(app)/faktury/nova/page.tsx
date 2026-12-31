@@ -15,7 +15,12 @@ import {
   extractVariableSymbol,
   todayIso,
 } from "@/lib/domain/czech";
-import { chooseDocumentBankAccount, contactAccountCurrency } from "@/lib/domain/bank-account-choice";
+import {
+  chooseDocumentBankAccount,
+  contactAccountCurrency,
+  findAccountForSnapshot,
+} from "@/lib/domain/bank-account-choice";
+import { resolveContact } from "@/lib/domain/contact-identity";
 import { resolveDocumentCurrency } from "@/lib/domain/currencies";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
@@ -111,24 +116,22 @@ export default async function NewInvoicePage({
     a.year !== b.year ? b.year - a.year : compareSequencesForDefault(a, b),
   );
 
+  // Šablona bez vazby na kontakt: odběratel se dohledá podle IČO / DIČ stejně jako v editoru a na serveru.
+  const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
+  const tplCustomerMatch = tplCustomer?.name ? resolveContact(contactRows, tplCustomer) : null;
   const preselectedContact = settle?.contactId
     ? contactRows.find((c) => c.id === settle.contactId)
     : sp.contactId
       ? contactRows.find((c) => c.id === sp.contactId)
       : tpl?.contactId
         ? contactRows.find((c) => c.id === tpl.contactId)
-        : undefined;
+        : tplCustomerMatch?.kind === "match"
+          ? tplCustomerMatch.contact
+          : undefined;
 
   const matchedSettleBank = settle
-    ? bankRows.find(
-        (b) =>
-          (settle.bankIban &&
-            b.iban &&
-            b.iban.replace(/\s+/g, "").toUpperCase() ===
-              settle.bankIban.replace(/\s+/g, "").toUpperCase()) ||
-          (settle.bankAccountNumber && b.accountNumber === settle.bankAccountNumber),
-      )
-    : undefined;
+    ? findAccountForSnapshot(bankRows, { accountNumber: settle.bankAccountNumber, iban: settle.bankIban })
+    : null;
 
   // Měna: vyúčtování / šablona > výchozí měna odběratele (jinak jeho účtu) > firmy > CZK
   // (stejné pravidlo jako MCP create_invoice a editor po změně odběratele).
@@ -161,7 +164,6 @@ export default async function NewInvoicePage({
         preselectedContact?.dic,
       );
 
-  const tplCustomer = tpl ? JSON.parse(tpl.customerSnapshotJson) : null;
   const tplItems = tpl
     ? (JSON.parse(tpl.itemsJson) as Array<{
         description: string;
@@ -179,6 +181,7 @@ export default async function NewInvoicePage({
     <InvoiceEditorClient
       mode="create"
       companyDefaultCurrency={company.defaultCurrency || "CZK"}
+      companyDefaultDueDays={company.defaultDueDays ?? 14}
       supplier={{
         name: company.name,
         ico: company.ico,

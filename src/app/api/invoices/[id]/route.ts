@@ -12,7 +12,6 @@ import {
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
 import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
-import { isSupportedCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import {
   cancelIssuedDocument,
   deleteDocument,
@@ -70,6 +69,8 @@ const patchSchema = z.object({
   reason: z.string().trim().optional(),
   /** `updatedAt` dokladu, ze kterého editor vychází; jiná uložená revize = 409. */
   expectedUpdatedAt: z.string().trim().min(1).optional(),
+  /** Celková částka, se kterou uživatel potvrdil přepočet konceptu při vystavení (viz 409 `amounts_confirmation_required`). */
+  confirmRecalculatedTotalMinor: z.number().int().optional(),
   sequenceId: z.string().nullable().optional(),
   priceType: z.enum(["without_vat", "with_vat"]).optional(),
   printLanguage: z.enum(["cs", "en"]).optional(),
@@ -98,15 +99,13 @@ const patchSchema = z.object({
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
   variableSymbol: z.string().trim().optional(),
+  variableSymbolSource: z.enum(["explicit", "auto"]).optional(),
   constantSymbol: z.string().trim().optional(),
   specificSymbol: z.string().trim().optional(),
   orderNumber: z.string().trim().optional(),
   discountPercent: z.number().int().min(0).max(100).optional(),
-  currency: z
-    .string()
-    .trim()
-    .refine((v) => isSupportedCurrency(v), { error: (iss) => unsupportedCurrencyMessage(String(iss.input ?? "")) })
-    .optional(),
+  // Podporu měny posuzuje doména, a jen při změně: starší koncept v jiné měně (ruční kurz) jde dál upravit.
+  currency: z.string().trim().min(1).max(8).optional(),
   exchangeRateMilli: z.number().int().positive().optional(),
   exchangeRate: z.union([z.string(), z.number()]).optional(),
   exchangeRateAmount: z.number().int().positive().optional(),
@@ -294,6 +293,7 @@ export async function PATCH(
       actorUserId: ctx.userId,
       actorLabel: ctx.userEmail || "web",
       action: input.action === "issue" ? "issue" : "update",
+      confirmRecalculatedTotalMinor: input.confirmRecalculatedTotalMinor,
       sequenceId: input.sequenceId,
       number: input.number,
       contactId: input.contactId,
@@ -308,6 +308,7 @@ export async function PATCH(
       bankIban: input.bankIban,
       bankSwift: input.bankSwift,
       variableSymbol: input.variableSymbol,
+      variableSymbolSource: input.variableSymbolSource,
       constantSymbol: input.constantSymbol,
       specificSymbol: input.specificSymbol,
       orderNumber: input.orderNumber,
@@ -349,7 +350,7 @@ export async function PATCH(
   } catch (err) {
     if (err instanceof DocumentDomainError) {
       return NextResponse.json(
-        { error: err.message, warnings: err.warnings },
+        { error: err.message, warnings: err.warnings, ...err.details },
         { status: err.status },
       );
     }

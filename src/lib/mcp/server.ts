@@ -47,7 +47,7 @@ import {
   resolveDocumentBankAccount,
 } from "./bank-accounts";
 import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
-import { CONTACT_TOOL_HANDLERS, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
+import { contactToolHandler, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
 import { contactAccountCurrency } from "@/lib/domain/bank-account-choice";
 import { normalizeCurrencyCode, resolveDocumentCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 
@@ -212,7 +212,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     name: "create_invoice",
     description:
       "Vytvoří novou fakturu (nebo zálohu/nabídku/prodejku) — výchozí je koncept bez přidělení finálního čísla, vystaví se jen s action=issue. Podporuje CZK i cizí měny s automatickým kurzem ČNB ke dni DUZP, režimy DPH dle ZDPH, ARES podle IČO, SPAYD / SEPA QR. " +
-      "Odběratel: contactId z list_contacts (údaje se převezmou z adresáře, zadaná customer* pole je přepíší), jinak customerName / customerIco; doklad se naváže i na kontakt se shodným IČO nebo DIČ. " +
+      "Odběratel: contactId z list_contacts (údaje se převezmou z adresáře, zadaná customer* pole je přepíší), jinak customerName / customerIco; doklad se naváže i na kontakt se shodným IČO nebo DIČ (odpovídá-li jich víc, je nutné contactId). Kontakt a údaje odběratele musí popisovat stejný subjekt. " +
       "Měna: currency > výchozí měna odběratele (jinak měna jeho výchozího účtu) > výchozí měna firmy > CZK. " +
       `Bankovní účet: bankAccount (účty firmy vypíše list_bank_accounts); bez něj platí pořadí ${BANK_ACCOUNT_PRIORITY_TEXT}. ` +
       "Splatnost a sleva bez zadání převezmou výchozí hodnoty odběratele. Odpověď vrací contactId, currencySource (explicit / contact / default), bankAccount a bankAccountSelection (explicit / contact / currency / default / none). " +
@@ -515,7 +515,7 @@ async function executeMcpTool(
 ): Promise<unknown> {
   const receivedInvoice = receivedInvoiceTool(name);
   if (receivedInvoice) return receivedInvoice(company, args);
-  const contactTool = CONTACT_TOOL_HANDLERS[name];
+  const contactTool = contactToolHandler(name);
   if (contactTool) return contactTool(company, args);
 
   const today = todayIso();
@@ -908,10 +908,18 @@ async function executeMcpTool(
       }
 
       // Odběratel z adresáře: výslovné contactId, jinak shoda IČO / DIČ (jeho výchozí měna, účet, splatnost a sleva).
+      // Samotné IČO se nejdřív doplní z ARES, aby kontakt určila celá totožnost (i DIČ).
+      const argText = (key: string) =>
+        typeof args[key] === "string" && (args[key] as string).trim() ? (args[key] as string).trim() : "";
+      const customerIco = argText("customerIco");
+      const customerDicArg = argText("customerDic");
+      const ares =
+        !contactIdArg && customerIco && !argText("customerName") ? await lookupAresByIco(customerIco) : null;
       const { contact, match: contactMatch } = await resolveInvoiceContact(company, {
         contactId: contactIdArg,
-        ico: typeof args.customerIco === "string" ? args.customerIco : undefined,
-        dic: typeof args.customerDic === "string" ? args.customerDic : undefined,
+        name: argText("customerName"),
+        ico: ares?.ico ?? customerIco,
+        dic: customerDicArg || ares?.dic,
       });
       // Stejné pravidlo jako nová faktura v aplikaci: výslovná > odběratele > výchozí měna firmy > CZK.
       const { currency, source: resolvedCurrencySource } = resolveDocumentCurrency({
@@ -960,14 +968,10 @@ async function executeMcpTool(
         };
       });
 
-      const customerIco = typeof args.customerIco === "string" ? args.customerIco.trim() : "";
-      const customerDicArg = typeof args.customerDic === "string" ? args.customerDic.trim() : "";
       const customerCountryArg =
         typeof args.customerCountry === "string" && args.customerCountry.trim()
           ? args.customerCountry.trim()
           : "Česká republika";
-      const argText = (key: string) =>
-        typeof args[key] === "string" && (args[key] as string).trim() ? (args[key] as string).trim() : "";
       let customer =
         contactMatch === "explicit" && contact
           ? {
@@ -994,8 +998,7 @@ async function executeMcpTool(
               email: argText("customerEmail"),
             };
 
-      if (customerIco && !customer.name) {
-        const ares = await lookupAresByIco(customerIco);
+      if (ares) {
         customer = {
           name: ares.name,
           ico: ares.ico,

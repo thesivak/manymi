@@ -3,8 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { contacts, type Company, type Contact } from "@/db/schema";
 import { lookupAresByIco } from "@/lib/domain/ares";
-import { ContactDefaultsError, resolveContactDefaults } from "@/lib/domain/contact-defaults";
-import { contactIdentityConflict, icoKey, identifiersConflict } from "@/lib/domain/contact-identity";
+import { ContactDefaultsError, resolveContactDefaults, updateContactRow } from "@/lib/domain/contact-defaults";
+import { dicKey, icoKey, resolveContact } from "@/lib/domain/contact-identity";
 import { normalizeDic, validateDic } from "@/lib/domain/czech";
 import { bankAccountSummary, findCompanyBankAccount, loadCompanyBankAccounts } from "./bank-accounts";
 import type { McpToolDef } from "./server";
@@ -110,18 +110,14 @@ function parseContactArgs(args: Record<string, unknown>, extraKeys: string[]): P
   return out;
 }
 
-async function resolveDefaults(company: Pick<Company, "id">, p: ParsedContactArgs, existing?: Contact) {
+async function resolveDefaults(company: Pick<Company, "id">, p: ParsedContactArgs) {
   let defaultBankAccountId: string | null | undefined;
   if (p.defaultBankAccount !== undefined) {
     defaultBankAccountId =
       p.defaultBankAccount === null ? null : (await findCompanyBankAccount(company, p.defaultBankAccount)).id;
   }
   try {
-    return await resolveContactDefaults(
-      company.id,
-      { defaultCurrency: p.defaultCurrency, defaultBankAccountId },
-      existing,
-    );
+    return await resolveContactDefaults(company.id, { defaultCurrency: p.defaultCurrency, defaultBankAccountId });
   } catch (err) {
     if (err instanceof ContactDefaultsError) throw new Error(err.message);
     throw err;
@@ -209,82 +205,67 @@ export async function updateContact(company: Company, args: Record<string, unkno
   const changes = Object.keys(args).filter((k) => k !== "contactId");
   if (changes.length === 0) throw new Error("Zadejte alespoň jedno pole ke změně.");
 
-  const [existing] = await db
-    .select()
-    .from(contacts)
-    .where(and(eq(contacts.id, contactId), eq(contacts.companyId, company.id)));
-  if (!existing) throw new Error("Kontakt nebyl nalezen.");
-
-  const defaults = await resolveDefaults(company, p, existing);
-  // Změna DIČ ruší dřívější ověření (ADIS / VIES), stejně jako úprava v aplikaci.
-  const dicChanged = p.text.dic !== undefined && normalizeDic(p.text.dic) !== normalizeDic(existing.dic);
-  await db
-    .update(contacts)
-    .set({
+  const defaultBankAccountId =
+    typeof p.defaultBankAccount === "string"
+      ? (await findCompanyBankAccount(company, p.defaultBankAccount)).id
+      : p.defaultBankAccount;
+  let row: Contact | null;
+  try {
+    row = await updateContactRow(company.id, contactId, {
       ...p.text,
       ...(p.vatPayer !== undefined ? { vatPayer: p.vatPayer } : {}),
       ...(p.defaultDueDays !== undefined ? { defaultDueDays: p.defaultDueDays } : {}),
-      ...(defaults.defaultCurrency !== undefined ? { defaultCurrency: defaults.defaultCurrency } : {}),
-      ...(defaults.defaultBankAccountId !== undefined ? { defaultBankAccountId: defaults.defaultBankAccountId } : {}),
-      ...(dicChanged
-        ? {
-            adisVerifiedAt: null,
-            unreliableVatPayer: false,
-            publishedBankAccountsJson: "[]",
-            viesVerifiedAt: null,
-            viesConsultationNumber: "",
-          }
-        : {}),
-      updatedAt: new Date().toISOString(),
-    })
-    .where(and(eq(contacts.id, existing.id), eq(contacts.companyId, company.id)));
-  const [row] = await db.select().from(contacts).where(and(eq(contacts.id, existing.id), eq(contacts.companyId, company.id)));
-  return { ok: true, changed: changes, contact: await contactSummary(company, row!) };
+      ...(p.defaultCurrency !== undefined ? { defaultCurrency: p.defaultCurrency } : {}),
+      ...(defaultBankAccountId !== undefined ? { defaultBankAccountId } : {}),
+    });
+  } catch (err) {
+    if (err instanceof ContactDefaultsError) throw new Error(err.message);
+    throw err;
+  }
+  if (!row) throw new Error("Kontakt nebyl nalezen.");
+  return { ok: true, changed: changes, contact: await contactSummary(company, row) };
 }
 
 /**
- * Kontakt pro nový doklad: výslovné contactId (cizí = chyba), jinak jednoznačná shoda IČO,
- * jinak jednoznačná shoda DIČ. Bez shody null (doklad vznikne bez vazby, jako dosud). Rozpor
- * identifikátorů posuzuje stejné pravidlo jako doména (`contact-identity`).
+ * Kontakt pro nový doklad podle společného pravidla `resolveContact` (stejné v doméně i editoru).
+ * Cizí contactId, rozpor údajů i víc možných kontaktů je chyba; bez shody null (doklad bez vazby).
  */
 export async function resolveInvoiceContact(
   company: Pick<Company, "id">,
-  params: { contactId?: string; ico?: string; dic?: string },
+  params: { contactId?: string; name?: string; ico?: string; dic?: string },
 ): Promise<{ contact: Contact | null; match: "explicit" | "ico" | "dic" | "none" }> {
-  const party = { ico: params.ico, dic: params.dic };
-  const ico = icoKey(params.ico);
-  const dic = normalizeDic(params.dic ?? "");
-  if (!params.contactId && !ico && !dic) return { contact: null, match: "none" };
+  if (!params.contactId && !icoKey(params.ico) && !dicKey(params.dic)) return { contact: null, match: "none" };
   const rows = await db.select().from(contacts).where(eq(contacts.companyId, company.id));
-  if (params.contactId) {
-    const row = rows.find((c) => c.id === params.contactId);
-    if (!row) throw new Error("Kontakt (contactId) nebyl v adresáři firmy nalezen. Zjistěte ho přes list_contacts.");
-    const conflict = contactIdentityConflict(row, party, rows);
-    if (conflict) {
-      throw new Error(`${conflict} Pošlete buď contactId, nebo údaje jiného odběratele, ne obojí v rozporu.`);
-    }
-    return { contact: row, match: "explicit" };
+  if (params.contactId && !rows.some((c) => c.id === params.contactId)) {
+    throw new Error("Kontakt (contactId) nebyl v adresáři firmy nalezen. Zjistěte ho přes list_contacts.");
   }
-  const fixHint = "Opravte IČO / DIČ, nebo upravte kontakt v adresáři (update_contact).";
-  const crossed = identifiersConflict(party, rows);
-  if (crossed) throw new Error(`${crossed} ${fixHint}`);
-  let found: { contact: Contact; match: "ico" | "dic" } | null = null;
-  if (ico) {
-    const byIco = rows.filter((c) => icoKey(c.ico) === ico);
-    if (byIco.length === 1) found = { contact: byIco[0]!, match: "ico" };
-    else if (byIco.length > 1) return { contact: null, match: "none" };
+  const found = resolveContact(rows, { name: params.name, ico: params.ico, dic: params.dic }, params.contactId);
+  switch (found.kind) {
+    case "match":
+      return { contact: found.contact, match: found.by };
+    case "none":
+      return { contact: null, match: "none" };
+    case "ambiguous":
+      throw new Error(`${found.message} Zadejte contactId jednoho z nich.`);
+    case "conflict":
+      throw new Error(
+        params.contactId
+          ? `${found.message} Pošlete buď contactId, nebo údaje jiného odběratele, ne obojí v rozporu.`
+          : `${found.message} Opravte IČO / DIČ, nebo upravte kontakt v adresáři (update_contact).`,
+      );
   }
-  if (!found && dic) {
-    const byDic = rows.filter((c) => c.dic && normalizeDic(c.dic) === dic);
-    if (byDic.length === 1) found = { contact: byDic[0]!, match: "dic" };
-  }
-  if (!found) return { contact: null, match: "none" };
-  const conflict = contactIdentityConflict(found.contact, party, rows);
-  if (conflict) throw new Error(`${conflict} ${fixHint}`);
-  return found;
 }
 
-export const CONTACT_TOOL_HANDLERS: Record<string, (company: Company, args: Record<string, unknown>) => Promise<unknown>> = {
-  create_contact: createContact,
-  update_contact: updateContact,
-};
+/** Obsluha nástroje s kontakty, nebo undefined (jen vlastní názvy, ne zděděné jako `toString`). */
+export function contactToolHandler(
+  name: string,
+): ((company: Company, args: Record<string, unknown>) => Promise<unknown>) | undefined {
+  switch (name) {
+    case "create_contact":
+      return createContact;
+    case "update_contact":
+      return updateContact;
+    default:
+      return undefined;
+  }
+}

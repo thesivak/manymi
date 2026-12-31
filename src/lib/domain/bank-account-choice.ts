@@ -223,17 +223,25 @@ export function effectiveBankAccountSource<T extends BankAccountLike>(
   return "explicit";
 }
 
-/** Účet firmy, který odpovídá snapshotu účtu uloženému na dokladu (podle IBAN, jinak čísla účtu). */
+/**
+ * Účet firmy, který odpovídá snapshotu účtu uloženému na dokladu. Má-li snapshot IBAN, rozhoduje
+ * jen přesná shoda IBAN: stejné číslo účtu v jiné bance je jiný účet, doklad si pak ponechá svůj
+ * snapshot. Podle čísla účtu se hledá jen bez IBAN a jen při jednoznačné shodě.
+ */
 export function findAccountForSnapshot<T extends BankAccountLike>(
   accounts: T[],
   snapshot: { accountNumber?: string | null; iban?: string | null },
 ): T | null {
-  const iban = compact(snapshot.iban ?? "");
-  if (iban) {
-    const byIban = accounts.find((a) => accountIban(a) === iban);
-    if (byIban) return byIban;
-  }
-  const no = compact(snapshot.accountNumber ?? "");
-  if (!no) return null;
-  return accounts.find((a) => compact(formattedAccountNumber(a)) === no || compact(a.accountNumber) === no) ?? null;
+  const number = compact(snapshot.accountNumber ?? "");
+  const iban = compact(snapshot.iban ?? "") || (/^[A-Z]{2}\d{2}/.test(number) ? number : "");
+  if (iban) return accounts.find((a) => accountIban(a) === iban || compact(a.accountNumber) === iban) ?? null;
+
+  const key = czechAccountKey(number);
+  const matches = accounts.filter((a) => {
+    const accNumber = compact(formattedAccountNumber(a));
+    const accKey = czechAccountKey(accNumber);
+    if (!key || !accKey) return Boolean(number) && accNumber === number;
+    return accKey.prefix === key.prefix && accKey.number === key.number && (!key.code || accKey.code === key.code);
+  });
+  return matches.length === 1 ? matches[0]! : null;
 }

@@ -273,7 +273,12 @@ describe.skipIf(!localTestDbEnabled())("podepsaný odkaz na PDF proti izolované
     expect((await inQuery.json()).error).toMatch(/hlavičce Authorization/);
     // Platný podpis s firmou A na doklad firmy B (nelze získat přes MCP) → 404, doklad je vázaný na firmu
     const crossToken = createInvoicePdfToken({ companyId: a.id, invoiceId: invB.id }).token;
-    expect((await get(pdfUrl(invB.id), invB.id, bearer(crossToken))).status).toBe(404);
+    const missing = await get(pdfUrl(invB.id), invB.id, bearer(crossToken));
+    expect(missing.status).toBe(404);
+    // I chybová odpověď podepsané cesty nese ochranné hlavičky.
+    expect([missing.headers.get("cache-control"), missing.headers.get("referrer-policy"), missing.headers.get("x-robots-tag")]).toEqual([
+      "no-store", "no-referrer", "noindex",
+    ]);
     // Prošlý odkaz → 403
     const expired = createInvoicePdfToken({ companyId: a.id, invoiceId: invA.id, ttlSeconds: -1 }).token;
     expect((await get(pdfUrl(invA.id), invA.id, bearer(expired))).status).toBe(403);

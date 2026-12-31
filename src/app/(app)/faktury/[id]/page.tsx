@@ -308,6 +308,21 @@ export default async function InvoiceDetailPage({
           bankIban: bank.iban ?? "",
           bankSwift: bank.swift ?? "",
           variableSymbol: inv.variableSymbol,
+          explicitVariableSymbol: inv.explicitVariableSymbol,
+          storedAmounts: {
+            header: {
+              subtotalMinor: inv.subtotalMinor,
+              vatTotalMinor: inv.vatTotalMinor,
+              roundingMinor: inv.roundingMinor,
+              totalMinor: inv.totalMinor,
+            },
+            lines: items.map((it) => ({
+              vatRate: it.vatRate,
+              subtotalMinor: it.subtotalMinor,
+              vatMinor: it.vatMinor,
+              totalMinor: it.totalMinor,
+            })),
+          },
           constantSymbol: inv.constantSymbol,
           specificSymbol: inv.specificSymbol ?? "",
           orderNumber: inv.orderNumber,

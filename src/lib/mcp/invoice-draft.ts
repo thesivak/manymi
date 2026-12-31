@@ -452,6 +452,7 @@ export async function updateInvoiceDraft(
     bankAccountId,
     bankAccountSource,
     variableSymbol,
+    variableSymbolSource: variableSymbol !== undefined ? "explicit" : undefined,
     constantSymbol,
     specificSymbol,
     orderNumber: orderNumberRaw?.trim(),

@@ -703,12 +703,20 @@ export function extractVariableSymbol(invoiceNumber: string, docType?: string): 
 }
 
 /**
- * Je uložený variabilní symbol automatický? Prázdný, nebo odvozený z čísla téhož dokladu. Jiný VS
- * někdo zadal (v aplikaci, přes MCP, z importu) a změna čísla ho nesmí přepsat.
+ * Je uložený variabilní symbol automatický? Prázdný, nebo odvozený z čísla téhož dokladu. Výslovně
+ * zadaný VS (`explicitVariableSymbol`) automatický není, ani když se s číslicemi čísla náhodou
+ * shoduje (`KONCEPT-43C6AAF0` a VS 4360). Jiný VS někdo zadal a změna čísla ho nesmí přepsat.
  */
-export function isAutomaticVariableSymbol(variableSymbol: string, number: string, docType?: string): boolean {
+export function isAutomaticVariableSymbol(
+  variableSymbol: string,
+  number: string,
+  docType?: string,
+  explicitVariableSymbol?: string | null,
+): boolean {
   const vs = variableSymbol.trim();
-  return !vs || vs === extractVariableSymbol(number, docType) || vs === extractVariableSymbol(number);
+  if (!vs) return true;
+  if (explicitVariableSymbol === vs) return false;
+  return vs === extractVariableSymbol(number, docType) || vs === extractVariableSymbol(number);
 }
 
 const PRAGUE_DATE = new Intl.DateTimeFormat("en-CA", {

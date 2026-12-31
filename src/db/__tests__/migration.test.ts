@@ -23,8 +23,10 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
     ...dump,
     number_sequences: dump.number_sequences.map((row) => ({ ...row, pattern: "yyyy-n" })),
     contacts: (dump.contacts ?? []).map((row) => ({ ...row, default_currency: null, default_bank_account_id: null })),
-    // Migrace 32 a 33: původ účtu na dokladu a jeho otisk jsou u existujících dokladů NULL.
-    invoices: (dump.invoices ?? []).map((row) => ({ ...row, bank_account_source: null, bank_account_source_ref: null })),
+    // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.
+    invoices: (dump.invoices ?? []).map((row) => ({
+      ...row, bank_account_source: null, bank_account_source_ref: null, explicit_variable_symbol: null,
+    })),
   });
 
   it("přidá jen nové sloupce, veškerá obchodní data zůstanou beze změny", async () => {

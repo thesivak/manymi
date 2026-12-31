@@ -114,6 +114,12 @@ export async function buildStoredInvoicePdf(
       };
     }),
     storedBreakdown: parseVatBreakdownSnapshot(inv.vatBreakdownJson),
+    storedAmounts: {
+      subtotalMinor: inv.subtotalMinor,
+      vatTotalMinor: inv.vatTotalMinor,
+      roundingMinor: inv.roundingMinor,
+      totalMinor: inv.totalMinor,
+    },
     issueDate: inv.issueDate,
     duzp: inv.duzp,
     dueDate: inv.dueDate,

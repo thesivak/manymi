@@ -58,8 +58,17 @@ import {
   contactAccountCurrency,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
-import { contactIdentityConflict, sameIdentifiers } from "@/lib/domain/contact-identity";
+import { resolveContact, sameIdentifiers, samePartyIdentity, type PartyIdentity } from "@/lib/domain/contact-identity";
 import { currencyOptions, resolveDocumentCurrency } from "@/lib/domain/currencies";
+import {
+  amountsDifference,
+  describeAmountsDifference,
+  sameDraftCalculation,
+  type AmountsDifference,
+  type DraftCalculation,
+  type StoredHeaderAmounts,
+  type StoredLineAmounts,
+} from "@/lib/domain/stored-amounts";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface ContactOption {
@@ -78,6 +87,7 @@ interface ContactOption {
   defaultCurrency?: string | null;
   /** Výchozí účet firmy, na který odběratel platí. */
   defaultBankAccountId?: string | null;
+  defaultDiscountPercent?: number;
 }
 
 interface BankOption {
@@ -136,6 +146,7 @@ export interface InvoiceEditorProps {
   supplier: PartySnapshot;
   /** Výchozí měna firmy (Nastavení); použije se, když vybraný odběratel výchozí měnu nemá. */
   companyDefaultCurrency?: string;
+  companyDefaultDueDays?: number;
   contacts: ContactOption[];
   bankAccounts: BankOption[];
   sequences: SequenceOption[];
@@ -166,6 +177,10 @@ export interface InvoiceEditorProps {
     bankIban: string;
     bankSwift: string;
     variableSymbol: string;
+    /** Výslovně zadaný VS uloženého konceptu (nepřepíše ho číslo dokladu, ani když se s ním shoduje). */
+    explicitVariableSymbol?: string | null;
+    /** Uložené částky konceptu (hlavička a řádky v pořadí položek); platí, dokud se nezmění výpočet. */
+    storedAmounts?: { header: StoredHeaderAmounts; lines: StoredLineAmounts[] };
     constantSymbol: string;
     specificSymbol?: string;
     orderNumber: string;
@@ -194,6 +209,31 @@ export interface InvoiceEditorProps {
     noteAfter: string;
     items: EditableItem[];
   };
+}
+
+/** Položky formuláře jako vstup výpočtu; stejný převod pro načtený i upravený stav. */
+function calculationItems(items: EditableItem[], priceType: PriceType, keepLinePriceType: boolean, vatRegime: VatRegime) {
+  return items.map((it) => ({
+    description: it.description,
+    // Záporné hodnoty (jen dobropis) posuzuje server; tiché oříznutí na nulu by změnilo částku.
+    quantityMilli: parseCzechQuantityToMilli(it.quantityStr),
+    unit: it.unit || "ks",
+    unitPriceMinor: parseCzechAmountToMinor(it.unitPriceStr),
+    priceType: it.priceType && keepLinePriceType ? it.priceType : priceType,
+    catalogItemId: it.catalogItemId ?? null,
+    vatRate: it.vatRate,
+    taxCategory:
+      vatRegime === "domestic"
+        ? it.vatRate === 0
+          ? (it.taxCategory ?? "standard")
+          : "standard"
+        : defaultLineTaxCategoryForRegime(vatRegime, it.vatRate),
+  }));
+}
+
+/** § 36 odst. 5 ZDPH: zaokrouhlení na celé koruny jen pro CZK (hotovost automaticky, jinak volitelně). */
+function roundsToWhole(currency: string, paymentMethod: string, roundToWhole: boolean): boolean {
+  return currency === "CZK" ? paymentMethod === "cash" || roundToWhole : false;
 }
 
 const DUE_PRESETS = [7, 14, 30, 60];
@@ -238,6 +278,7 @@ export function InvoiceEditorClient({
   currencyLocked = false,
   supplier,
   companyDefaultCurrency = "CZK",
+  companyDefaultDueDays = 14,
   contacts,
   bankAccounts,
   sequences,
@@ -316,14 +357,25 @@ export function InvoiceEditorClient({
   const [deletingDraft, setDeletingDraft] = useState(false);
   const [contactId, setContactId] = useState(initialData.contactId);
   const [customer, setCustomer] = useState<PartySnapshot>(initialData.customer);
-  // Vazba na kontakt platí, jen dokud mu údaje odběratele neodporují: ručně změněné IČO / DIČ ji
-  // zruší, vrácení původních údajů obnoví. Beze změny identifikátorů zůstává uložená vazba.
+  // „Nový nebo ručně zadaný odběratel“ zvolený výslovně u těchto údajů: podle IČO / DIČ se nenaváže.
+  const [detachedParty, setDetachedParty] = useState<PartyIdentity | null>(null);
+  const contactDetached = detachedParty !== null && sameIdentifiers(detachedParty, customer);
+  // Kontakt určuje stejné pravidlo jako server a MCP (`resolveContact`): vybraný kontakt platí, dokud
+  // mu údaje neodporují, jinak rozhodne jednoznačná shoda IČO / DIČ (ruční zadání i ARES).
+  // Uložený doklad a vyúčtování zálohy si beze změny odběratele drží svou vazbu.
+  const byIdentifiers = useMemo(() => resolveContact(contacts, customer), [contacts, customer]);
   const linkedContact = useMemo(() => {
-    const found = contactId ? contacts.find((c) => c.id === contactId) : undefined;
-    if (!found) return undefined;
-    const untouched = contactId === initialData.contactId && sameIdentifiers(customer, initialData.customer);
-    return untouched || !contactIdentityConflict(found, customer, contacts) ? found : undefined;
-  }, [contactId, contacts, customer, initialData.contactId, initialData.customer]);
+    const selected = contactId ? contacts.find((c) => c.id === contactId) : undefined;
+    const keepsStoredLink =
+      (mode === "edit" || Boolean(initialData.relatedDocumentId)) &&
+      contactId === initialData.contactId &&
+      samePartyIdentity(customer, initialData.customer);
+    if (keepsStoredLink) return selected;
+    if (contactDetached) return undefined;
+    const explicit = selected ? resolveContact(contacts, customer, selected.id) : null;
+    if (explicit?.kind === "match") return explicit.contact;
+    return byIdentifiers.kind === "match" ? byIdentifiers.contact : undefined;
+  }, [mode, contactId, contacts, customer, contactDetached, byIdentifiers, initialData.relatedDocumentId, initialData.contactId, initialData.customer]);
   const linkedContactId = linkedContact?.id ?? "";
   const [issueDate, setIssueDate] = useState(initialData.issueDate);
   const [duzp, setDuzp] = useState(initialData.duzp);
@@ -348,13 +400,23 @@ export function InvoiceEditorClient({
   // předvyplněné budoucí číslo z řady ho nesmí přepsat.
   const [vsTouched, setVsTouched] = useState(
     mode === "edit" &&
-      !isAutomaticVariableSymbol(initialData.variableSymbol, initialData.number, initialData.docType ?? "invoice"),
+      !isAutomaticVariableSymbol(
+        initialData.variableSymbol,
+        initialData.number,
+        initialData.docType ?? "invoice",
+        initialData.explicitVariableSymbol,
+      ),
   );
   const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
   const [specificSymbol, setSpecificSymbol] = useState(initialData.specificSymbol ?? "");
   const [orderNumber, setOrderNumber] = useState(initialData.orderNumber);
   const [discountPercent, setDiscountPercent] = useState(initialData.discountPercent);
+  // Splatnost a sleva nového dokladu se řídí odběratelem, dokud je uživatel (nebo šablona) neurčí.
+  const [termsTouched, setTermsTouched] = useState({
+    due: mode === "edit" || Boolean(initialData.currencyExplicit),
+    discount: mode === "edit" || Boolean(initialData.currencyExplicit),
+  });
   const [vatRegime, setVatRegime] = useState<VatRegime>(
     initialData.vatRegime ??
       deriveRegimeFromLegacyVatMode(
@@ -400,6 +462,8 @@ export function InvoiceEditorClient({
     errorRef.current?.scrollIntoView({ block: "center" });
   }, [formError]);
   const [submitting, setSubmitting] = useState<"draft" | "issue" | null>(null);
+  /** Vystavení čeká na potvrzení přepočtu (409 ze serveru): uložené a přepočtené částky. */
+  const [pendingRecalculation, setPendingRecalculation] = useState<AmountsDifference | null>(null);
 
   // Rozepsaný doklad: před zavřením nebo obnovením stránky se zeptáme, ať se změny neztratí.
   const dirtyRef = useRef(false);
@@ -413,8 +477,7 @@ export function InvoiceEditorClient({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  // § 36 odst. 5 ZDPH: zaokrouhlování na celé koruny pouze pro CZK (hotovost automaticky, jinak volitelně).
-  const effectiveRound = currency === "CZK" ? (paymentMethod === "cash" ? true : roundToWhole) : false;
+  const effectiveRound = roundsToWhole(currency, paymentMethod, roundToWhole);
 
   const currencyChoices = useMemo(() => currencyOptions(currency), [currency]);
 
@@ -448,23 +511,10 @@ export function InvoiceEditorClient({
 
   const parsedItems = useMemo(
     () =>
-      items.map((it) => ({
+      calculationItems(items, priceType, priceType === initialPriceType, vatRegime).map((calc, i) => ({
         // ID uložené položky se posílá zpět (server ho zachová); nové řádky (row-…) ID nemají.
-        ...(mode === "edit" && !it.id.startsWith("row-") ? { id: it.id } : {}),
-        description: it.description,
-        // Záporné hodnoty (jen dobropis) posuzuje server; tiché oříznutí na nulu by změnilo částku.
-        quantityMilli: parseCzechQuantityToMilli(it.quantityStr),
-        unit: it.unit || "ks",
-        unitPriceMinor: parseCzechAmountToMinor(it.unitPriceStr),
-        priceType: it.priceType && priceType === initialPriceType ? it.priceType : priceType,
-        catalogItemId: it.catalogItemId ?? null,
-        vatRate: it.vatRate,
-        taxCategory:
-          vatRegime === "domestic"
-            ? it.vatRate === 0
-              ? (it.taxCategory ?? "standard")
-              : "standard"
-            : defaultLineTaxCategoryForRegime(vatRegime, it.vatRate),
+        ...(mode === "edit" && !items[i]!.id.startsWith("row-") ? { id: items[i]!.id } : {}),
+        ...calc,
       })),
     [items, priceType, initialPriceType, vatRegime, mode],
   );
@@ -477,22 +527,21 @@ export function InvoiceEditorClient({
     [currency, exchangeRate, exchangeRateAmount],
   );
 
-  const totals = useMemo(
-    () =>
-      calculateInvoiceTotals({
-        items: parsedItems,
-        vatMode,
-        vatRegime,
-        roundToWhole: effectiveRound,
-        discountPercent,
-        priceType,
-        proformaDeductionMinor: initialData.proformaDeductionMinor,
-        advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
-        duzp,
-        currency,
-        exchangeRate: currency === "CZK" ? 1 : exchangeRate,
-        exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
-      }),
+  const calculation = useMemo<DraftCalculation>(
+    () => ({
+      items: parsedItems,
+      vatMode,
+      vatRegime,
+      roundToWhole: effectiveRound,
+      discountPercent,
+      priceType,
+      proformaDeductionMinor: initialData.proformaDeductionMinor,
+      advanceDeductions: advanceDeductions.length > 0 ? advanceDeductions : undefined,
+      duzp,
+      currency,
+      exchangeRate: currency === "CZK" ? 1 : exchangeRate,
+      exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
+    }),
     [
       parsedItems,
       vatMode,
@@ -508,6 +557,35 @@ export function InvoiceEditorClient({
       exchangeRateAmount,
     ],
   );
+  const calculatedTotals = useMemo(() => calculateInvoiceTotals(calculation), [calculation]);
+
+  // Uložené částky konceptu platí, dokud úprava nezmění výpočet (stejně to posoudí server). Import
+  // může být zaokrouhlený jinak než náš výpočet: editor, náhled PDF i QR ukazují uloženou částku.
+  const storedAmounts = mode === "edit" ? initialData.storedAmounts : undefined;
+  const [loadedCalculation] = useState(calculation);
+  const keepsStoredAmounts = useMemo(
+    () => Boolean(storedAmounts) && sameDraftCalculation(loadedCalculation, calculation),
+    [storedAmounts, loadedCalculation, calculation],
+  );
+  const totals = useMemo(() => {
+    if (!keepsStoredAmounts || !storedAmounts) return calculatedTotals;
+    const { header, lines } = storedAmounts;
+    return {
+      ...calculatedTotals,
+      items: calculatedTotals.items.map((it, i) => ({
+        ...it,
+        subtotalMinor: lines[i]?.subtotalMinor ?? it.subtotalMinor,
+        vatMinor: lines[i]?.vatMinor ?? it.vatMinor,
+        totalMinor: lines[i]?.totalMinor ?? it.totalMinor,
+      })),
+      subtotalMinor: header.subtotalMinor,
+      vatTotalMinor: calculatedTotals.vatTotalMinor + header.vatTotalMinor - calculatedTotals.taxableVatTotalMinor,
+      roundingMinor: header.roundingMinor,
+      totalMinor: header.totalMinor,
+    };
+  }, [keepsStoredAmounts, storedAmounts, calculatedTotals]);
+  const storedDifference =
+    keepsStoredAmounts && storedAmounts ? amountsDifference(storedAmounts.header, calculatedTotals) : null;
 
   const configurableDeductionTargets = useMemo(() => {
     if (advanceDeductions.length === 0) return [];
@@ -789,6 +867,7 @@ export function InvoiceEditorClient({
 
   function handleSelectContact(id: string) {
     setContactId(id);
+    setDetachedParty(id ? null : { ico: customer.ico, dic: customer.dic });
     const found = contacts.find((c) => c.id === id);
     if (!found) return;
     setCustomer({
@@ -828,6 +907,12 @@ export function InvoiceEditorClient({
         }).currency;
     autoSelectBank(nextCurrency, contact?.defaultBankAccountId);
     if (nextCurrency !== currency) void applyCurrency(nextCurrency);
+    if (!termsTouched.discount) setDiscountPercent(contact?.defaultDiscountPercent ?? 0);
+    if (!termsTouched.due) {
+      const days = contact?.defaultDueDays ?? companyDefaultDueDays;
+      setDueDays(days);
+      setDueDate(addDaysIso(issueDate, days));
+    }
   }
 
   // Zrušená nebo obnovená vazba (ruční změna IČO / DIČ, ARES) změní i automatickou měnu a účet.
@@ -879,7 +964,8 @@ export function InvoiceEditorClient({
         zip: d.zip || prev.zip,
         country: d.country || "Česká republika",
       }));
-      setContactId("");
+      // Vazbu určí `resolveContact` z nových údajů: vybraný kontakt zůstane, jen když jim neodporuje.
+      setDetachedParty(null);
       setAresFlash(true);
       setTimeout(() => setAresFlash(false), 900);
       setAresStatus({
@@ -917,7 +1003,7 @@ export function InvoiceEditorClient({
     setItems((prev) => (prev.length > 1 ? prev.filter((it) => it.id !== id) : prev));
   }
 
-  async function handleSubmit(action: "draft" | "issue") {
+  async function handleSubmit(action: "draft" | "issue", confirmRecalculatedTotalMinor?: number) {
     setFormError("");
     if (!customer.name.trim() && docType !== "sales_receipt") {
       setFormError("Vyplňte odběratele (nebo jej načtěte podle IČO z ARES).");
@@ -938,13 +1024,15 @@ export function InvoiceEditorClient({
         mode === "create" ? `${idempotencyKeyRef.current}:${action}` : undefined;
       const payload = {
         action: mode === "create" ? action : action === "issue" ? "issue" : "update",
+        ...(confirmRecalculatedTotalMinor !== undefined ? { confirmRecalculatedTotalMinor } : {}),
         ...(mode === "edit" && loadedUpdatedAt ? { expectedUpdatedAt: loadedUpdatedAt } : {}),
         docType,
         idempotencyKey: requestIdempotencyKey,
         sequenceId: sequenceId || null,
         number: number.trim(),
         contactId: linkedContactId || null,
-        saveContact: true,
+        // Výslovně nenavázaný odběratel, který v adresáři je, se nezakládá podruhé ani nenaváže.
+        saveContact: !(contactDetached && byIdentifiers.kind !== "none"),
         customer,
         issueDate,
         duzp,
@@ -958,11 +1046,13 @@ export function InvoiceEditorClient({
         // Při novém dokladu bez ruční úpravy VS pošleme prázdný VS — server jej vždy
         // odvodí ze skutečně přiděleného čísla (ochrana proti kolizi při souběžném vystavení).
         variableSymbol: mode === "create" && !vsTouched ? "" : effectiveVs,
+        variableSymbolSource: vsTouched ? "explicit" : "auto",
         constantSymbol,
         specificSymbol,
         orderNumber,
         discountPercent,
         currency,
+        ...(mode === "create" ? { currencySource: currencyTouched || currencyLocked ? "explicit" : "auto" } : {}),
         exchangeRateMilli,
         exchangeRate: currency === "CZK" ? "1" : String(exchangeRate),
         exchangeRateAmount: currency === "CZK" ? 1 : exchangeRateAmount,
@@ -1014,6 +1104,10 @@ export function InvoiceEditorClient({
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
+      if (json.code === "amounts_confirmation_required" && json.amounts) {
+        setPendingRecalculation(json.amounts as AmountsDifference);
+        return;
+      }
       if (!res.ok) {
         setFormError(json.error ?? "Nepodařilo se uložit fakturu.");
         return;
@@ -1201,6 +1295,11 @@ export function InvoiceEditorClient({
                       ))}
                     </SelectContent>
                   </Select>
+                  {!linkedContact && !contactDetached && byIdentifiers.kind === "ambiguous" && (
+                    <p className="text-xs text-destructive">
+                      {byIdentifiers.message} Vyberte správný kontakt z adresáře.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1659,6 +1758,7 @@ export function InvoiceEditorClient({
                     onValueChange={(v) => {
                       if (!v) return;
                       const d = Number(v);
+                      setTermsTouched((prev) => ({ ...prev, due: true }));
                       setDueDays(d);
                       setDueDate(addDaysIso(issueDate, d));
                     }}
@@ -1754,6 +1854,12 @@ export function InvoiceEditorClient({
                         ))}
                       </SelectContent>
                     </Select>
+                    {!selectedBank && (bankAccountNumber || computedIban) && (
+                      <p className="text-xs text-muted-foreground">
+                        Na dokladu je účet {bankAccountNumber || formatIban(computedIban)}, který firma v Nastavení
+                        nemá. Zůstane beze změny, dokud nevyberete jiný.
+                      </p>
+                    )}
                     {bankCurrencyWarning && (
                       <p className="text-xs text-muted-foreground">{bankCurrencyWarning}</p>
                     )}
@@ -1992,8 +2098,10 @@ export function InvoiceEditorClient({
                     max={100}
                     className="h-8 w-16 num text-right"
                     value={discountPercent}
-                    onChange={(e) =>
-                      setDiscountPercent(Math.min(100, Math.max(0, Number(e.target.value) || 0)))
+                    onChange={(e) => {
+                      setTermsTouched((prev) => ({ ...prev, discount: true }));
+                      setDiscountPercent(Math.min(100, Math.max(0, Number(e.target.value) || 0)));
+                    }
                     }
                   />
                 </Label>
@@ -2096,6 +2204,12 @@ export function InvoiceEditorClient({
                 {formatCzk(totals.totalMinor, { currency })}
               </span>
             </div>
+            {storedDifference && (
+              <p className="mt-2 text-xs text-muted-foreground" data-testid="stored-amounts-note">
+                {describeAmountsDifference(storedDifference, currency)} Koncept si uložené částky ponechá, přepočet
+                potvrdíte při vystavení.
+              </p>
+            )}
           </section>
 
           {/* 05 Text na faktuře */}
@@ -2171,7 +2285,15 @@ export function InvoiceEditorClient({
               supplier,
               customer,
               bank: bankSnapshot,
-              items: parsedItems,
+              storedAmounts: keepsStoredAmounts ? storedAmounts?.header : undefined,
+              items: keepsStoredAmounts
+                ? parsedItems.map((it, i) => ({
+                    ...it,
+                    subtotalMinor: storedAmounts?.lines[i]?.subtotalMinor,
+                    vatMinor: storedAmounts?.lines[i]?.vatMinor,
+                    totalMinor: storedAmounts?.lines[i]?.totalMinor,
+                  }))
+                : parsedItems,
             }}
           />
           <p className="mt-2.5 text-xs text-muted-foreground no-print">
@@ -2187,6 +2309,24 @@ export function InvoiceEditorClient({
         busy={deletingDraft}
         onCancel={() => setShowDeleteDraftDialog(false)}
         onConfirm={handleDeleteDraft}
+      />
+      <ConfirmDialog
+        open={pendingRecalculation !== null}
+        title="Vystavit s přepočtenou částkou?"
+        description={
+          pendingRecalculation
+            ? `${describeAmountsDifference(pendingRecalculation, currency)} Vystavený doklad bude mít celkem ${formatCzk(pendingRecalculation.calculated.totalMinor, { currency })} místo ${formatCzk(pendingRecalculation.stored.totalMinor, { currency })}.`
+            : undefined
+        }
+        confirmLabel="Vystavit s přepočtem"
+        variant="default"
+        busy={submitting !== null}
+        onCancel={() => setPendingRecalculation(null)}
+        onConfirm={() => {
+          const confirmed = pendingRecalculation?.calculated.totalMinor;
+          setPendingRecalculation(null);
+          return handleSubmit("issue", confirmed);
+        }}
       />
     </div>
   );
