@@ -113,6 +113,8 @@ export interface InvoicePdfData {
   showQr: boolean;
   spaydString: string;
   noteBefore: string;
+  /** Věta o vyúčtování zálohy; tiskne se nad úvodním textem uživatele. */
+  settlementNote?: string | null;
   noteAfter: string;
   supplier: PartySnapshot;
   customer: PartySnapshot;
@@ -896,12 +898,13 @@ export async function generateInvoicePdfBuffer(data: InvoicePdfData): Promise<Bu
       y += boxH + 10;
     }
 
-    if (data.noteBefore) {
+    const intro = [data.settlementNote, data.noteBefore].filter((v) => v?.trim()).join("\n");
+    if (intro) {
       doc
         .font("Inter")
         .fontSize(8.6)
         .fillColor(TEXT2)
-        .text(data.noteBefore, left, y, { width: contentW });
+        .text(intro, left, y, { width: contentW });
       y = doc.y + 10;
     }
 

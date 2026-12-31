@@ -28,6 +28,8 @@ describe.skipIf(!localTestDbEnabled())("migrace databáze z verze 29", () => {
     // Migrace 32 až 34: původ účtu, jeho otisk a výslovný VS jsou u existujících dokladů NULL.
     invoices: (dump.invoices ?? []).map((row) => ({
       ...row, bank_account_source: null, bank_account_source_ref: null, explicit_variable_symbol: null,
+      // Migrace 37: věta o vyúčtování zůstává u starších dokladů v note_before.
+      settlement_note: null,
     })),
   });
 

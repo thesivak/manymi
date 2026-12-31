@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { withRegistryNoteEn } from "@/lib/domain/document-language";
+import { splitSettlementNote, withRegistryNoteEn } from "@/lib/domain/document-language";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -115,7 +115,8 @@ export default async function InvoiceDetailPage({
     db
       .select({
         id: invoiceAdvanceDeductions.id,
-        sourceTaxDocumentId: invoiceAdvanceDeductions.sourceTaxDocumentId,
+        sourceProformaId: invoiceAdvanceDeductions.sourceProformaId,
+      sourceTaxDocumentId: invoiceAdvanceDeductions.sourceTaxDocumentId,
         sourceNumber: invoiceAdvanceDeductions.sourceNumber,
         sourceDate: invoiceAdvanceDeductions.sourceDate,
         taxRate: invoiceAdvanceDeductions.taxRate,
@@ -204,6 +205,7 @@ export default async function InvoiceDetailPage({
           .filter((v): v is string => Boolean(v)),
       ),
     ];
+    const relatedId = inv.relatedDocumentId ?? advanceDeductions.find((d) => d.sourceProformaId)?.sourceProformaId ?? null;
     const [contactRows, bankRows, seqRows, catalogRows, dedTaxDocRows, relatedDocs] = await Promise.all([
       db
         .select()
@@ -239,13 +241,21 @@ export default async function InvoiceDetailPage({
               and(eq(invoices.companyId, ctx.activeCompany.id), inArray(invoices.id, dedTaxDocIds)),
             )
         : Promise.resolve([]),
-      inv.relatedDocumentId
+      relatedId
         ? db
-            .select({ docType: invoices.docType })
+            .select({ docType: invoices.docType, number: invoices.number })
             .from(invoices)
-            .where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.id, inv.relatedDocumentId)))
+            .where(and(eq(invoices.companyId, ctx.activeCompany.id), eq(invoices.id, relatedId)))
         : Promise.resolve([]),
     ]);
+    const settledProforma = inv.docType === "invoice" ? relatedDocs.find((d) => d.docType === "proforma") : undefined;
+    const settlement = splitSettlementNote({
+      settlementNote: inv.settlementNote,
+      noteBefore: inv.noteBefore,
+      currency: inv.currency,
+      proformaNumber: settledProforma?.number ?? null,
+      deductions: advanceDeductions,
+    });
     // Stejné pravidlo jako updateOrIssueDraft: vazba na nabídku měnu nezamyká.
     const currencyLocked =
       advanceDeductions.length > 0 ||
@@ -365,7 +375,8 @@ export default async function InvoiceDetailPage({
           correctionType: inv.correctionType ?? "",
           roundToWhole: inv.roundToWhole,
           showQr: inv.showQr,
-          noteBefore: inv.noteBefore,
+          noteBefore: settlement.noteBefore,
+          settlementSourceNumber: settlement.managed ? settledProforma?.number : undefined,
           noteAfter: inv.noteAfter,
           items: items.map((it) => ({
             id: it.id,

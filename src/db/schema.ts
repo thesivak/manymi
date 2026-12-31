@@ -583,6 +583,8 @@ export const invoices = pgTable(
     roundToWhole: boolean("round_to_whole").notNull().default(false),
     showQr: boolean("show_qr").notNull().default(true),
     noteBefore: text("note_before").notNull().default(""),
+    /** Věta o vyúčtování zálohy, kterou skládá aplikace; NULL = nejde o vyúčtování, nebo starší doklad. */
+    settlementNote: text("settlement_note"),
     noteAfter: text("note_after").notNull().default(""),
     internalNote: text("internal_note").notNull().default(""),
     tagsJson: text("tags_json").notNull().default("[]"),

@@ -323,6 +323,37 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
     expect(JSON.stringify(await db.select().from(contacts).where(eq(contacts.companyId, company.id)))).not.toContain("alfa@");
   }, 60000);
 
+  it.each(["koncept z MCP", "nová faktura"])("%s: Alfa s IČO Bety uložená před ARES, po znovuotevření e-mail Alfy na fakturu Bety nejde", async (kind) => {
+    const { company } = await setup();
+    let id = "";
+    if (kind === "nová faktura") {
+      await openNew();
+      await type("cust-name", "Alfa");
+      await type("cust-email", "alfa@example.test");
+      await type("cust-street", "Alfova 1");
+      await type("cust-city", "Praha");
+      await fillItem("100");
+    } else {
+      id = (await alfaDraft(company)).id;
+      await openDraft(id);
+    }
+    await type("cust-ico", BETA);
+    // Nově psaný odběratel se uloží normálně i s e-mailem, u uloženého už vlastník jistý není.
+    expect(field("cust-email").value).toBe(kind === "nová faktura" ? "alfa@example.test" : "");
+    await click("Uložit koncept");
+    expect(sent[0]!.status, JSON.stringify(sent[0]?.response)).toBeLessThan(300);
+    id ||= sent[0]!.response.id as string;
+    await openDraft(id);
+    await click(/Načíst z ARES/);
+    expect(field("cust-name").value).toBe("Beta s.r.o.");
+    expect(field("cust-email").value).toBe("");
+    await click("Vystavit fakturu");
+    const inv = await invoiceRow(id);
+    expect(inv.status, JSON.stringify(sent.at(-1)?.response)).toBe("issued");
+    expect(JSON.parse(inv.customerSnapshotJson)).toMatchObject({ name: "Beta s.r.o.", ico: BETA });
+    expect(inv.customerSnapshotJson).not.toContain("alfa@");
+  }, 60000);
+
   it("odebraný e-mail jde výslovně ponechat; e-mail zadaný před firmou se po opuštění pole naváže na ni", async () => {
     const { company } = await setup();
     await openDraft((await alfaDraft(company)).id);
@@ -384,17 +415,22 @@ describe.skipIf(!localTestDbEnabled())("editor dokladu: skutečné interakce", (
     const pay = (amount: number) => mcp(company, "record_payment", { invoiceId: proforma.id, amount });
     await pay(200);
     await openNew({ settleProformaId: proforma.id });
-    expect(plain(field("note-before").value)).toContain("odpočet zálohy 200 Kč");
+    const shown = () => plain(document.getElementById("settlement-note")?.textContent ?? "");
+    expect(shown()).toContain("odpočet zálohy 200 Kč");
+    expect(field("note-before").value).toBe("");
+    await type("note-before", "Vlastní text");
     await choose("inv-lang", /Angličtina/);
-    expect(plain(field("note-before").value)).toContain("advance payment deducted: 200 CZK");
-    expect(preview().noteBefore).toBe(field("note-before").value);
+    expect(shown()).toContain("advance payment deducted: 200 CZK");
+    expect(shown()).toContain(plain(preview().settlementNote!));
+    expect(preview().noteBefore).toBe("Vlastní text");
     await pay(100);
     await click("Vystavit fakturu");
     await click("Vystavit s přepočtem");
     expect(sent.at(-1), JSON.stringify(sent.at(-1)?.response)).toMatchObject({ status: 201 });
     const issued = await invoiceRow(sent.at(-1)!.response.id as string);
     expect(issued.totalMinor).toBe(70000);
-    expect(plain(issued.noteBefore)).toContain("advance payment deducted: 300 CZK");
+    expect(plain(issued.settlementNote!)).toContain("advance payment deducted: 300 CZK");
+    expect(issued.noteBefore).toBe("Vlastní text");
   }, 60000);
 
   it.each(["koncept", "nová faktura"])("vyúčtování zálohy (%s): platba během dialogu vyžádá nové potvrzení", async (kind) => {

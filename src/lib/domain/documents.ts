@@ -61,8 +61,8 @@ import {
   advanceTaxDocumentNote,
   asDocumentLanguage,
   resolveDocumentLanguage,
-  settlementNote,
-  documentNoteBefore,
+  documentSettlementNote,
+  splitSettlementNote,
   type DocumentLanguage,
 } from "./document-language";
 import {
@@ -2384,13 +2384,16 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         vatClause,
         roundToWhole: effectiveRound,
         showQr: docType !== "tax_document" && docType !== "quote" && docType !== "credit_note" && (input.showQr ?? true),
-        noteBefore: documentNoteBefore(input.noteBefore ?? "", {
-          docType,
-          lang: printLanguage,
-          currency,
-          deductedMinor: effectiveTotals.proformaDeductionMinor,
-          deductions: effectiveDeductions,
-        }),
+        noteBefore: input.noteBefore ?? "",
+        settlementNote:
+          docType === "invoice" && lockedParentProforma
+            ? documentSettlementNote(printLanguage, {
+                proformaNumber: lockedParentProforma.number,
+                currency,
+                deductedMinor: effectiveTotals.proformaDeductionMinor,
+                deductions: effectiveDeductions,
+              })
+            : null,
         noteAfter: input.noteAfter ?? "",
         internalNote: input.internalNote ?? "",
         tagsJson: JSON.stringify(input.tags ?? []),
@@ -4197,19 +4200,9 @@ export async function prepareProformaSettlementPrefill(
   }
 
   const totalDeducted = advanceDeductions.reduce((a, d) => a + Math.max(0, d.totalMinor), 0);
-  const taxedNumbers = [
-    ...new Set(advanceDeductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber)),
-  ];
   const printLanguage = await followUpDocumentLanguage(company.id, src);
-  const noteBefore =
-    totalDeducted > 0
-      ? settlementNote(printLanguage, {
-          proformaNumber: src.number,
-          deductedMinor: totalDeducted,
-          currency: src.currency,
-          taxDocumentNumbers: taxedNumbers,
-        })
-      : src.noteBefore;
+  // Větu o vyúčtování skládá `documentSettlementNote` do vlastního pole.
+  const noteBefore = totalDeducted > 0 ? "" : src.noteBefore;
 
   const rawBank = JSON.parse(src.bankSnapshotJson) as BankSnapshotInput;
   const checkedBank =
@@ -4417,17 +4410,9 @@ export async function convertToInvoiceDraft(params: {
   const customer = JSON.parse(src.customerSnapshotJson) as CustomerSnapshotInput;
 
   const totalDeducted = advanceDeductions.reduce((a, d) => a + d.totalMinor, 0);
-  const taxedNumbers = [...new Set(advanceDeductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber))];
   const printLanguage = await followUpDocumentLanguage(company.id, src);
-  const noteBefore =
-    totalDeducted > 0
-      ? settlementNote(printLanguage, {
-          proformaNumber: src.number,
-          deductedMinor: totalDeducted,
-          currency: src.currency,
-          taxDocumentNumbers: taxedNumbers,
-        })
-      : src.noteBefore;
+  // Větu o vyúčtování skládá `documentSettlementNote` do vlastního pole.
+  const noteBefore = totalDeducted > 0 ? "" : src.noteBefore;
 
   const created = await createOrIssueDocument({
     company,
@@ -4526,6 +4511,7 @@ interface DraftAuditState {
   correctionType: string;
   showQr: boolean;
   noteBefore: string;
+  settlementNote: string | null;
   noteAfter: string;
   internalNote: string;
   vatTotalMinor: number;
@@ -4616,6 +4602,7 @@ export function diffDraftForAudit(
   track("correctionType", before.correctionType, after.correctionType, true);
   track("showQr", before.showQr, after.showQr, false);
   track("noteBefore", before.noteBefore, after.noteBefore, false);
+  track("settlementNote", before.settlementNote, after.settlementNote, true);
   track("noteAfter", before.noteAfter, after.noteAfter, false);
   track("internalNote", before.internalNote, after.internalNote, false);
   const itemFields = [
@@ -5863,13 +5850,31 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       if (nextStatus === "issued" && !explicitVs && !shouldAutoDeriveVs && wasDerivedFromRequestedNumber) {
         nextVs = await resolveUniqueAutoVs(tx, company.id, nextNumber, docType, locked.id);
       }
-      const nextNoteBefore = documentNoteBefore(input.noteBefore ?? existing.noteBefore, {
-        docType,
-        lang: nextPrintLang,
-        currency,
-        deductedMinor: effectiveTotals.proformaDeductionMinor,
-        deductions: effectiveDeductions,
+      const [settledProforma] =
+        docType === "invoice" && resolvedProformaId
+          ? await tx
+              .select({ number: invoices.number })
+              .from(invoices)
+              .where(and(eq(invoices.id, resolvedProformaId), eq(invoices.companyId, company.id), eq(invoices.docType, "proforma")))
+          : [];
+      const settlement = splitSettlementNote({
+        settlementNote: locked.settlementNote,
+        noteBefore: locked.noteBefore,
+        currency: locked.currency,
+        proformaNumber: settledProforma?.number ?? null,
+        deductions: rawStoredDeductions,
       });
+      const nextNoteBefore =
+        input.noteBefore === undefined || input.noteBefore === locked.noteBefore ? settlement.noteBefore : input.noteBefore;
+      const nextSettlementNote =
+        settlement.managed && settledProforma
+          ? documentSettlementNote(nextPrintLang, {
+              proformaNumber: settledProforma.number,
+              currency,
+              deductedMinor: effectiveTotals.proformaDeductionMinor,
+              deductions: effectiveDeductions,
+            })
+          : locked.settlementNote;
       const nextKs = input.constantSymbol ?? existing.constantSymbol;
       const nextSs = input.specificSymbol ?? existing.specificSymbol;
 
@@ -5932,6 +5937,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           roundToWhole: nextRoundToWhole,
           showQr: nextShowQr,
           noteBefore: nextNoteBefore,
+          settlementNote: nextSettlementNote,
           noteAfter: input.noteAfter ?? existing.noteAfter,
           internalNote: input.internalNote ?? existing.internalNote,
           originalDocumentNumber,
@@ -6112,6 +6118,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           correctionType,
           showQr: nextShowQr,
           noteBefore: nextNoteBefore,
+          settlementNote: nextSettlementNote,
           noteAfter: input.noteAfter ?? existing.noteAfter,
           internalNote: input.internalNote ?? existing.internalNote,
           vatTotalMinor: effectiveTotals.taxableVatTotalMinor,

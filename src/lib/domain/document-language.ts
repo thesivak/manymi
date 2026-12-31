@@ -117,41 +117,38 @@ export function settlementNote(
     : `Vyúčtování zálohové faktury č. ${p.proformaNumber} (odpočet zálohy ${amount}${numbers ? `, daňový doklad č. ${numbers}` : ""}).`;
 }
 
-/** Věta ze `settlementNote` v obou jazycích, přesně jak ji skládá aplikace; upravená se nepozná. */
-const SETTLEMENT_NOTES = [
-  /Vyúčtování zálohové faktury č\. (.+?) \(odpočet zálohy [\d\s]+(?:,\d{2})?\s(?:Kč|€|\$|£|[A-Z]{3})(?:, daňový doklad č\. [^()]+)?\)\./u,
-  /Final settlement of proforma invoice No\. (.+?) \(advance payment deducted: [\d,]+(?:\.\d{2})?\s[A-Z]{3}(?:, tax document No\. [^()]+)?\)\./u,
-];
+type SettlementDeductions = ReadonlyArray<{ wasTaxed: boolean; sourceNumber?: string | null; totalMinor: number }>;
+
+/** Věta o vyúčtování pro doklad s daným odpočtem; bez odpočtu prázdná. */
+export function documentSettlementNote(
+  lang: DocumentLanguage,
+  p: { proformaNumber: string; currency: string; deductedMinor: number; deductions: SettlementDeductions },
+): string {
+  if (p.deductedMinor <= 0) return "";
+  return settlementNote(lang, {
+    ...p,
+    taxDocumentNumbers: [...new Set(p.deductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber))],
+  });
+}
 
 /**
- * Úvodní text dokladu, ve kterém systémová věta o vyúčtování zálohy odpovídá jazyku dokladu a skutečnému odpočtu
- * (platby i jazyk se po vytvoření konceptu mohly změnit). Text uživatele okolo ani větu, kterou
- * upravil, nemění. Bez odpočtu věta z textu zmizí.
+ * Věta o vyúčtování zálohy má vlastní pole (`settlementNote`), poznámka uživatele se nikdy neprohledává
+ * ani nepřepisuje. Starší koncept (pole NULL) měl větu jako celý úvodní text: převezme se, jen když se
+ * text rovná znění, které aplikace složila z jeho uložených odpočtů. Jinak je to text uživatele.
  */
-export function documentNoteBefore(
-  note: string,
-  p: {
-    docType: string;
-    lang: DocumentLanguage;
-    currency: string;
-    deductedMinor: number;
-    deductions: ReadonlyArray<{ wasTaxed: boolean; sourceNumber?: string | null }>;
-  },
-): string {
-  if (p.docType !== "invoice") return note;
-  for (const pattern of SETTLEMENT_NOTES) {
-    const match = pattern.exec(note);
-    if (!match) continue;
-    if (p.deductedMinor <= 0) return note.replace(match[0], "").trim();
-    const sentence = settlementNote(p.lang, {
-      proformaNumber: match[1]!,
-      deductedMinor: p.deductedMinor,
-      currency: p.currency,
-      taxDocumentNumbers: [...new Set(p.deductions.filter((d) => d.wasTaxed).map((d) => d.sourceNumber))],
-    });
-    return note.replace(match[0], () => sentence);
-  }
-  return note;
+export function splitSettlementNote(p: {
+  settlementNote: string | null;
+  noteBefore: string;
+  currency: string;
+  /** Číslo vyúčtované zálohy; null = doklad zálohu nevyúčtovává. */
+  proformaNumber: string | null;
+  deductions: SettlementDeductions;
+}): { managed: boolean; noteBefore: string } {
+  if (p.proformaNumber === null) return { managed: false, noteBefore: p.noteBefore };
+  if (p.settlementNote !== null) return { managed: true, noteBefore: p.noteBefore };
+  const generated = { ...p, proformaNumber: p.proformaNumber, deductedMinor: p.deductions.reduce((a, d) => a + Math.max(0, d.totalMinor), 0) };
+  const untouched = p.noteBefore !== "" && DOCUMENT_LANGUAGES.some((lang) => documentSettlementNote(lang, generated) === p.noteBefore);
+  return { managed: untouched, noteBefore: untouched ? "" : p.noteBefore };
 }
 
 /** Výchozí poděkování pod položkami, které doplňuje aplikace. */

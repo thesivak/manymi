@@ -8,7 +8,7 @@ import {
   type SalesDocType,
   type VatMode,
 } from "@/lib/domain/money";
-import { documentNoteBefore, withRegistryNoteEn } from "@/lib/domain/document-language";
+import { withRegistryNoteEn } from "@/lib/domain/document-language";
 import { findIssuedSettlementForProforma } from "@/lib/domain/settlement";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
 import { loadCompanyLogo } from "@/lib/company-logo-db";
@@ -150,17 +150,8 @@ export async function buildStoredInvoicePdf(
     roundToWhole: inv.roundToWhole,
     showQr: inv.showQr,
     spaydString: inv.spaydString,
-    // Koncept uložený dřív, než se změnil jazyk nebo odpočet; vystavený doklad se netiskne jinak, než vznikl.
-    noteBefore:
-      inv.status === "draft"
-        ? documentNoteBefore(inv.noteBefore, {
-            docType: inv.docType,
-            lang: inv.printLanguage === "en" ? "en" : "cs",
-            currency: inv.currency,
-            deductedMinor: inv.proformaDeductionMinor,
-            deductions,
-          })
-        : inv.noteBefore,
+    noteBefore: inv.noteBefore,
+    settlementNote: inv.settlementNote,
     noteAfter: inv.noteAfter,
     supplier: withRegistryNoteEn(JSON.parse(inv.supplierSnapshotJson), company),
     customer: JSON.parse(inv.customerSnapshotJson),

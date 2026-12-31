@@ -110,6 +110,7 @@ const previewSchema = z.object({
   showQr: z.boolean().optional().default(false),
   spaydString: str(2000),
   noteBefore: str(5000),
+  settlementNote: str(2000),
   noteAfter: str(5000),
   supplier: partySchema,
   customer: partySchema,

@@ -71,7 +71,7 @@ import {
   removedCustomerEmail,
   type CustomerForm,
 } from "@/lib/domain/customer-form";
-import { documentNoteBefore, resolveDocumentLanguage, type DocumentLanguage } from "@/lib/domain/document-language";
+import { documentSettlementNote, resolveDocumentLanguage, type DocumentLanguage } from "@/lib/domain/document-language";
 import { parseSeriesNumber, suggestSequenceNumber, type SequenceOption } from "@/lib/domain/sequence-format";
 import {
   amountsDifference,
@@ -634,14 +634,16 @@ export function InvoiceEditorClient({
       totalMinor: header.totalMinor,
     };
   }, [keepsStoredAmounts, storedAmounts, calculatedTotals]);
-  // Systémová věta o vyúčtování zálohy se řídí jazykem dokladu a skutečným odpočtem; vlastní text zůstává.
-  const currentNoteBefore = documentNoteBefore(noteBefore, {
-    docType,
-    lang: printLanguage,
-    currency,
-    deductedMinor: totals.proformaDeductionMinor,
-    deductions: advanceDeductions,
-  });
+  // Větu o vyúčtování zálohy skládá aplikace z jazyka a odpočtu, stejně ji uloží server; od textu uživatele je oddělená.
+  const settlementNote =
+    docType === "invoice" && initialData.settlementSourceNumber
+      ? documentSettlementNote(printLanguage, {
+          proformaNumber: initialData.settlementSourceNumber,
+          currency,
+          deductedMinor: totals.proformaDeductionMinor,
+          deductions: advanceDeductions,
+        })
+      : "";
   const storedDifference =
     keepsStoredAmounts && storedAmounts ? amountsDifference(storedAmounts.header, calculatedTotals) : null;
 
@@ -1169,7 +1171,7 @@ export function InvoiceEditorClient({
               })),
             }
           : {}),
-        noteBefore: currentNoteBefore,
+        noteBefore,
         noteAfter,
         items: validItems,
       };
@@ -2335,10 +2337,15 @@ export function InvoiceEditorClient({
             </div>
             <div className="space-y-4">
               <div className="space-y-1.5">
+                {settlementNote && (
+                  <p id="settlement-note" className="text-sm text-muted-foreground">
+                    Nad úvodní text se automaticky doplní: „{settlementNote}“
+                  </p>
+                )}
                 <Label htmlFor="note-before">Úvodní text nad položkami (volitelné)</Label>
                 <Textarea
                   id="note-before"
-                  value={currentNoteBefore}
+                  value={noteBefore}
                   onChange={(e) => setNoteBefore(e.target.value)}
                   placeholder="Fakturujeme Vám provedené práce dle smlouvy…"
                 />
@@ -2395,7 +2402,8 @@ export function InvoiceEditorClient({
               discountPercent,
               showQr,
               spaydString,
-              noteBefore: currentNoteBefore,
+              noteBefore,
+              settlementNote,
               noteAfter,
               supplier,
               customer,

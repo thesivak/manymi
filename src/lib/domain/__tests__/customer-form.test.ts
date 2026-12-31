@@ -61,6 +61,35 @@ describe("změna odběratele ve formuláři", () => {
     });
   }
 
+  // Uložení a znovuotevření konceptu kdekoli po cestě: z uložených údajů zbude jen snapshot odběratele.
+  const reopen: Step = (f) => ({ customer: f.customer, owner: initialCustomerOwner(f.customer) });
+  for (const [source, form] of sources) {
+    it.each(changes)(`${source} → %s: e-mail nepřežije ani s uložením mezi kroky`, (_label, steps) => {
+      for (let saved = 0; saved < 2 ** steps.length; saved++) {
+        const path = steps.flatMap((step, i) => ((saved >> i) & 1 ? [step, reopen] : [step]));
+        expect(run(form, reopen, ...path).customer.email, `uložení ${saved.toString(2)}`).toBe("");
+        expect(run(form, ...path).customer.email, `uložení ${saved.toString(2)}`).toBe("");
+      }
+    });
+  }
+
+  it("kontakt založený ze smíšených údajů (Alfa s IČO Bety) e-mail Betě nedodá", () => {
+    const mixed = build([contact({ id: "mix", ico: BETA_ICO })]);
+    expect(run(empty, mixed.ico(BETA_ICO), mixed.ares(BETA_ARES)).customer).toMatchObject({ name: "Beta s.r.o.", email: "" });
+    expect(run(empty, mixed.ares(BETA_ARES)).customer.email).toBe("");
+  });
+
+  it("nový ručně zadaný odběratel: e-mail zůstane v jakémkoli pořadí vyplnění", () => {
+    const fields: Step[] = [name("Alfa"), email(MAIL), ico(ALFA_ICO), dic(`CZ${ALFA_ICO}`)];
+    const orders = (left: Step[]): Step[][] => (left.length === 0 ? [[]] : left.flatMap((f) => orders(left.filter((x) => x !== f)).map((rest) => [f, ...rest])));
+    for (const order of orders(fields)) {
+      const blurred = order.flatMap((step) => [step, bindCustomerOwner]);
+      expect(run(empty, ...order).customer.email).toBe(MAIL);
+      expect(run(empty, ...blurred).customer.email).toBe(MAIL);
+      expect(run(empty, ...blurred, reopen, name("Beta")).customer.email).toBe("");
+    }
+  });
+
   it("e-mail předchozího nahradí e-mail kontaktu nového odběratele", () => {
     const contacts = [contact({ id: "beta", name: "Beta s.r.o.", ico: BETA_ICO, email: "beta@example.test" })];
     const b = build(contacts);
@@ -74,16 +103,25 @@ describe("změna odběratele ve formuláři", () => {
     expect(run(stored(), build(silent).ico(BETA_ICO)).customer.email).toBe("");
   });
 
-  it("stejný odběratel e-mail nepřijde", () => {
+  it("stejný odběratel (název a společný identifikátor) o e-mail nepřijde", () => {
     const aresAlfa = { ico: ALFA_ICO, name: "ALFA", dic: `CZ${ALFA_ICO}` };
-    expect(run(stored(), ico(ALFA_ICO)).customer.email).toBe(MAIL);
-    expect(run(stored(), ico(ALFA_ICO), ares(aresAlfa)).customer.email).toBe(MAIL);
-    // DIČ z ARES potvrdí stejnou firmu i s jiným zápisem názvu.
-    expect(run(stored({ dic: `CZ${ALFA_ICO}` }), ico(ALFA_ICO), ares({ ...aresAlfa, name: "Alfa s.r.o." })).customer.email).toBe(MAIL);
-    expect(run(stored({ ico: ALFA_ICO }), name("Alfa Group")).customer.email).toBe(MAIL);
-    expect(run(stored(), ico(BETA_ICO), name("Beta"), name("Alfa")).customer.email).toBe(MAIL);
-    expect(run(stored({ ico: ALFA_ICO }), ico(BETA_ICO), ico(ALFA_ICO)).customer.email).toBe(MAIL);
-    expect(run(stored({ ico: ALFA_ICO }), ico("2708"), ares(aresAlfa)).customer.email).toBe(MAIL);
+    const withIco = stored({ ico: ALFA_ICO });
+    expect(run(withIco, ares(aresAlfa)).customer.email).toBe(MAIL);
+    expect(run(withIco, dic(`CZ${ALFA_ICO}`)).customer.email).toBe(MAIL);
+    expect(run(withIco, name("Beta"), name("Alfa")).customer.email).toBe(MAIL);
+    expect(run(withIco, ico(BETA_ICO), ico(ALFA_ICO)).customer.email).toBe(MAIL);
+    expect(run(withIco, ico("2708"), ares(aresAlfa)).customer.email).toBe(MAIL);
+    expect(run(stored(), ico(BETA_ICO), ico("")).customer.email).toBe(MAIL);
+  });
+
+  it("nejistý vlastník: e-mail se odebere a nabídne k ponechání", () => {
+    const aresAlfa = { ico: ALFA_ICO, name: "Alfa s.r.o.", dic: `CZ${ALFA_ICO}` };
+    for (const steps of [[ico(ALFA_ICO)], [ico(ALFA_ICO), ares(aresAlfa)], [name("Alfa Group")]]) {
+      const result = run(stored(), ...steps);
+      expect(result.customer.email).toBe("");
+      expect(removedCustomerEmail(result, [])).toBe(MAIL);
+      expect(run(result, email(removedCustomerEmail(result, []))).customer.email).toBe(MAIL);
+    }
   });
 
   it("odebraný e-mail jde výslovně ponechat a pak platí pro nového odběratele", () => {
