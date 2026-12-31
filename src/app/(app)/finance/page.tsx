@@ -10,6 +10,7 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { loadEetRecords } from "@/lib/eet-records";
 import { loadLinkablePayments, loadMatchDocuments } from "@/lib/bank-service";
 import { linkablePaymentsFor, suggestBankMatch } from "@/lib/domain/bank-matching";
 import { invoicePaymentEligibility } from "@/lib/domain/settlement";
@@ -19,11 +20,14 @@ import { FinanceClient } from "@/components/FinanceClient";
 
 export const dynamic = "force-dynamic";
 
-export default async function FinancePage() {
+const TABS = ["bank", "cash", "payments", "eet"] as const;
+
+export default async function FinancePage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+  const { tab } = await searchParams;
   const ctx = await getAuthContext();
   if (!ctx) return null;
 
-  const [initialRegisters, txs, openInvoices, vouchers, allPayments, accounts, audit, linkablePayments] = await Promise.all([
+  const [initialRegisters, txs, openInvoices, vouchers, allPayments, accounts, audit, linkablePayments, eetRecords] = await Promise.all([
     db
       .select()
       .from(cashRegisters)
@@ -48,6 +52,7 @@ export default async function FinancePage() {
     db.select().from(bankAccounts).where(eq(bankAccounts.companyId, ctx.activeCompany.id)).orderBy(desc(bankAccounts.isDefault), asc(bankAccounts.id)),
     db.select().from(bankAuditEvents).where(eq(bankAuditEvents.companyId, ctx.activeCompany.id)).orderBy(desc(bankAuditEvents.createdAt)).limit(100),
     loadLinkablePayments(db, ctx.activeCompany.id),
+    loadEetRecords(ctx.activeCompany.id),
   ]);
 
   let registers = initialRegisters;
@@ -103,6 +108,8 @@ export default async function FinancePage() {
       }))}
       vouchers={vouchers}
       payments={allPayments}
+      eetRecords={eetRecords}
+      initialTab={TABS.find((t) => t === tab)}
       canRecordInternalTransfer={!ctx.impersonating && isOwnerRole(ctx.role)}
     />
   );

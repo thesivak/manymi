@@ -11,6 +11,7 @@ import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import {
   bankTransactions,
+  documentAuditEvents,
   invoiceAdvanceDeductions,
   invoiceItems,
   invoices,
@@ -20,6 +21,7 @@ import {
 import { auditBank } from "@/lib/bank-audit";
 import { reconcileProformaTaxDocsToSlots, resolveTaxDocumentGrossMinor } from "./advance-slots";
 import { isRealIsoDate } from "./czech";
+import { defaultSubjectToEet, resolveSubjectToEet, validatePaymentChannel } from "./eet";
 import { formatCzk, parseVatBreakdownSnapshot } from "./money";
 
 export type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -446,11 +448,24 @@ export async function recordInvoicePayment(
     currency: string;
     paidAt: string;
     method: string;
+    /** Okolnost platby (terminal | online | on_site). */
+    channel?: string | null;
+    /** Výslovná volba „podléhá EET“; bez ní výchozí hodnota podle způsobu úhrady. */
+    subjectToEet?: boolean | null;
     variableSymbol: string;
     note: string;
     now?: string;
   },
 ) {
+  const channel = params.channel || null;
+  const channelError = validatePaymentChannel(params.method, channel);
+  if (channelError) throw new SettlementError(channelError);
+  const eet = resolveSubjectToEet(
+    params.subjectToEet,
+    defaultSubjectToEet({ method: params.method, channel, date: params.paidAt }),
+    params.paidAt,
+  );
+  if (!eet.ok) throw new SettlementError(eet.error);
   await assertProformaNotSettled(tx, params.companyId, params.invoice);
   const now = params.now ?? new Date().toISOString();
   const primaryDir = params.invoice.totalMinor < 0 ? "out" : "in";
@@ -472,6 +487,8 @@ export async function recordInvoicePayment(
     currency: normalizeCurrency(params.currency),
     paidAt: params.paidAt,
     method: params.method,
+    channel,
+    subjectToEet: eet.value,
     variableSymbol: params.variableSymbol,
     originInvoiceId: params.invoice.id,
     counterpartySnapshotJson: params.invoice.customerSnapshotJson ?? "",
@@ -507,7 +524,7 @@ export async function recordInvoicePayment(
       updatedAt: now,
     })
     .where(and(eq(invoices.id, params.invoice.id), eq(invoices.companyId, params.companyId)));
-  return { paymentId, ...summary };
+  return { paymentId, channel, subjectToEet: eet.value, ...summary };
 }
 
 /**
@@ -520,6 +537,7 @@ export async function reverseInvoicePayment(
   companyId: string,
   paymentId: string,
   now = new Date().toISOString(),
+  actor: { userId?: string | null; label?: string } = {},
 ) {
   // Jednotné pořadí zámků (sdílené s vystavením daňového dokladu k záloze):
   // nejprve zamkneme dotčené faktury (vzestupně podle ID), pak teprve řádek platby.
@@ -715,6 +733,28 @@ export async function reverseInvoicePayment(
     const primaryDir = inv.totalMinor < 0 ? "out" : "in";
     const before = await computeInvoiceAllocationSummary(tx, companyId, inv.id, primaryDir);
     legacyByInvoice.set(inv.id, resolveLegacyPaidSnapshot(inv, before.netAllocMinor));
+  }
+
+  // Úhrada podléhající EET mohla být zaevidovaná mimo Manymi: po smazání zůstane aspoň v auditní stopě.
+  if (payment.subjectToEet) {
+    await tx.insert(documentAuditEvents).values({
+      id: crypto.randomUUID(),
+      companyId,
+      docKind: "invoice",
+      documentId: payment.originInvoiceId ?? invoiceIds[0] ?? paymentId,
+      action: "eet_payment_removed",
+      actorUserId: actor.userId ?? null,
+      actorLabel: actor.label ?? "settlement",
+      detailJson: JSON.stringify({
+        paymentId,
+        amountMinor: payment.amountMinor,
+        currency: payment.currency,
+        paidAt: payment.paidAt,
+        method: payment.method,
+        channel: payment.channel,
+      }),
+      createdAt: now,
+    });
   }
 
   // Alokace se smažou kaskádou (payment_allocations.payment_id ON DELETE CASCADE).

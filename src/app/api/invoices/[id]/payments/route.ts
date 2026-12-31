@@ -7,6 +7,7 @@ import { getAuthContext } from "@/lib/auth";
 import { waitingMovementsForDocument } from "@/lib/domain/bank-matching";
 import { checkDailyCashLimit } from "@/lib/domain/cash-limit";
 import { todayIso } from "@/lib/domain/czech";
+import { PAYMENT_CHANNELS, PAYMENT_METHODS } from "@/lib/domain/eet";
 import {
   SettlementError,
   invoicePaymentEligibility,
@@ -24,7 +25,10 @@ const createPaymentSchema = z.object({
     .string()
     .refine(isValidIsoDate, "Neplatné datum úhrady.")
     .optional(),
-  method: z.enum(["bank_transfer", "cash", "card"]).default("bank_transfer"),
+  method: z.enum(PAYMENT_METHODS).default("bank_transfer"),
+  channel: z.enum(PAYMENT_CHANNELS).nullable().optional(),
+  /** Podléhá úhrada EET? Bez uvedení výchozí hodnota podle způsobu úhrady. */
+  subjectToEet: z.boolean().nullable().optional(),
   note: z.string().trim().optional().default(""),
   /** Uživatel potvrdil, že úhradu chce zapsat ručně i přes čekající bankovní pohyb se stejným VS. */
   ignoreBankMovements: z.boolean().optional().default(false),
@@ -140,6 +144,8 @@ export async function POST(
         currency: inv.currency,
         paidAt,
         method: parsed.data.method,
+        channel: parsed.data.channel,
+        subjectToEet: parsed.data.subjectToEet,
         variableSymbol: inv.variableSymbol,
         note: parsed.data.note,
       });
@@ -187,7 +193,10 @@ export async function DELETE(
         .limit(1);
       if (!alloc) throw new SettlementError("Úhrada k této faktuře nenalezena.", 404);
 
-      const { summaries } = await reverseInvoicePayment(tx, companyId, paymentId);
+      const { summaries } = await reverseInvoicePayment(tx, companyId, paymentId, undefined, {
+        userId: ctx.userId,
+        label: ctx.userEmail || "web",
+      });
       return summaries.get(inv.id) ?? { paidMinor: 0, paidAt: null };
     });
     return NextResponse.json({ ok: true, ...summary });

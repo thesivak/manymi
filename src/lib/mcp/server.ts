@@ -12,6 +12,13 @@ import {
   type Company,
 } from "@/db/schema";
 import {
+  EET_NOT_SENT_NOTICE,
+  PAYMENT_CHANNELS,
+  PAYMENT_METHODS,
+  type PaymentChannel,
+  type PaymentMethod,
+} from "@/lib/domain/eet";
+import {
   addDaysIso,
   isRealIsoDate,
   todayIso,
@@ -140,6 +147,11 @@ export interface McpToolDef {
   inputSchema: Record<string, unknown>;
 }
 
+const CHANNEL_ARG_DESCRIPTION =
+  "Okolnost platby: terminal / online ke kartě, on_site k převodu na místě (např. QR u obsluhy). Bez uvedení neurčeno.";
+const EET_ARG_DESCRIPTION =
+  "Podléhá úhrada EET 2.0? Bez uvedení se předvyplní podle způsobu (od 1. 1. 2027 ano: cash, card kromě online, bank_transfer s on_site). Manymi tržbu neodesílá, jen ji eviduje.";
+
 export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "get_dashboard_summary",
@@ -191,6 +203,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     description:
       "Vrátí kompletní detail jedné faktury podle ID nebo čísla faktury (položky včetně jednotky, součty, odběratel, SPAYD QR řetězec, historie úhrad a cesta k PDF; PDF samotné vrací get_invoice_pdf). " +
       "Částky subtotal/vatTotal/total/paid/remaining (a u položek unitPrice/subtotal, u úhrad amount) jsou v měně dokladu (currency). " +
+      "Úhrady (a prodejka přímo) nesou channel/paymentChannel a subjectToEet = podléhá EET 2.0 (null = neposouzeno; Manymi tržby neodesílá). " +
       "Pole s příponou Czk jsou tytéž částky přepočtené do Kč uloženým kurzem dokladu (exchangeRate za exchangeRateAmount jednotek měny); u CZK dokladů jsou shodná, u cizí měny bez platného kurzu 0.",
     inputSchema: {
       type: "object",
@@ -241,6 +254,13 @@ export const MCP_TOOLS: McpToolDef[] = [
           enum: ["invoice", "proforma", "quote", "sales_receipt"],
           description: "Typ dokladu (výchozí invoice).",
         },
+        paymentMethod: {
+          type: "string",
+          enum: [...PAYMENT_METHODS],
+          description: "Jen prodejka: jak byla zaplacena (výchozí cash).",
+        },
+        paymentChannel: { type: "string", enum: [...PAYMENT_CHANNELS], description: `Jen prodejka. ${CHANNEL_ARG_DESCRIPTION}` },
+        subjectToEet: { type: "boolean", description: `Jen prodejka. ${EET_ARG_DESCRIPTION}` },
         contactId: {
           type: "string",
           description: "ID odběratele z list_contacts. Převezme jeho údaje, výchozí měnu, účet, splatnost a slevu.",
@@ -357,6 +377,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     name: "record_payment",
     description:
       "Zapíše plnou nebo částečnou úhradu k vystavené faktuře (podle invoiceId nebo čísla faktury). Částka musí být kladná, nesmí překročit zbývající dlužnou částku a musí být v měně faktury. " +
+      "U úhrady se eviduje příznak subjectToEet (podléhá EET 2.0); Manymi tržby do EET neodesílá, při true odpověď vrací i eetNotice, který předejte uživateli. " +
       "Ve výsledku jsou paidAmount/remainingAmount v měně faktury (currency), paidCzk/remainingCzk přepočtené do Kč uloženým kurzem.",
     inputSchema: {
       type: "object",
@@ -397,9 +418,11 @@ export const MCP_TOOLS: McpToolDef[] = [
         },
         method: {
           type: "string",
-          enum: ["bank_transfer", "cash", "card"],
+          enum: [...PAYMENT_METHODS],
           description: "Způsob úhrady (výchozí bank_transfer).",
         },
+        channel: { type: "string", enum: [...PAYMENT_CHANNELS], description: CHANNEL_ARG_DESCRIPTION },
+        subjectToEet: { type: "boolean", description: EET_ARG_DESCRIPTION },
         note: { type: "string" },
       },
       additionalProperties: false,
@@ -468,8 +491,47 @@ export async function callMcpTool(
 }
 
 const CREATE_ACTIONS = ["draft", "issue"] as const;
+
+function optionalPaymentMethod(args: Record<string, unknown>, key: string): PaymentMethod | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !isOneOf(PAYMENT_METHODS, v)) {
+    throw new Error(`Neplatný argument ${key}. Povolené hodnoty: ${PAYMENT_METHODS.join(", ")}.`);
+  }
+  return v;
+}
+
+function optionalPaymentChannel(args: Record<string, unknown>, key: string): PaymentChannel | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !isOneOf(PAYMENT_CHANNELS, v)) {
+    throw new Error(`Neplatný argument ${key}. Povolené hodnoty: ${PAYMENT_CHANNELS.join(", ")}.`);
+  }
+  return v;
+}
+
+function optionalSubjectToEet(args: Record<string, unknown>): boolean | undefined {
+  if (args.subjectToEet === undefined) return undefined;
+  if (typeof args.subjectToEet !== "boolean") throw new Error("Argument subjectToEet musí být true nebo false.");
+  return args.subjectToEet;
+}
+
+/** Uložený způsob úhrady a příznak EET prodejky (u konceptu je příznak bez výslovné volby null). */
+async function receiptEetResult(company: Company, id: string) {
+  const [r] = await db
+    .select({
+      paymentMethod: invoices.paymentMethod,
+      paymentChannel: invoices.paymentChannel,
+      subjectToEet: invoices.subjectToEet,
+      status: invoices.status,
+    })
+    .from(invoices)
+    .where(and(eq(invoices.id, id), eq(invoices.companyId, company.id)));
+  if (!r) return {};
+  const { status, ...eet } = r;
+  return { ...eet, ...(status === "issued" && r.subjectToEet ? { eetNotice: EET_NOT_SENT_NOTICE } : {}) };
+}
 const VAT_MODES = ["standard", "reverse_charge", "non_vat"] as const;
-const PAYMENT_METHODS = ["bank_transfer", "cash", "card"] as const;
 const ALL_DOC_TYPES = [
   "invoice",
   "proforma",
@@ -770,6 +832,8 @@ async function executeMcpTool(
             amountMinor: paymentAllocations.amountMinor,
             paidAt: payments.paidAt,
             method: payments.method,
+            channel: payments.channel,
+            subjectToEet: payments.subjectToEet,
             note: payments.note,
           })
           .from(paymentAllocations)
@@ -813,6 +877,10 @@ async function executeMcpTool(
         variableSymbol: inv.variableSymbol,
         spaydString: inv.spaydString,
         vatRegime: inv.vatRegime,
+        // Prodejka je uhrazená vystavením a nemá řádek v payments, příznak EET proto nese doklad.
+        ...(inv.docType === "sales_receipt"
+          ? { paymentMethod: inv.paymentMethod, paymentChannel: inv.paymentChannel, subjectToEet: inv.subjectToEet }
+          : {}),
         exchangeRate: inv.exchangeRate
           ? Number(String(inv.exchangeRate).replace(",", "."))
           : inv.exchangeRateMilli / 1000,
@@ -856,6 +924,8 @@ async function executeMcpTool(
             resolveStoredCzkMinor({ ...fx, minor: a.amountMinor, storedCzkMinor: null }) / 100,
           paidAt: a.paidAt,
           method: a.method,
+          channel: a.channel,
+          subjectToEet: a.subjectToEet,
           note: a.note,
         })),
         pdfPath: `/api/invoices/${inv.id}/pdf`,
@@ -891,6 +961,17 @@ async function executeMcpTool(
         }
         docType = args.docType;
       }
+
+      if (docType !== "sales_receipt") {
+        for (const key of ["paymentMethod", "paymentChannel", "subjectToEet"]) {
+          if (args[key] !== undefined) {
+            throw new Error(`Argument ${key} je jen pro prodejku (docType sales_receipt); u ostatních dokladů patří k úhradě (record_payment).`);
+          }
+        }
+      }
+      const receiptMethod = optionalPaymentMethod(args, "paymentMethod");
+      const receiptChannel = optionalPaymentChannel(args, "paymentChannel");
+      const receiptEet = optionalSubjectToEet(args);
 
       const rawItems = Array.isArray(args.items) ? args.items : [];
       if (rawItems.length === 0) {
@@ -1069,7 +1150,9 @@ async function executeMcpTool(
         issueDate,
         duzp,
         dueDate,
-        paymentMethod: docType === "sales_receipt" ? "cash" : "bank_transfer",
+        paymentMethod: receiptMethod ?? (docType === "sales_receipt" ? "cash" : "bank_transfer"),
+        paymentChannel: receiptChannel,
+        subjectToEet: receiptEet,
         constantSymbol: "0308",
         orderNumber: typeof args.orderNumber === "string" ? args.orderNumber.trim() : "",
         discountPercent: discountArg ?? contact?.defaultDiscountPercent ?? 0,
@@ -1114,6 +1197,7 @@ async function executeMcpTool(
         dueDate,
         total: result.totalMinor / 100,
         totalCzk: result.totalCzkMinor / 100,
+        ...(docType === "sales_receipt" ? await receiptEetResult(company, result.id) : {}),
         formattedTotal: formatCzk(result.totalMinor, { currency: result.currency }),
         bankAccount: bank ? bankAccountSummary(bank) : null,
         bankAccountSelection,
@@ -1175,15 +1259,9 @@ async function executeMcpTool(
         paidAt = args.paidAt;
       }
 
-      let method: (typeof PAYMENT_METHODS)[number] = "bank_transfer";
-      if (args.method !== undefined) {
-        if (typeof args.method !== "string" || !isOneOf(PAYMENT_METHODS, args.method)) {
-          throw new Error(
-            `Neplatný argument method. Povolené hodnoty: ${PAYMENT_METHODS.join(", ")}.`,
-          );
-        }
-        method = args.method;
-      }
+      const method = optionalPaymentMethod(args, "method") ?? "bank_transfer";
+      const channel = optionalPaymentChannel(args, "channel");
+      const subjectToEet = optionalSubjectToEet(args);
       if (args.note !== undefined && typeof args.note !== "string") {
         throw new Error("Argument note musí být text.");
       }
@@ -1262,15 +1340,17 @@ async function executeMcpTool(
           currency: inv.currency,
           paidAt,
           method,
+          channel,
+          subjectToEet,
           variableSymbol: inv.variableSymbol,
           note: typeof args.note === "string" ? args.note : "Zapsáno přes MCP",
           now,
         });
 
-        return { inv, paymentId: recorded.paymentId, paidMinor: recorded.paidMinor, latestPaidAt: recorded.paidAt ?? paidAt };
+        return { inv, recorded, paymentId: recorded.paymentId, paidMinor: recorded.paidMinor, latestPaidAt: recorded.paidAt ?? paidAt };
       });
 
-      const { inv, paymentId, paidMinor, latestPaidAt } = outcome;
+      const { inv, recorded, paymentId, paidMinor, latestPaidAt } = outcome;
       const derived = deriveInvoiceStatus(
         { ...inv, paidMinor, paidAt: latestPaidAt },
         today,
@@ -1287,6 +1367,10 @@ async function executeMcpTool(
         ok: true,
         paymentId,
         invoiceNumber: inv.number,
+        method,
+        channel: recorded.channel,
+        subjectToEet: recorded.subjectToEet,
+        ...(recorded.subjectToEet ? { eetNotice: EET_NOT_SENT_NOTICE } : {}),
         currency: inv.currency,
         paidAmount: paidMinor / 100,
         remainingAmount: derived.remainingMinor / 100,

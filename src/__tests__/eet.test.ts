@@ -1,0 +1,201 @@
+import crypto from "node:crypto";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { cashRegisters, cashVouchers, documentAuditEvents, payments, userPreferences, type Company } from "@/db/schema";
+import { POST as cashPost } from "@/app/api/cash/route";
+import { GET, PATCH } from "@/app/api/eet/route";
+import { DELETE as dismissNotice } from "@/app/api/eet/notice/route";
+import { PATCH as invoicePatch } from "@/app/api/invoices/[id]/route";
+import { DELETE as paymentDelete, POST as paymentPost } from "@/app/api/invoices/[id]/payments/route";
+import { buildEetCsv, hasEetRecords, loadEetRecords } from "@/lib/eet-records";
+import { localTestDbEnabled } from "./helpers/local-test-db";
+import { invoiceRow, mcp, mcpError, newCompany, OWNER, removeCompanies } from "./helpers/review-fixtures";
+
+// Příznak EET na úhradách, prodejkách a pokladních dokladech: REST, MCP, přehled a CSV.
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const auth = vi.hoisted(() => ({ company: null as unknown, extra: {} as Record<string, unknown> }));
+vi.mock("@/lib/auth", () => ({ getAuthContext: async () => ({ ...OWNER, activeCompany: auth.company, ...auth.extra }) }));
+
+const DAY = "2027-02-10";
+const request = (method: string, body?: unknown, query = "") =>
+  new Request(`http://localhost/api${query}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+const read = async (res: Promise<Response>): Promise<{ status: number; body: Json }> => {
+  const r = await res;
+  return { status: r.status, body: await r.json() };
+};
+const withId = (id: string) => ({ params: Promise.resolve({ id }) });
+const setFlag = (kind: string, id: string, subjectToEet: boolean) => read(PATCH(request("PATCH", { kind, id, subjectToEet })));
+const ITEMS = [{ description: "Servis", unitPrice: 1000 }];
+const CUSTOMER = { customerName: "Odběratel", customerStreet: "Ulice 1", customerCity: "Praha" };
+
+describe.skipIf(!localTestDbEnabled())("EET 2.0 proti izolovanému PostgreSQL", () => {
+  let company: Company;
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(`${DAY}T10:00:00Z`) });
+    company = (await newCompany()).company;
+    auth.company = company;
+    auth.extra = {};
+  });
+  afterEach(() => vi.useRealTimers());
+  afterAll(removeCompanies);
+
+  const invoice = () => mcp(company, "create_invoice", { ...CUSTOMER, items: ITEMS, action: "issue" });
+  const pay = (id: string, body: Json) => read(paymentPost(request("POST", body), withId(id)));
+  const paymentsOf = () => db.select().from(payments).where(eq(payments.companyId, company.id));
+  const auditOf = async (action: string) =>
+    (await db.select().from(documentAuditEvents).where(and(eq(documentAuditEvents.companyId, company.id), eq(documentAuditEvents.action, action))))
+      .map((a) => ({ documentId: a.documentId, detail: JSON.parse(a.detailJson) as Json }));
+
+  it("úhrada faktury dostane výchozí příznak, výslovná volba ho přepíše", async () => {
+    const inv = await invoice();
+    const cases: Array<[Json, string | null, boolean]> = [
+      [{ method: "cash" }, null, true],
+      [{ method: "card", channel: "terminal" }, "terminal", true],
+      [{ method: "card", channel: "online" }, "online", false],
+      [{ method: "bank_transfer" }, null, false],
+      [{ method: "bank_transfer", channel: "on_site" }, "on_site", true],
+      [{ method: "cash", subjectToEet: false }, null, false],
+      [{ method: "bank_transfer", subjectToEet: true }, null, true],
+    ];
+    for (const [i, [body, channel, subjectToEet]] of cases.entries()) {
+      const amountMinor = 1000 + i;
+      expect((await pay(inv.id, { ...body, amountMinor, paidAt: DAY })).status, JSON.stringify(body)).toBeLessThan(300);
+      expect((await paymentsOf()).find((p) => p.amountMinor === amountMinor)).toMatchObject({ method: body.method, channel, subjectToEet });
+    }
+    const bad = await pay(inv.id, { method: "cash", channel: "online", amountMinor: 500, paidAt: DAY });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    expect(bad.body.error).toMatch(/okolnost platby/);
+    expect(await paymentsOf()).toHaveLength(cases.length);
+  });
+
+  it("smazaná EET úhrada zůstane v auditní stopě", async () => {
+    const inv = await invoice();
+    await pay(inv.id, { method: "cash", amountMinor: 1000, paidAt: DAY });
+    const [p] = await paymentsOf();
+    const res = await read(paymentDelete(new Request(`http://localhost/api?paymentId=${p.id}`, { method: "DELETE", body: JSON.stringify({ paymentId: p.id }) }), withId(inv.id)));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await paymentsOf()).toHaveLength(0);
+    expect(await auditOf("eet_payment_removed")).toEqual([
+      { documentId: inv.id, detail: expect.objectContaining({ paymentId: p.id, amountMinor: 1000, method: "cash" }) },
+    ]);
+  });
+
+  it("MCP: record_payment a get_invoice vracejí příznak, upozornění jen u EET úhrady", async () => {
+    const inv = await invoice();
+    const cash = await mcp(company, "record_payment", { invoiceId: inv.id, amount: 100, method: "cash" });
+    expect(cash).toMatchObject({ method: "cash", channel: null, subjectToEet: true, eetNotice: expect.stringContaining("neodesílá") });
+    const online = await mcp(company, "record_payment", { invoiceId: inv.id, amount: 200, method: "card", channel: "online" });
+    expect(online).toMatchObject({ channel: "online", subjectToEet: false });
+    expect(online).not.toHaveProperty("eetNotice");
+
+    const detail = await mcp(company, "get_invoice", { id: inv.id, invoiceId: inv.id });
+    expect(detail.payments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: "cash", channel: null, subjectToEet: true }),
+      expect.objectContaining({ method: "card", channel: "online", subjectToEet: false }),
+    ]));
+    expect(await mcpError(company, "record_payment", { invoiceId: inv.id, amount: 1, channel: "pigeon" })).toMatch(/channel/);
+    expect(await mcpError(company, "record_payment", { invoiceId: inv.id, amount: 1, subjectToEet: "ano" })).toMatch(/subjectToEet/);
+    expect(await mcpError(company, "record_payment", { invoiceId: inv.id, amount: 1, method: "cash", paidAt: "2026-12-31", subjectToEet: true })).toMatch(/1\. 1\. 2027/);
+    expect(await paymentsOf()).toHaveLength(2);
+  });
+
+  it("prodejka: koncept drží jen výslovnou volbu, příznak se určí při vystavení", async () => {
+    const draft = await mcp(company, "create_invoice", { docType: "sales_receipt", items: ITEMS, ...CUSTOMER });
+    expect(draft).toMatchObject({ paymentMethod: "cash", subjectToEet: null });
+    expect(await loadEetRecords(company.id)).toEqual([]);
+    const issued = await read(invoicePatch(request("PATCH", { action: "issue" }), withId(draft.id)));
+    expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+    expect(await invoiceRow(draft.id)).toMatchObject({ status: "issued", subjectToEet: true });
+
+    const online = await mcp(company, "create_invoice", { docType: "sales_receipt", items: ITEMS, ...CUSTOMER, action: "issue", paymentMethod: "card", paymentChannel: "online" });
+    expect(online).toMatchObject({ paymentMethod: "card", paymentChannel: "online", subjectToEet: false });
+    expect(await mcp(company, "get_invoice", { invoiceId: draft.id, id: draft.id })).toMatchObject({ paymentMethod: "cash", subjectToEet: true });
+    expect(await mcpError(company, "create_invoice", { ...CUSTOMER, items: ITEMS, subjectToEet: true })).toMatch(/jen pro prodejku/);
+    expect((await loadEetRecords(company.id)).map((r) => r.id)).toEqual([draft.id]);
+  });
+
+  it("pokladní doklad: příjem ano, výdej a interní převod ne", async () => {
+    const reg = crypto.randomUUID();
+    await db.insert(cashRegisters).values({ id: reg, companyId: company.id, name: "Pokladna", createdAt: DAY });
+    const voucher = (body: Json) => read(cashPost(request("POST", { cashRegisterId: reg, amountMinor: 10_000, issuedAt: DAY, description: "x", counterpartyName: "Y", ...body })));
+    for (const body of [{ direction: "in" }, { direction: "out" }, { direction: "in", isInternalTransfer: true, counterpartyName: "" }, { direction: "in", subjectToEet: false }]) {
+      const res = await voucher(body);
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+    }
+    const rows = await db.select().from(cashVouchers).where(eq(cashVouchers.companyId, company.id));
+    expect(rows.filter((v) => v.subjectToEet)).toHaveLength(1);
+    expect(rows.find((v) => v.subjectToEet)).toMatchObject({ direction: "in", isInternalTransfer: false });
+    expect((await voucher({ direction: "in", isInternalTransfer: true, counterpartyName: "", subjectToEet: true })).status).toBe(400);
+    const internal = rows.find((v) => v.isInternalTransfer)!;
+    expect((await setFlag("cash_voucher", internal.id, true)).status).toBe(409);
+    const out = rows.find((v) => v.direction === "out")!;
+    expect((await setFlag("cash_voucher", out.id, true)).status).toBe(200);
+    expect((await loadEetRecords(company.id)).find((r) => r.id === out.id)?.amountMinor).toBe(-10_000);
+  });
+
+  it("přehled, období, CSV a ruční změna s auditem", async () => {
+    expect(await hasEetRecords(company.id)).toBe(false);
+    const inv = await invoice();
+    await pay(inv.id, { method: "cash", amountMinor: 1050, paidAt: "2027-02-01", note: "=1+1" });
+    await pay(inv.id, { method: "card", channel: "terminal", amountMinor: 2000, paidAt: DAY });
+    await pay(inv.id, { method: "bank_transfer", amountMinor: 3000, paidAt: DAY });
+    expect(await hasEetRecords(company.id)).toBe(true);
+    const all = await loadEetRecords(company.id);
+    expect(all.map((r) => [r.date, r.amountMinor, r.documentNumber])).toEqual([[DAY, 2000, inv.number], ["2027-02-01", 1050, inv.number]]);
+    expect((await read(GET(request("GET", undefined, "?from=2027-02-01&to=2027-02-01")))).body.data).toHaveLength(1);
+    expect((await GET(request("GET", undefined, "?from=2027-02-31"))).status).toBe(400);
+
+    const csv = await GET(request("GET", undefined, "?format=csv"));
+    expect(csv.headers.get("content-type")).toContain("text/csv");
+    const text = Buffer.from(await csv.arrayBuffer()).toString("utf8");
+    expect(text).toBe(buildEetCsv(all));
+    expect(text.startsWith("\uFEFFDatum platby;")).toBe(true);
+    expect(text).toContain("10,50");
+    expect(text).toContain("Kartou na terminálu");
+    expect(text).toContain("'=1+1");
+
+    const card = all[0];
+    expect((await setFlag("payment", card.id, false)).status).toBe(200);
+    expect((await setFlag("payment", card.id, false)).status).toBe(200);
+    expect((await loadEetRecords(company.id)).map((r) => r.id)).toEqual([all[1].id]);
+    expect(await auditOf("eet_changed")).toEqual([{ documentId: inv.id, detail: { from: true, to: false, paymentId: card.id } }]);
+  });
+
+  it("neposouzená úhrada zůstane mimo přehled a cizí firma ani účetní ji nezmění", async () => {
+    const inv = await invoice();
+    await pay(inv.id, { method: "cash", amountMinor: 1000, paidAt: DAY });
+    const [p] = await paymentsOf();
+    await db.update(payments).set({ subjectToEet: null }).where(eq(payments.id, p.id));
+    expect(await loadEetRecords(company.id)).toEqual([]);
+
+    auth.company = (await newCompany()).company;
+    expect((await setFlag("payment", p.id, true)).status).toBe(404);
+    auth.company = company;
+    auth.extra = { role: "accountant" };
+    expect((await setFlag("payment", p.id, true)).status).toBe(403);
+    auth.extra = {};
+    expect((await paymentsOf())[0].subjectToEet).toBeNull();
+    expect((await setFlag("payment", p.id, true)).status).toBe(200);
+
+    await db.update(payments).set({ paidAt: "2026-12-31", subjectToEet: false }).where(eq(payments.id, p.id));
+    expect((await setFlag("payment", p.id, true)).body.error).toMatch(/1\. 1\. 2027/);
+  });
+
+  it("skrytí upozornění se uloží uživateli, při impersonaci ne", async () => {
+    const userId = `eet-${crypto.randomUUID()}`;
+    const load = async () => (await db.select().from(userPreferences).where(eq(userPreferences.userId, userId)))[0];
+    try {
+      auth.extra = { userId, impersonating: true };
+      expect((await dismissNotice()).status).toBe(403);
+      expect(await load()).toBeUndefined();
+      auth.extra = { userId };
+      expect((await dismissNotice()).status).toBe(200);
+      expect((await load())?.eetNoticeDismissedAt).toBe(new Date().toISOString());
+    } finally {
+      await db.delete(userPreferences).where(eq(userPreferences.userId, userId));
+    }
+  });
+});

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { PAYMENT_CHANNELS } from "@/lib/domain/eet";
 import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
 import { isSupportedCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import { db } from "@/db";
@@ -87,6 +88,9 @@ const createInvoiceSchema = z.object({
   duzp: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).default("bank_transfer"),
+  /** Prodejka: okolnost platby a příznak EET (null = výchozí podle způsobu úhrady). */
+  paymentChannel: z.enum(PAYMENT_CHANNELS).nullable().optional(),
+  subjectToEet: z.boolean().nullable().optional(),
   bankAccountId: z.string().optional().nullable(),
   bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).optional().nullable(),
   bankAccountNumber: z.string().trim().optional().default(""),
@@ -243,6 +247,8 @@ export async function POST(req: Request) {
       duzp: input.duzp,
       dueDate: input.dueDate,
       paymentMethod: input.paymentMethod,
+      paymentChannel: input.paymentChannel,
+      subjectToEet: input.subjectToEet,
       bankAccountId: input.bankAccountId,
       bankAccountSource: input.bankAccountSource,
       bankAccountNumber: input.bankAccountNumber,

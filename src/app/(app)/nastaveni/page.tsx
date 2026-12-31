@@ -24,7 +24,7 @@ export default async function SettingsPage({
   if (!ctx) return null;
 
   const sp = await searchParams;
-  const allowedTabs = ["company", "bank", "sequences", "export", "companies", "mcp"] as const;
+  const allowedTabs = ["company", "bank", "sequences", "export", "companies", "eet", "mcp"] as const;
   const initialTab = allowedTabs.includes(sp.tab as (typeof allowedTabs)[number])
     ? (sp.tab as (typeof allowedTabs)[number])
     : "company";

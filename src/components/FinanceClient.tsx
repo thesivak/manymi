@@ -34,6 +34,15 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { EetField, EetToggle } from "@/components/Eet";
+import { EetRecordsPanel } from "@/components/EetRecordsPanel";
+import {
+  defaultVoucherSubjectToEet,
+  EET_CANCELLED_HINT,
+  isEetInForce,
+  paymentMethodLabel,
+  type EetRecord,
+} from "@/lib/domain/eet";
 import type { LinkablePayment, suggestBankMatch } from "@/lib/domain/bank-matching";
 import type { BankAccount, BankTransaction, CashVoucher, Payment, bankAuditEvents } from "@/db/schema";
 
@@ -65,6 +74,8 @@ export function FinanceClient({
   vouchers,
   payments,
   canRecordInternalTransfer = false,
+  eetRecords = [],
+  initialTab = "bank",
 }: {
   transactions: BankTransaction[];
   accounts: BankAccount[];
@@ -78,10 +89,13 @@ export function FinanceClient({
   vouchers: CashVoucher[];
   payments: Payment[];
   canRecordInternalTransfer?: boolean;
+  /** Úhrady, prodejky a pokladní doklady označené jako podléhající EET. */
+  eetRecords?: EetRecord[];
+  initialTab?: "bank" | "cash" | "payments" | "eet";
 }) {
   const router = useRouter();
   const confirm = useConfirm();
-  const [tab, setTab] = useState<"bank" | "cash" | "payments">("bank");
+  const [tab, setTab] = useState(initialTab);
   const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const [voucherError, setVoucherError] = useState("");
@@ -111,6 +125,15 @@ export function FinanceClient({
     issuedAt: todayIso(),
     isInternalTransfer: false,
   });
+  /** Ruční volba „podléhá EET“ u nového pokladního dokladu; null = výchozí. */
+  const [voucherEet, setVoucherEet] = useState<boolean | null>(null);
+  const voucherSubjectToEet =
+    voucherEet ??
+    defaultVoucherSubjectToEet({
+      direction: voucherForm.direction,
+      isInternalTransfer: voucherForm.isInternalTransfer,
+      date: voucherForm.issuedAt,
+    });
 
   /** Bankovní akce (párování / zrušení párování): při chybě zobrazí hlášku z API. */
   async function runBankAction(payload: Record<string, unknown>, successMsg: string) {
@@ -236,6 +259,7 @@ export function FinanceClient({
           description: voucherForm.description,
           issuedAt: voucherForm.issuedAt,
           isInternalTransfer: canRecordInternalTransfer && voucherForm.isInternalTransfer,
+          subjectToEet: !voucherForm.isInternalTransfer && isEetInForce(voucherForm.issuedAt) && voucherSubjectToEet,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -247,6 +271,7 @@ export function FinanceClient({
           description: "",
           isInternalTransfer: false,
         }));
+        setVoucherEet(null);
         toast.success(`Pokladní doklad ${json.number} byl vystaven.`);
         router.refresh();
       } else {
@@ -350,6 +375,9 @@ export function FinanceClient({
             <TabsTrigger value="payments">
               Všechny úhrady{" "}
               <span className="text-xs text-muted-foreground num">{payments.length}</span>
+            </TabsTrigger>
+            <TabsTrigger value="eet">
+              EET <span className="text-xs text-muted-foreground num">{eetRecords.length}</span>
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -708,9 +736,10 @@ export function FinanceClient({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <Select
                     value={voucherForm.direction}
-                    onValueChange={(v) =>
-                      setVoucherForm((p) => ({ ...p, direction: v as "in" | "out" }))
-                    }
+                    onValueChange={(v) => {
+                      setVoucherForm((p) => ({ ...p, direction: v as "in" | "out" }));
+                      setVoucherEet(null);
+                    }}
                   >
                     <SelectTrigger aria-label="Typ pokladního dokladu">
                       <SelectValue />
@@ -766,6 +795,15 @@ export function FinanceClient({
                     Interní převod banka ↔ pokladna (nepodléhá limitu 270 000 Kč)
                   </label>
                 )}
+                {!voucherForm.isInternalTransfer && (
+                  <EetField
+                    id="voucher-eet"
+                    checked={voucherSubjectToEet}
+                    date={voucherForm.issuedAt}
+                    onChange={setVoucherEet}
+                    hint="Pokud jste stejnou hotovost už zapsali jako úhradu faktury nebo prodejku, tady EET vypněte, ať se tržba neeviduje dvakrát."
+                  />
+                )}
                 {voucherError && (
                   <Alert role="alert" variant="destructive">
                     <AlertDescription>{voucherError}</AlertDescription>
@@ -785,6 +823,7 @@ export function FinanceClient({
                 <TableHead>Datum</TableHead>
                 <TableHead>Směr</TableHead>
                 <TableHead>Popis / Protistrana</TableHead>
+                <TableHead>EET</TableHead>
                 <TableHead className="text-right">Částka</TableHead>
                 <TableHead className="text-right">Akce</TableHead>
               </TableRow>
@@ -792,7 +831,7 @@ export function FinanceClient({
             <TableBody>
               {vouchers.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground">
+                  <TableCell colSpan={7} className="text-muted-foreground">
                     Zatím nejsou vystaveny žádné pokladní doklady.
                   </TableCell>
                 </TableRow>
@@ -819,6 +858,13 @@ export function FinanceClient({
                         <span className="block text-xs text-muted-foreground">
                           {v.counterpartyName}
                         </span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {v.isInternalTransfer ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <EetToggle kind="cash_voucher" id={v.id} value={v.subjectToEet} date={v.issuedAt} label={`doklad ${v.number}`} />
                       )}
                     </TableCell>
                     <TableCell className="text-right font-bold num">
@@ -855,14 +901,16 @@ export function FinanceClient({
               <TableHead>Datum</TableHead>
               <TableHead>Směr</TableHead>
               <TableHead>VS</TableHead>
+              <TableHead>Způsob</TableHead>
               <TableHead>Poznámka</TableHead>
+              <TableHead>EET</TableHead>
               <TableHead className="text-right">Částka</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {payments.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="text-muted-foreground">
+                <TableCell colSpan={7} className="text-muted-foreground">
                   Zatím nebyly zaznamenány žádné úhrady.
                 </TableCell>
               </TableRow>
@@ -876,7 +924,15 @@ export function FinanceClient({
                     </Badge>
                   </TableCell>
                   <TableCell className="num">{p.variableSymbol || "—"}</TableCell>
+                  <TableCell>{paymentMethodLabel(p.method, p.channel)}</TableCell>
                   <TableCell className="text-muted-foreground">{p.note || "Úhrada"}</TableCell>
+                  <TableCell>
+                    {p.purchaseId || !p.originInvoiceId ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : (
+                      <EetToggle kind="payment" id={p.id} value={p.subjectToEet} date={p.paidAt} label={`úhrada ${formatDateCz(p.paidAt)}`} />
+                    )}
+                  </TableCell>
                   <TableCell className="text-right font-bold num">
                     {p.direction === "in" ? "+" : "−"}
                     {formatCzk(p.amountMinor, { currency: p.currency })}
@@ -887,6 +943,8 @@ export function FinanceClient({
           </TableBody>
         </Table>
       )}
+
+      {tab === "eet" && <EetRecordsPanel records={eetRecords} />}
 
       <Dialog open={stornoTarget !== null} onOpenChange={(open) => !open && setStornoTarget(null)}>
         <DialogContent>
@@ -899,7 +957,10 @@ export function FinanceClient({
           >
             <DialogHeader>
               <DialogTitle>Stornovat pokladní doklad {stornoTarget?.number}?</DialogTitle>
-              <DialogDescription>Důvod storna je povinný dle § 35 ZoÚ.</DialogDescription>
+              <DialogDescription>
+                Důvod storna je povinný dle § 35 ZoÚ.
+                {stornoTarget?.subjectToEet ? ` ${EET_CANCELLED_HINT}` : ""}
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-1.5">
               <Label htmlFor="voucher-storno-reason">Důvod storna</Label>
