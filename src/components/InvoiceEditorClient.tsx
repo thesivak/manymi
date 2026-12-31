@@ -58,6 +58,7 @@ import {
   contactAccountCurrency,
   type StoredBankAccountSource,
 } from "@/lib/domain/bank-account-choice";
+import { INVOICE_FORM_VERSION } from "@/lib/invoice-form-version";
 import { resolveContact, sameIdentifiers, sameName, samePartyIdentity, type PartyIdentity } from "@/lib/domain/contact-identity";
 import { currencyOptions, resolveDocumentCurrency } from "@/lib/domain/currencies";
 import {
@@ -1093,6 +1094,7 @@ export function InvoiceEditorClient({
           ? { expectedAmounts: confirmed ?? headerAmounts(totals) }
           : {}),
         ...(mode === "edit" && loadedUpdatedAt ? { expectedUpdatedAt: loadedUpdatedAt } : {}),
+        formVersion: INVOICE_FORM_VERSION,
         docType,
         idempotencyKey: requestIdempotencyKey,
         sequenceId: sequenceId || null,

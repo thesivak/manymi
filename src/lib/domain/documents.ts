@@ -1107,8 +1107,8 @@ async function assertAutomaticPreferences(params: {
 }
 
 /** Adresář firmy pro kontrolu, že doklad a navázaný kontakt popisují stejný subjekt. */
-async function loadContactDirectory(companyId: string): Promise<DirectoryContact[]> {
-  return db
+async function loadContactDirectory(companyId: string, conn: typeof db | DbTransaction = db): Promise<DirectoryContact[]> {
+  return conn
     .select({
       id: contacts.id,
       name: contacts.name,
@@ -1120,6 +1120,39 @@ async function loadContactDirectory(companyId: string): Promise<DirectoryContact
     })
     .from(contacts)
     .where(eq(contacts.companyId, companyId));
+}
+
+/**
+ * Založí nového odběratele z vystavovaného dokladu a vrátí jeho id. Souběžná vystavení téže firmy se
+ * serializují a adresář se pod zámkem načte znovu: kontakt, který mezitím založil jiný doklad, se použije.
+ * Null = doklad zůstane bez vazby (víc možných kontaktů, nebo jen stejný název bez IČO a DIČ).
+ * Volat před přidělením čísla, aby pořadí zámků (kontakty, potom číselná řada) bylo všude stejné.
+ */
+async function saveNewContact(
+  tx: DbTransaction,
+  p: { companyId: string; party: CustomerSnapshotInput; now: string },
+): Promise<string | null> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`contacts:${p.companyId}`}, 0))`);
+  const directory = await loadContactDirectory(p.companyId, tx);
+  const match = resolveContact(directory, p.party);
+  if (match.kind === "match") return match.contact.id;
+  if (match.kind !== "none") return null;
+  if (!p.party.ico && !p.party.dic && directory.some((c) => sameName(c.name, p.party.name))) return null;
+  return insertContact(tx, {
+    companyId: p.companyId,
+    now: p.now,
+    party: {
+      name: p.party.name,
+      ico: p.party.ico ?? "",
+      dic: p.party.dic ?? "",
+      vatPayer: Boolean(p.party.vatPayer),
+      street: p.party.street ?? "",
+      city: p.party.city ?? "",
+      zip: p.party.zip ?? "",
+      country: p.party.country || "Česká republika",
+      email: p.party.email ?? "",
+    },
+  });
 }
 
 /**
@@ -2260,7 +2293,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
       // Kontakt: při vystavení volitelně založit do adresáře
       const contactId =
         createsContact && customerSnapshot.name
-          ? await insertContact(tx, { companyId: company.id, party: customerSnapshot, now })
+          ? await saveNewContact(tx, { companyId: company.id, party: customerSnapshot, now })
           : linkedContactId;
 
       // Číslo dokladu: koncept nespotřebovává řadu; vystavení přiděluje atomicky.
@@ -4971,15 +5004,14 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     }
   }
 
-  // Nový odběratel se do adresáře zakládá až při vystavení (viz createOrIssueDocument). Bez IČO a DIČ
-  // jen když v něm není nikdo stejného názvu.
-  let createsContact = false;
-  if (input.action === "issue" && input.saveContact && !nextContactId && nextCustomer.name) {
-    const directory = await loadContactDirectory(company.id);
-    createsContact =
-      resolveContact(directory, nextCustomer).kind === "none" &&
-      (Boolean(nextCustomer.ico || nextCustomer.dic) || !directory.some((c) => sameName(c.name, nextCustomer.name)));
-  }
+  // Nový odběratel se do adresáře zakládá až při vystavení (viz createOrIssueDocument). Doklad uložený
+  // bez vazby na kontakt, který v adresáři už je, bez ní zůstane.
+  const createsContact =
+    input.action === "issue" &&
+    Boolean(input.saveContact) &&
+    !nextContactId &&
+    Boolean(nextCustomer.name) &&
+    resolveContact(await loadContactDirectory(company.id), nextCustomer).kind === "none";
 
   const { vatStatus, vatRegime, vatMode } = resolveEffectiveRegime(
     company,
@@ -5785,6 +5817,10 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         }
       }
 
+      const savedContactId = createsContact
+        ? await saveNewContact(tx, { companyId: company.id, party: nextCustomer, now })
+        : nextContactId;
+
       let nextNumber = locked.number;
       let nextSeqId = input.sequenceId !== undefined ? input.sequenceId : locked.sequenceId;
 
@@ -5885,19 +5921,6 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         nextNoteBefore = input.noteBefore ?? locked.noteBefore;
         nextSettlementNote = null;
       }
-      const savedContactId = createsContact
-        ? await insertContact(tx, { companyId: company.id, party: {
-              name: nextCustomer.name,
-              ico: nextCustomer.ico ?? "",
-              dic: nextCustomer.dic ?? "",
-              vatPayer: Boolean(nextCustomer.vatPayer),
-              street: nextCustomer.street ?? "",
-              city: nextCustomer.city ?? "",
-              zip: nextCustomer.zip ?? "",
-              country: nextCustomer.country || "Česká republika",
-              email: nextCustomer.email ?? "",
-            }, now })
-        : nextContactId;
       const nextKs = input.constantSymbol ?? existing.constantSymbol;
       const nextSs = input.specificSymbol ?? existing.specificSymbol;
 

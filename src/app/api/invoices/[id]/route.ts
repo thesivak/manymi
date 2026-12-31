@@ -21,6 +21,7 @@ import {
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import type { PriceType, VatMode } from "@/lib/domain/money";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
+import { isOutdatedInvoiceForm, OUTDATED_FORM } from "@/lib/invoice-form-version";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const vatRegimeEnum = z.enum([
@@ -67,7 +68,7 @@ const patchSchema = z.object({
     .optional()
     .default("update"),
   reason: z.string().trim().optional(),
-  /** `updatedAt` dokladu, ze kterého editor vychází; jiná uložená revize = 409. */
+  /** `updatedAt` dokladu, ze kterého editor vychází (pro celý formulář povinné); jiná uložená revize = 409. */
   expectedUpdatedAt: z.string().trim().min(1).optional(),
   /** Celková částka, se kterou uživatel potvrdil přepočet konceptu při vystavení (viz 409 `amounts_confirmation_required`). */
   confirmRecalculatedTotalMinor: z.number().int().optional(),
@@ -236,6 +237,7 @@ export async function PATCH(
   }
 
   const body = await req.json().catch(() => null);
+  if (isOutdatedInvoiceForm(body, "update")) return NextResponse.json(OUTDATED_FORM, { status: 409 });
   const parsed = patchSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(

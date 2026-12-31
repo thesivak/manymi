@@ -1,3 +1,4 @@
+import { INVOICE_FORM_VERSION } from "@/lib/invoice-form-version";
 import crypto from "node:crypto";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -229,7 +230,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, třetí kolo, proti izolo
   const editorPayload = (props: InvoiceEditorProps) => {
     const d = props.initialData;
     return {
-      expectedUpdatedAt: props.updatedAt, contactId: d.contactId || null, customer: d.customer, issueDate: d.issueDate, duzp: d.duzp, dueDate: d.dueDate,
+      formVersion: INVOICE_FORM_VERSION, expectedUpdatedAt: props.updatedAt, contactId: d.contactId || null, customer: d.customer, issueDate: d.issueDate, duzp: d.duzp, dueDate: d.dueDate,
       paymentMethod: d.paymentMethod, bankAccountId: d.bankAccountId || null, bankAccountSource: d.bankExplicit ? "explicit" : d.bankAccountSource,
       bankAccountNumber: d.bankAccountNumber, bankIban: d.bankIban, bankSwift: d.bankSwift, currency: d.currency, exchangeRate: String(d.exchangeRate),
       exchangeRateAmount: d.exchangeRateAmount, exchangeRateSource: d.currency === "CZK" ? "czk" : "manual", discountPercent: d.discountPercent,
@@ -338,7 +339,7 @@ describe.skipIf(!localTestDbEnabled())("review PR #44, třetí kolo, proti izolo
     expect(page.props.initialData).toMatchObject({ contactId: id, currency: "EUR", bankAccountId: acc.eur });
 
     // Klient kontakt nenašel (starý seznam) a poslal automatické hodnoty firmy: server je neuloží potichu.
-    const body = { action: "draft", ...dates, contactId: null, saveContact: true, customer, items: restItems, currency: "CZK", bankAccountId: acc.czk };
+    const body = { action: "draft", ...dates, contactId: null, formVersion: INVOICE_FORM_VERSION, saveContact: true, customer, items: restItems, currency: "CZK", bankAccountId: acc.czk };
     const auto = await post({ ...body, currencySource: "auto", bankAccountSource: "default" });
     expect(auto.status).toBe(409);
     expect(auto.body.error).toMatch(/měna EUR a účet 2217426263\/0800/);

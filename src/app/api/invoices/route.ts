@@ -10,6 +10,7 @@ import { createOrIssueDocument, DocumentDomainError } from "@/lib/domain/documen
 import { deriveInvoiceStatus } from "@/lib/domain/invoice-status";
 import type { PriceType, SalesDocType, VatMode } from "@/lib/domain/money";
 import type { LineTaxCategory, VatRegime } from "@/lib/domain/tax";
+import { isOutdatedInvoiceForm, OUTDATED_FORM } from "@/lib/invoice-form-version";
 import { requireWriteAccess } from "@/lib/permissions";
 
 const vatRegimeEnum = z.enum([
@@ -192,6 +193,7 @@ export async function POST(req: Request) {
   if (forbidden) return forbidden;
 
   const body = await req.json().catch(() => null);
+  if (isOutdatedInvoiceForm(body, "create")) return NextResponse.json(OUTDATED_FORM, { status: 409 });
   const parsed = createInvoiceSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -203,8 +205,8 @@ export async function POST(req: Request) {
   const input = parsed.data;
   const headerIdemKey = req.headers.get("idempotency-key")?.trim().slice(0, 128) || null;
   const effectiveIdempotencyKey = input.idempotencyKey?.trim() || headerIdemKey;
-  // Editor starší verze (otevřený přes nasazení) zobrazené částky neposílá a větu o vyúčtování má v úvodním
-  // textu: doklad by nesl dvě různé částky zálohy.
+  // Vyúčtování bez zobrazených částek (API, starší klient) může mít větu o vyúčtování v úvodním textu:
+  // doklad by nesl dvě různé částky zálohy.
   if (input.docType === "invoice" && input.relatedDocumentId && !input.expectedAmounts) {
     const [settled] = await db
       .select({ id: invoices.id })
