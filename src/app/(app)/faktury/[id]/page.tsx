@@ -34,6 +34,7 @@ import {
   type LineTaxCategory,
   type VatRegime,
 } from "@/lib/domain/tax";
+import { effectiveBankAccountSource, findAccountForSnapshot } from "@/lib/domain/bank-account-choice";
 import { InvoiceEditorClient } from "@/components/InvoiceEditorClient";
 import { InvoiceDetailClient } from "@/components/InvoiceDetailClient";
 import { effectiveQuoteStatus } from "@/lib/pdf/invoice-pdf-loader";
@@ -232,10 +233,19 @@ export default async function InvoiceDetailPage({
         : Promise.resolve([]),
     ]);
     const dedTaxDocById = new Map(dedTaxDocRows.map((r) => [r.id, r]));
+    const currentBankAccount = findAccountForSnapshot(bankRows, bank);
+    const linkedContact = inv.contactId ? contactRows.find((c) => c.id === inv.contactId) : undefined;
+    const bankSource = effectiveBankAccountSource(bankRows, {
+      stored: inv.bankAccountSource,
+      currentAccountId: currentBankAccount?.id,
+      currency: inv.currency,
+      contactDefaultBankAccountId: linkedContact?.defaultBankAccountId,
+    });
 
     return (
       <InvoiceEditorClient
         mode="edit"
+        companyDefaultCurrency={ctx.activeCompany.defaultCurrency || "CZK"}
         invoiceId={inv.id}
         supplier={supplier}
         contacts={contactRows}
@@ -273,8 +283,10 @@ export default async function InvoiceDetailPage({
           dueDays: Math.max(0, daysBetweenIso(inv.issueDate, inv.dueDate)),
           dueDate: inv.dueDate,
           paymentMethod: inv.paymentMethod as "bank_transfer" | "cash" | "card",
-          bankAccountId:
-            bankRows.find((b) => b.accountNumber === bank.accountNumber)?.id ?? "",
+          bankAccountId: currentBankAccount?.id ?? "",
+          // Účet zvolený automaticky se po změně měny / odběratele vybere znovu, výslovný zůstane.
+          bankExplicit: bankSource === "explicit",
+          bankAccountSource: bankSource,
           bankAccountNumber: bank.accountNumber ?? "",
           bankIban: bank.iban ?? "",
           bankSwift: bank.swift ?? "",

@@ -5,16 +5,25 @@ import { addDaysIso, isRealIsoDate } from "@/lib/domain/czech";
 import { updateOrIssueDraft } from "@/lib/domain/documents";
 import { formatCzk, resolveStoredCzkMinor, type PriceType, type SalesDocType } from "@/lib/domain/money";
 import type { LineTaxCategory } from "@/lib/domain/tax";
-import { normalizeCurrencyCode } from "@/lib/domain/bank-account-choice";
+import {
+  accountCurrency,
+  chooseDocumentBankAccount,
+  effectiveBankAccountSource,
+  findAccountForSnapshot,
+  formattedAccountNumber,
+  type StoredBankAccountSource,
+} from "@/lib/domain/bank-account-choice";
+import { normalizeCurrencyCode, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import {
   BANK_ACCOUNT_ARG_DESCRIPTION,
   BANK_ACCOUNT_PRIORITY_TEXT,
   bankAccountSummary,
+  findCompanyBankAccount,
+  loadCompanyBankAccounts,
   optionalBankAccountArg,
-  resolveDocumentBankAccount,
   type BankAccountSelection,
 } from "./bank-accounts";
-import type { McpToolDef } from "./server";
+import type { McpToolContext, McpToolDef } from "./server";
 
 const DOC_TYPES = [
   "invoice",
@@ -34,19 +43,31 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
   description:
     "Upraví KONCEPT vydaného dokladu (faktura, záloha, nabídka, prodejka, dobropis…). Vystavené ani stornované doklady upravit nejde (chyba; oprava = opravný doklad v aplikaci). " +
     "Doklad se určí podle invoiceId, nebo number (+ docType). Mění se jen zadaná pole, ostatní zůstávají: " +
-    "currency (ISO 4217; kurz ČNB k DUZP se načte znovu, ceny položek zůstanou číselně stejné, jen v nové měně; bez bankAccount se účet vybere znovu v pořadí " +
+    "currency (CZK nebo měna kurzovního lístku ČNB; kurz ČNB k DUZP se načte znovu, ceny položek zůstanou číselně stejné, jen v nové měně; " +
+    "účet vybraný automaticky se vybere znovu v pořadí " +
     BANK_ACCOUNT_PRIORITY_TEXT +
-    "), bankAccount (id / číslo účtu / IBAN účtu firmy, viz list_bank_accounts), variableSymbol (max. 10 číslic, prázdný = při vystavení se odvodí z čísla), constantSymbol (max. 4 číslice), specificSymbol (max. 10 číslic), " +
+    ", účet zvolený výslovně (v aplikaci nebo přes bankAccount) zůstane, dokud ho nezměníte), " +
+    "bankAccount (id / číslo účtu / IBAN účtu firmy, viz list_bank_accounts), variableSymbol (max. 10 číslic, prázdný = při vystavení se odvodí z čísla; " +
+    "u EUR se QR platba tvoří podle EPC/SEPA, které pole pro VS nemá, proto obsahuje číslo dokladu v textu platby), constantSymbol (max. 4 číslice), specificSymbol (max. 10 číslic), " +
     "orderNumber, noteBefore, noteAfter, internalNote, dueDate (YYYY-MM-DD) nebo dueDays (od data vystavení), discountPercent, showQr " +
-    "a items: úpravy existujících položek podle index (0 = první, pořadí jako v get_invoice) — description, quantity, unit, unitPrice (v měně dokladu). " +
-    "Součty, DPH, přepočet do Kč a QR platba se přepočítají stejnou logikou jako při uložení konceptu v aplikaci. Doklad zůstane konceptem (nic se nevystaví ani neodešle).",
+    "a items: úpravy existujících položek podle id (z get_invoice, doporučeno) nebo index (0 = první) — description, quantity, unit, unitPrice (v měně dokladu). " +
+    "Volitelné expectedUpdatedAt (z get_invoice) odmítne úpravu, pokud se koncept mezitím změnil. " +
+    "Úprava bez změny měny a DUZP ponechá uložený kurz. Součty, DPH, přepočet do Kč a QR platba se přepočítají stejnou logikou jako při uložení konceptu v aplikaci; " +
+    "změna se zapíše do auditní stopy dokladu (včetně původních a nových platebních údajů a ID API klíče). Doklad zůstane konceptem (nic se nevystaví ani neodešle).",
   inputSchema: {
     type: "object",
     properties: {
       invoiceId: { type: "string", description: "ID konceptu (z list_invoices / get_invoice / create_invoice)." },
       number: { type: "string", description: "Číslo konceptu (např. KONCEPT-F404D1AB)." },
       docType: { type: "string", enum: [...DOC_TYPES], description: "Volitelný typ dokladu pro vyhledání podle čísla." },
-      currency: { type: "string", description: "Nová měna dokladu (ISO 4217, např. EUR). Přepočte kurz, součty a QR." },
+      expectedUpdatedAt: {
+        type: "string",
+        description: "updatedAt konceptu z get_invoice; když se koncept mezitím změnil, úprava se odmítne.",
+      },
+      currency: {
+        type: "string",
+        description: "Nová měna dokladu (CZK nebo měna kurzovního lístku ČNB, např. EUR). Přepočte kurz, součty a QR.",
+      },
       bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
       variableSymbol: { type: "string", description: "Variabilní symbol, 0–10 číslic." },
       constantSymbol: { type: "string", description: "Konstantní symbol, 0–4 číslice." },
@@ -65,9 +86,9 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
         description: "Úpravy existujících položek. Neuvedené položky ani pole se nemění.",
         items: {
           type: "object",
-          required: ["index"],
           properties: {
-            index: { type: "integer", minimum: 0, description: "Pořadí položky od 0 (jako v get_invoice)." },
+            id: { type: "string", description: "ID položky z get_invoice (stabilní, doporučeno)." },
+            index: { type: "integer", minimum: 0, description: "Pořadí položky od 0 (jako v get_invoice), místo id." },
             description: { type: "string" },
             quantity: { type: "number", description: "Množství (nenulové)." },
             unit: { type: "string", description: "Měrná jednotka (ks, hod, den…)." },
@@ -81,7 +102,7 @@ export const UPDATE_INVOICE_DRAFT_TOOL: McpToolDef = {
   },
 };
 
-const LOOKUP_KEYS = ["invoiceId", "number", "docType"] as const;
+const LOOKUP_KEYS = ["invoiceId", "number", "docType", "expectedUpdatedAt"] as const;
 const CHANGE_KEYS = [
   "currency",
   "bankAccount",
@@ -98,7 +119,7 @@ const CHANGE_KEYS = [
   "showQr",
   "items",
 ] as const;
-const ITEM_KEYS = new Set(["index", "description", "quantity", "unit", "unitPrice"]);
+const ITEM_KEYS = new Set(["id", "index", "description", "quantity", "unit", "unitPrice"]);
 
 function text(args: Record<string, unknown>, key: string, max: number): string | undefined {
   const v = args[key];
@@ -120,7 +141,7 @@ function digits(args: Record<string, unknown>, key: string, maxDigits: number): 
 }
 
 interface ItemPatch {
-  index: number;
+  ref: { id: string } | { index: number };
   description?: string;
   quantityMilli?: number;
   unit?: string;
@@ -132,7 +153,7 @@ function parseItemPatches(raw: unknown): ItemPatch[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new Error("Argument items musí být neprázdné pole úprav položek ({ index, … }).");
   }
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   return raw.map((entry, n) => {
     const label = `items[${n}]`;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`${label} musí být objekt.`);
@@ -141,12 +162,23 @@ function parseItemPatches(raw: unknown): ItemPatch[] | undefined {
     if (unknown.length > 0) {
       throw new Error(`${label}: neznámé pole ${unknown.join(", ")}. Povolené: ${[...ITEM_KEYS].join(", ")}.`);
     }
-    if (typeof it.index !== "number" || !Number.isInteger(it.index) || it.index < 0) {
-      throw new Error(`${label}: index musí být celé číslo od 0.`);
+    if ((it.id !== undefined) === (it.index !== undefined)) {
+      throw new Error(`${label}: zadejte právě jedno z id (doporučeno) nebo index.`);
     }
-    if (seen.has(it.index)) throw new Error(`${label}: položka s index ${it.index} je zadaná vícekrát.`);
-    seen.add(it.index);
-    const patch: ItemPatch = { index: it.index };
+    let ref: ItemPatch["ref"];
+    if (it.id !== undefined) {
+      if (typeof it.id !== "string" || !it.id.trim()) throw new Error(`${label}: id musí být neprázdný text.`);
+      ref = { id: it.id.trim() };
+    } else {
+      if (typeof it.index !== "number" || !Number.isInteger(it.index) || it.index < 0) {
+        throw new Error(`${label}: index musí být celé číslo od 0.`);
+      }
+      ref = { index: it.index };
+    }
+    const key = "id" in ref ? `id:${ref.id}` : `index:${ref.index}`;
+    if (seen.has(key)) throw new Error(`${label}: stejná položka je zadaná vícekrát.`);
+    seen.add(key);
+    const patch: ItemPatch = { ref };
     if (it.description !== undefined) {
       if (typeof it.description !== "string" || !it.description.trim()) {
         throw new Error(`${label}: description musí být neprázdný text.`);
@@ -223,7 +255,11 @@ async function findDocument(company: Pick<Company, "id">, args: Record<string, u
   return matches[0]!;
 }
 
-export async function updateInvoiceDraft(company: Company, args: Record<string, unknown>) {
+export async function updateInvoiceDraft(
+  company: Company,
+  args: Record<string, unknown>,
+  context: McpToolContext = {},
+) {
   const allowed = new Set<string>([...LOOKUP_KEYS, ...CHANGE_KEYS]);
   const unknown = Object.keys(args).filter((k) => !allowed.has(k));
   if (unknown.length > 0) {
@@ -235,8 +271,11 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
   let currencyArg: string | undefined;
   if (args.currency !== undefined) {
     const cur = typeof args.currency === "string" ? normalizeCurrencyCode(args.currency) : null;
-    if (!cur) throw new Error("Argument currency musí být třípísmenný kód ISO 4217 (např. CZK, EUR).");
+    if (!cur) throw new Error(unsupportedCurrencyMessage(typeof args.currency === "string" ? args.currency : ""));
     currencyArg = cur;
+  }
+  if (args.expectedUpdatedAt !== undefined && (typeof args.expectedUpdatedAt !== "string" || !args.expectedUpdatedAt.trim())) {
+    throw new Error("Argument expectedUpdatedAt musí být neprázdný text (updatedAt z get_invoice).");
   }
   const variableSymbol = digits(args, "variableSymbol", 10);
   const constantSymbol = digits(args, "constantSymbol", 4);
@@ -282,6 +321,11 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
       `Doklad ${existing.number} je ${state} (status ${existing.status}), upravit lze jen koncept. Vystavený doklad se opravuje opravným daňovým dokladem (dobropis / vrubopis) v aplikaci.`,
     );
   }
+  if (typeof args.expectedUpdatedAt === "string" && args.expectedUpdatedAt.trim() !== existing.updatedAt) {
+    throw new Error(
+      `Koncept ${existing.number} se mezitím změnil (updatedAt ${existing.updatedAt}). Načtěte ho znovu přes get_invoice a úpravu zopakujte.`,
+    );
+  }
 
   const currentCurrency = existing.currency.trim().toUpperCase();
   const currencyChanged = currencyArg !== undefined && currencyArg !== currentCurrency;
@@ -291,27 +335,54 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
     );
   }
 
-  // Účet: výslovný bankAccount; při změně měny bez něj nový výběr (výchozí odběratele > měna > výchozí).
+  // Účet: výslovný bankAccount vyhrává. Při změně měny bez něj se znovu vybere jen účet zvolený
+  // automaticky (stejné pravidlo jako editor v aplikaci); výslovně zvolený účet zůstává.
   let bankAccountId: string | undefined;
+  let bankAccountSource: StoredBankAccountSource | undefined;
   let chosenBank: ReturnType<typeof bankAccountSummary> | undefined;
-  let bankAccountSelection: BankAccountSelection | undefined;
-  if (bankRef !== undefined || currencyChanged) {
+  let bankAccountSelection: BankAccountSelection | "kept" | undefined;
+  const warnings: string[] = [];
+  if (bankRef !== undefined) {
+    const account = await findCompanyBankAccount(company, bankRef);
+    bankAccountId = account.id;
+    bankAccountSource = "explicit";
+    bankAccountSelection = "explicit";
+    chosenBank = bankAccountSummary(account);
+  } else if (currencyChanged) {
     let contactDefaultBankAccountId: string | null = null;
-    if (bankRef === undefined && existing.contactId) {
+    if (existing.contactId) {
       const [contact] = await db
         .select({ defaultBankAccountId: contacts.defaultBankAccountId })
         .from(contacts)
         .where(and(eq(contacts.id, existing.contactId), eq(contacts.companyId, company.id)));
       contactDefaultBankAccountId = contact?.defaultBankAccountId ?? null;
     }
-    const picked = await resolveDocumentBankAccount(company, bankRef, {
-      currency: currencyArg ?? currentCurrency,
+    const accounts = await loadCompanyBankAccounts(company.id);
+    const current = findAccountForSnapshot(accounts, JSON.parse(existing.bankSnapshotJson || "{}"));
+    const source = effectiveBankAccountSource(accounts, {
+      stored: existing.bankAccountSource,
+      currentAccountId: current?.id,
+      currency: currentCurrency,
       contactDefaultBankAccountId,
     });
-    bankAccountSelection = picked.selection;
-    if (picked.account) {
-      bankAccountId = picked.account.id;
-      chosenBank = bankAccountSummary(picked.account);
+    if (source === "explicit") {
+      bankAccountSelection = "kept";
+      if (current && accountCurrency(current) !== currencyArg) {
+        warnings.push(
+          `Účet ${formattedAccountNumber(current)} je v měně ${accountCurrency(current)} a byl zvolen výslovně, proto zůstává i pro ${currencyArg}. Jiný účet nastavíte parametrem bankAccount.`,
+        );
+      }
+    } else {
+      const picked = chooseDocumentBankAccount(accounts, {
+        currency: currencyArg ?? currentCurrency,
+        contactDefaultBankAccountId,
+      });
+      bankAccountSelection = picked.selection;
+      if (picked.account) {
+        bankAccountId = picked.account.id;
+        bankAccountSource = picked.selection === "none" ? undefined : (picked.selection as StoredBankAccountSource);
+        chosenBank = bankAccountSummary(picked.account);
+      }
     }
   }
 
@@ -329,17 +400,30 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
       .from(invoiceItems)
       .where(eq(invoiceItems.invoiceId, existing.id))
       .orderBy(asc(invoiceItems.position));
+    const byItemId = new Map<string, ItemPatch>();
     for (const p of itemPatches) {
-      if (p.index >= stored.length) {
-        throw new Error(
-          `Položka s index ${p.index} neexistuje (koncept má ${stored.length} ${stored.length === 1 ? "položku" : "položky"}, index 0–${stored.length - 1}).`,
-        );
+      if ("index" in p.ref) {
+        if (p.ref.index >= stored.length) {
+          throw new Error(
+            `Položka s index ${p.ref.index} neexistuje (koncept má ${stored.length} ${stored.length === 1 ? "položku" : "položky"}, index 0–${stored.length - 1}).`,
+          );
+        }
+        const target = stored[p.ref.index]!;
+        if (byItemId.has(target.id)) throw new Error(`Položka ${target.id} je zadaná vícekrát (přes id i index).`);
+        byItemId.set(target.id, p);
+      } else {
+        const id = p.ref.id;
+        if (!stored.some((it) => it.id === id)) {
+          throw new Error(`Položka s id ${id} na konceptu není. Aktuální položky vrátí get_invoice.`);
+        }
+        if (byItemId.has(id)) throw new Error(`Položka ${id} je zadaná vícekrát (přes id i index).`);
+        byItemId.set(id, p);
       }
     }
-    const byIndex = new Map(itemPatches.map((p) => [p.index, p]));
-    items = stored.map((it, i) => {
-      const p = byIndex.get(i);
+    items = stored.map((it) => {
+      const p = byItemId.get(it.id);
       return {
+        id: it.id,
         description: p?.description ?? it.description,
         quantityMilli: p?.quantityMilli ?? it.quantityMilli,
         unit: p?.unit ?? it.unit,
@@ -359,12 +443,14 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
     company,
     existing,
     actorLabel: "mcp",
+    actorApiKeyId: context.apiKeyId ?? null,
     action: "update",
     // Nová měna: kurz ČNB k DUZP se načte znovu (doména), CZK = 1:1.
     ...(currencyChanged
       ? { currency: currencyArg, exchangeRateSource: currencyArg === "CZK" ? "czk" : "cnb" }
       : {}),
     bankAccountId,
+    bankAccountSource,
     variableSymbol,
     constantSymbol,
     specificSymbol,
@@ -388,7 +474,7 @@ export async function updateInvoiceDraft(company: Company, args: Record<string, 
     .where(eq(invoiceItems.invoiceId, updated.id))
     .orderBy(asc(invoiceItems.position));
   return {
-    ...draftSummary(inv!, rows, changed, chosenBank, updated.warnings),
+    ...draftSummary(inv!, rows, changed, chosenBank, [...warnings, ...updated.warnings]),
     ...(bankAccountSelection ? { bankAccountSelection } : {}),
   };
 }
@@ -413,6 +499,7 @@ function draftSummary(
     docType: inv.docType,
     number: inv.number,
     status: inv.status,
+    updatedAt: inv.updatedAt,
     changed,
     issueDate: inv.issueDate,
     duzp: inv.duzp,
@@ -431,8 +518,10 @@ function draftSummary(
     exchangeRateAmount: inv.exchangeRateAmount,
     exchangeRateDate: inv.exchangeRateDate,
     bank: JSON.parse(inv.bankSnapshotJson),
+    bankAccountSource: inv.bankAccountSource,
     ...(chosenBank ? { bankAccount: chosenBank } : {}),
     items: rows.map((it, index) => ({
+      id: it.id,
       index,
       description: it.description,
       quantity: it.quantityMilli / 1000,

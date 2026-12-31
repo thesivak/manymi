@@ -11,6 +11,8 @@ import {
   payments,
 } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
+import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
+import { isSupportedCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import {
   cancelIssuedDocument,
   deleteDocument,
@@ -47,6 +49,8 @@ const lineTaxCategoryEnum = z.enum([
 ]);
 
 const itemSchema = z.object({
+  /** ID uložené položky (zachová se); neznámé ID dostane nové. */
+  id: z.string().trim().max(100).optional(),
   description: z.string().trim().min(1),
   quantityMilli: z.number().int().refine((v) => v !== 0, "Množství nesmí být nula."),
   unit: z.string().trim().min(1).default("ks"),
@@ -86,6 +90,8 @@ const patchSchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).optional(),
   bankAccountId: z.string().nullable().optional(),
+  bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).nullable().optional(),
+  contactId: z.string().trim().max(100).nullable().optional(),
   bankAccountNumber: z.string().trim().optional(),
   bankIban: z.string().trim().optional(),
   bankSwift: z.string().trim().optional(),
@@ -94,7 +100,11 @@ const patchSchema = z.object({
   specificSymbol: z.string().trim().optional(),
   orderNumber: z.string().trim().optional(),
   discountPercent: z.number().int().min(0).max(100).optional(),
-  currency: z.string().trim().optional(),
+  currency: z
+    .string()
+    .trim()
+    .refine((v) => isSupportedCurrency(v), { error: (iss) => unsupportedCurrencyMessage(String(iss.input ?? "")) })
+    .optional(),
   exchangeRateMilli: z.number().int().positive().optional(),
   exchangeRate: z.union([z.string(), z.number()]).optional(),
   exchangeRateAmount: z.number().int().positive().optional(),
@@ -283,12 +293,14 @@ export async function PATCH(
       action: input.action === "issue" ? "issue" : "update",
       sequenceId: input.sequenceId,
       number: input.number,
+      contactId: input.contactId,
       customer: input.customer,
       issueDate: input.issueDate,
       duzp: input.duzp,
       dueDate: input.dueDate,
       paymentMethod: input.paymentMethod,
       bankAccountId: input.bankAccountId,
+      bankAccountSource: input.bankAccountSource,
       bankAccountNumber: input.bankAccountNumber,
       bankIban: input.bankIban,
       bankSwift: input.bankSwift,

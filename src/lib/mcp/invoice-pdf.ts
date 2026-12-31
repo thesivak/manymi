@@ -4,8 +4,9 @@ import { invoices, type Company } from "@/db/schema";
 import type { SalesDocType } from "@/lib/domain/money";
 import {
   INVOICE_PDF_LINK_TTL_SECONDS,
-  invoicePdfDownloadUrl,
+  invoicePdfDownload,
   invoicePdfLinksEnabled,
+  type InvoicePdfDownload,
 } from "@/lib/invoice-pdf-link";
 import { buildStoredInvoicePdf, safeInvoiceFileStem } from "@/lib/pdf/invoice-pdf-loader";
 import { MAX_MCP_RESPONSE_BYTES, mcpToolResponseBytes } from "./body";
@@ -37,12 +38,14 @@ export const INVOICE_PDF_TOOL: McpToolDef = {
     "Vrátí PDF vydaného dokladu firmy (faktura, zálohová faktura, daňový doklad k přijaté platbě, dobropis, vrubopis, nabídka, prodejka) " +
     "jako vložený zdroj (type resource, mimeType application/pdf, blob = PDF v base64) a metadata v JSON " +
     "(id, number, docType, status, issueDate, duzp, total, currency, filename, sizeBytes) " +
-    `včetně downloadUrl: podepsaný odkaz ke stažení bez přihlášení, platný ${INVOICE_PDF_LINK_TTL_SECONDS / 60} minut (downloadUrlExpiresAt) a jen pro tento doklad firmy. ` +
+    `a download: krátkodobý přístup ke stažení bez přihlášení, platný ${INVOICE_PDF_LINK_TTL_SECONDS / 60} minut (download.expiresAt) a jen pro tento doklad firmy. ` +
+    "Programově: GET download.url s hlavičkami download.headers (Authorization: Bearer …), hotový příkaz je v download.curl " +
+    "(např. pro přiložení PDF k e-mailu); pro člověka v prohlížeči download.browserUrl. Token se do URL nedává, aby neskončil v logech. " +
     "PDF je stejné jako stažené z aplikace nebo přiložené k e-mailu. " +
     "Zadejte právě jedno z id nebo number (u čísla sdíleného více typy dokladů přidejte docType). " +
     "Koncepty se vrací stejně jako v aplikaci, tj. s vodotiskem KONCEPT a status draft; stornované doklady s vodotiskem STORNOVÁNO a status cancelled — " +
     "pro archiv vystavených dokladů filtrujte podle status (issued). Celá odpověď smí mít nejvýše 4 MB, tj. PDF zhruba do 2,9 MB; " +
-    "větší PDF se nevloží (pdfEmbedded: false) a stáhne se přes downloadUrl.",
+    "větší PDF se nevloží (pdfEmbedded: false) a stáhne se přes download (stažení je streamované, bez tohoto limitu).",
   inputSchema: {
     type: "object",
     properties: {
@@ -110,8 +113,8 @@ export async function getInvoicePdf(
 
   const pdf = await buildStoredInvoicePdf(company.id, inv);
   const filename = `${safeInvoiceFileStem(inv.number, `doklad-${inv.id}`)}.pdf`;
-  const link = invoicePdfLinksEnabled()
-    ? invoicePdfDownloadUrl({ companyId: company.id, invoiceId: inv.id })
+  const download = invoicePdfLinksEnabled()
+    ? invoicePdfDownload({ companyId: company.id, invoiceId: inv.id, filename })
     : null;
   const metadata = {
     id: inv.id,
@@ -125,8 +128,7 @@ export async function getInvoicePdf(
     filename,
     mimeType: "application/pdf",
     sizeBytes: pdf.byteLength,
-    downloadUrl: link?.url ?? null,
-    downloadUrlExpiresAt: link?.expiresAt ?? null,
+    download,
   };
   return new McpContentResult(
     invoicePdfContent({
@@ -143,7 +145,7 @@ export async function getInvoicePdf(
  * vrátí jen metadata s odkazem ke stažení (má-li ho), jinak srozumitelnou chybu.
  */
 export function invoicePdfContent(params: {
-  metadata: Record<string, unknown> & { downloadUrl: string | null };
+  metadata: Record<string, unknown> & { download: InvoicePdfDownload | null };
   uri: string;
   pdfBase64: string;
   label: string;
@@ -154,7 +156,7 @@ export function invoicePdfContent(params: {
     { type: "text", text: JSON.stringify({ ...params.metadata, pdfEmbedded: true }, null, 2) },
     { type: "resource", resource: { uri: params.uri, mimeType: "application/pdf", blob: params.pdfBase64 } },
   ];
-  if (params.metadata.downloadUrl && mcpToolResponseBytes(content) > budget) {
+  if (params.metadata.download && mcpToolResponseBytes(content) > budget) {
     const linkOnly: McpContent[] = [
       {
         type: "text",
@@ -162,7 +164,7 @@ export function invoicePdfContent(params: {
           {
             ...params.metadata,
             pdfEmbedded: false,
-            note: "PDF je pro vložení do odpovědi MCP příliš velké. Stáhněte ho přes downloadUrl.",
+            note: "PDF je pro vložení do odpovědi MCP příliš velké. Stáhněte ho přes download (GET download.url s download.headers, nebo download.curl).",
           },
           null,
           2,

@@ -3,8 +3,15 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
-import { verifyInvoicePdfToken } from "@/lib/invoice-pdf-link";
+import { invoicePdfTokenFromAuthorization, verifyInvoicePdfToken } from "@/lib/invoice-pdf-link";
 import { buildStoredInvoicePdf, safeInvoiceFileStem } from "@/lib/pdf/invoice-pdf-loader";
+import { streamBuffer } from "@/lib/pdf/stream-buffer";
+
+const TOKEN_RESPONSE_HEADERS = {
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex",
+};
 
 export async function GET(
   req: Request,
@@ -12,16 +19,27 @@ export async function GET(
 ) {
   const { id } = await context.params;
   const url = new URL(req.url);
-  const token = url.searchParams.get("token");
 
-  // Podepsaný odkaz (MCP get_invoice_pdf): firmu určuje výhradně token, cookie se nečte.
+  // Token v URL nepřijímáme: query string i cesta končí v provozních logách platformy.
+  if (url.searchParams.has("token")) {
+    return NextResponse.json(
+      {
+        error:
+          "Token se v URL nepřijímá. Pošlete ho v hlavičce Authorization: Bearer <token> (viz download.headers z get_invoice_pdf).",
+      },
+      { status: 400, headers: TOKEN_RESPONSE_HEADERS },
+    );
+  }
+
+  // Podepsaný přístup (MCP get_invoice_pdf): firmu určuje výhradně token, cookie se nečte.
+  const token = invoicePdfTokenFromAuthorization(req.headers.get("authorization"));
   let companyId: string;
   if (token !== null) {
     const verified = verifyInvoicePdfToken(token, id);
     if (!verified) {
       return NextResponse.json(
         { error: "Odkaz ke stažení PDF je neplatný nebo vypršel. Vyžádejte si nový přes get_invoice_pdf." },
-        { status: 403, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } },
+        { status: 403, headers: TOKEN_RESPONSE_HEADERS },
       );
     }
     companyId = verified.companyId;
@@ -46,13 +64,14 @@ export async function GET(
   const download = url.searchParams.get("download") === "1";
   const safeName = safeInvoiceFileStem(inv.number);
 
-  return new NextResponse(new Uint8Array(pdfBuffer), {
+  // Streamovaná odpověď: nevztahuje se na ni limit 4,5 MB nestreamovaných odpovědí Vercelu.
+  return new NextResponse(streamBuffer(new Uint8Array(pdfBuffer)), {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename="faktura-${safeName}.pdf"`,
       "Cache-Control": "no-store",
-      ...(token !== null ? { "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex" } : {}),
+      ...(token !== null ? TOKEN_RESPONSE_HEADERS : {}),
     },
   });
 }

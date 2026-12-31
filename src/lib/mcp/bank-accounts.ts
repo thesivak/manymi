@@ -21,7 +21,7 @@ export const BANK_ACCOUNT_ARG_DESCRIPTION =
 
 /** Pořadí výběru účtu bez bankAccount; stejné jako v editoru dokladu. */
 export const BANK_ACCOUNT_PRIORITY_TEXT =
-  "výslovný bankAccount > výchozí účet odběratele (kontakt, je-li v měně dokladu) > účet firmy v měně dokladu (u cizí měny; přednost má výchozí, pak stejná banka jako výchozí účet, pak nejstarší) > výchozí účet firmy";
+  "výslovný bankAccount > výchozí účet odběratele (kontakt, je-li v měně dokladu) > výchozí účet firmy, je-li v měně dokladu > jiný účet firmy v měně dokladu (i CZK; přednost má stejná banka jako výchozí účet, pak nejstarší) > výchozí účet firmy";
 
 export const LIST_BANK_ACCOUNTS_TOOL: McpToolDef = {
   name: "list_bank_accounts",

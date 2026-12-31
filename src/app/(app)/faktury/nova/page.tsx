@@ -16,6 +16,7 @@ import {
   todayIso,
 } from "@/lib/domain/czech";
 import { chooseDocumentBankAccount } from "@/lib/domain/bank-account-choice";
+import { resolveDocumentCurrency } from "@/lib/domain/currencies";
 import { prepareProformaSettlementPrefill } from "@/lib/domain/documents";
 import { DOC_TYPE_LABELS, type PriceType, type SalesDocType, type VatMode } from "@/lib/domain/money";
 import { compareSequencesForDefault, formatNextNumber, previewNextNumber } from "@/lib/domain/numbering";
@@ -129,12 +130,17 @@ export default async function NewInvoicePage({
       )
     : undefined;
 
-  // Měna: vyúčtování / šablona > výchozí měna odběratele > výchozí měna firmy.
-  const contactCurrency = preselectedContact?.defaultCurrency?.trim().toUpperCase() || "";
+  // Měna: vyúčtování / šablona > výchozí měna odběratele > výchozí měna firmy > CZK
+  // (stejné pravidlo jako MCP create_invoice a editor po změně odběratele).
   const initialCurrency =
-    settle?.currency || tpl?.currency || contactCurrency || company.defaultCurrency || "CZK";
+    settle?.currency ||
+    tpl?.currency ||
+    resolveDocumentCurrency({
+      contactDefault: preselectedContact?.defaultCurrency,
+      companyDefault: company.defaultCurrency,
+    }).currency;
   // Účet: výchozí účet odběratele (v měně dokladu) > účet v měně dokladu > výchozí účet firmy.
-  const { account: defaultBank } = chooseDocumentBankAccount(bankRows, {
+  const { account: defaultBank, selection: defaultBankSelection } = chooseDocumentBankAccount(bankRows, {
     currency: initialCurrency,
     contactDefaultBankAccountId: preselectedContact?.defaultBankAccountId,
   });
@@ -171,6 +177,7 @@ export default async function NewInvoicePage({
   return (
     <InvoiceEditorClient
       mode="create"
+      companyDefaultCurrency={company.defaultCurrency || "CZK"}
       supplier={{
         name: company.name,
         ico: company.ico,
@@ -276,6 +283,10 @@ export default async function NewInvoicePage({
         currency: initialCurrency,
         currencyExplicit: Boolean(settle?.currency || tpl?.currency),
         bankExplicit: Boolean(settle),
+        bankAccountSource:
+          settle || defaultBankSelection === "none" || defaultBankSelection === "explicit"
+            ? null
+            : defaultBankSelection,
         vatMode: initialVatMode,
         vatRegime: initialVatRegime,
         pdpCode: settle?.pdpCode ?? "",

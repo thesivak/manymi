@@ -133,8 +133,10 @@ describe("MCP — nové nástroje a validace (bez DB)", () => {
     await expectToolError("update_invoice_draft", { ...id, dueDays: 7, dueDate: "2026-01-01" }, /ne obojí/);
     await expectToolError("update_invoice_draft", { ...id, discountPercent: 101 }, /discountPercent/);
     await expectToolError("update_invoice_draft", { ...id, showQr: "ano" }, /showQr/);
-    await expectToolError("update_invoice_draft", { ...id, currency: "EURO" }, /currency.*ISO 4217/);
-    await expectToolError("create_invoice", { customerName: "X", items: item, currency: "€" }, /currency.*ISO 4217/);
+    await expectToolError("update_invoice_draft", { ...id, currency: "EURO" }, /Měna EURO není podporovaná/);
+    await expectToolError("update_invoice_draft", { ...id, currency: "ZZZ" }, /Měna ZZZ není podporovaná/);
+    await expectToolError("create_invoice", { customerName: "X", items: item, currency: "€" }, /Měna € není podporovaná/);
+    await expectToolError("create_invoice", { customerName: "X", items: item, currency: "ZZZ" }, /Měna ZZZ není podporovaná/);
     await expectToolError("create_invoice", { contactId: " ", items: item }, /contactId/);
     await expectToolError("create_contact", { name: "X", defaultCurrency: 5 }, /defaultCurrency/);
     await expectToolError("create_contact", { name: "X", dic: "123" }, /DIČ/);

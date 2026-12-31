@@ -1140,6 +1140,8 @@ export const DELTA_MIGRATIONS: Readonly<Record<number, readonly string[]>> = {
     `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_currency TEXT`,
     `ALTER TABLE contacts ADD COLUMN IF NOT EXISTS default_bank_account_id TEXT REFERENCES bank_accounts(id) ON DELETE SET NULL`,
   ],
+  // Původ volby bankovního účtu na dokladu (explicit | contact | currency | default); NULL u starších dokladů.
+  32: [`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS bank_account_source TEXT`],
 };
 
 const DELTA_VERSIONS = Object.keys(DELTA_MIGRATIONS).map(Number).sort((a, b) => a - b);

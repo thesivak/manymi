@@ -1,7 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { bankAccounts, type BankAccount } from "@/db/schema";
-import { accountCurrency, formattedAccountNumber, normalizeCurrencyCode } from "./bank-account-choice";
+import { accountCurrency, formattedAccountNumber } from "./bank-account-choice";
+import { normalizeCurrencyCode, unsupportedCurrencyMessage } from "./currencies";
 
 export class ContactDefaultsError extends Error {
   constructor(message: string) {
@@ -28,7 +29,7 @@ export async function resolveContactDefaults(
       out.defaultCurrency = null;
     } else {
       const cur = normalizeCurrencyCode(raw);
-      if (!cur) throw new ContactDefaultsError("Výchozí měna musí být třípísmenný kód ISO 4217 (např. CZK, EUR).");
+      if (!cur) throw new ContactDefaultsError(unsupportedCurrencyMessage(raw));
       out.defaultCurrency = cur;
     }
   }

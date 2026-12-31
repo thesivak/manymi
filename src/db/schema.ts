@@ -601,6 +601,8 @@ export const invoices = pgTable(
     supplierSnapshotJson: text("supplier_snapshot_json").notNull(),
     customerSnapshotJson: text("customer_snapshot_json").notNull(),
     bankSnapshotJson: text("bank_snapshot_json").notNull(),
+    /** Původ účtu na dokladu: explicit | contact | currency | default (null = starší doklad). */
+    bankAccountSource: text("bank_account_source"),
     subtotalMinor: bigint("subtotal_minor", { mode: "number" }).notNull().default(0),
     vatTotalMinor: bigint("vat_total_minor", { mode: "number" }).notNull().default(0),
     roundingMinor: bigint("rounding_minor", { mode: "number" }).notNull().default(0),

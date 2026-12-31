@@ -1,13 +1,26 @@
 import { czechAccountToIban } from "./czech";
 
+export { normalizeCurrencyCode } from "./currencies";
+
 /**
  * Výběr bankovního účtu firmy pro doklad. Čisté funkce bez DB, sdílí je editor dokladu (klient),
  * webové API i MCP, aby pravidlo bylo všude stejné:
  *
  *   výslovný účet na dokladu > výchozí účet odběratele (je-li v měně dokladu)
- *   > účet firmy v měně dokladu (jen cizí měna) > výchozí účet firmy.
+ *   > účet firmy v měně dokladu (i CZK) > výchozí účet firmy.
+ *
+ * Původ volby (`BankAccountSelection`) se ukládá na doklad (`invoices.bank_account_source`):
+ * výslovně zvolený účet (`explicit`) zůstává i po změně měny, automatický se přepočítá.
  */
 export type BankAccountSelection = "explicit" | "contact" | "currency" | "default" | "none";
+
+/** Uložitelný původ účtu na dokladu. */
+export const BANK_ACCOUNT_SOURCES = ["explicit", "contact", "currency", "default"] as const;
+export type StoredBankAccountSource = (typeof BANK_ACCOUNT_SOURCES)[number];
+
+export function isStoredBankAccountSource(v: unknown): v is StoredBankAccountSource {
+  return typeof v === "string" && (BANK_ACCOUNT_SOURCES as readonly string[]).includes(v);
+}
 
 export interface BankAccountLike {
   id: string;
@@ -100,8 +113,9 @@ export function matchBankAccountRef<T extends BankAccountLike>(accounts: T[], ra
 }
 
 /**
- * Účet pro doklad bez výslovného výběru (viz pořadí v záhlaví souboru). U cizí měny a více účtů
- * v ní má přednost výchozí účet, pak účet ve stejné bance jako výchozí účet firmy, pak nejstarší.
+ * Účet pro doklad bez výslovného výběru (viz pořadí v záhlaví souboru). Je-li výchozí účet firmy
+ * v měně dokladu, vyhrává; jinak účet v měně dokladu (i pro CZK, když je výchozí účet eurový):
+ * výchozí > ve stejné bance jako výchozí účet firmy > nejstarší. Bez účtu v měně dokladu výchozí účet.
  */
 export function chooseDocumentBankAccount<T extends BankAccountLike>(
   accounts: T[],
@@ -116,21 +130,55 @@ export function chooseDocumentBankAccount<T extends BankAccountLike>(
   }
 
   const fallback = sorted[0] ?? null;
-  if (cur !== "CZK") {
-    const inCurrency = sorted.filter((a) => accountCurrency(a) === cur);
-    if (inCurrency.length > 0) {
-      const bankOf = (a: T) => (a.bankCode || "").trim() || compact(a.swift);
-      const defaultBank = fallback ? bankOf(fallback) : "";
-      const sameBank = defaultBank ? inCurrency.find((a) => bankOf(a) === defaultBank) : undefined;
-      const chosen = inCurrency.find((a) => a.isDefault) ?? sameBank ?? inCurrency[0]!;
-      return { account: chosen, selection: "currency" };
-    }
+  if (fallback && accountCurrency(fallback) === cur) return { account: fallback, selection: "default" };
+  const inCurrency = sorted.filter((a) => accountCurrency(a) === cur);
+  if (inCurrency.length > 0) {
+    const bankOf = (a: T) => (a.bankCode || "").trim() || compact(a.swift);
+    const defaultBank = fallback ? bankOf(fallback) : "";
+    const sameBank = defaultBank ? inCurrency.find((a) => bankOf(a) === defaultBank) : undefined;
+    const chosen = inCurrency.find((a) => a.isDefault) ?? sameBank ?? inCurrency[0]!;
+    return { account: chosen, selection: "currency" };
   }
   return { account: fallback, selection: fallback ? "default" : "none" };
 }
 
-/** Kód měny ISO 4217 (3 písmena), velkými písmeny; jinak null. */
-export function normalizeCurrencyCode(raw: string): string | null {
-  const cur = raw.trim().toUpperCase();
-  return /^[A-Z]{3}$/.test(cur) ? cur : null;
+/**
+ * Původ účtu uloženého na dokladu. Doklady s prázdným `bank_account_source` (vzniklé před jeho
+ * zavedením) bereme jako automatické, jen pokud uložený účet je přesně ten, který by pravidlo
+ * vybralo; jinak jako výslovně zvolený (nezměníme ho potichu).
+ */
+export function effectiveBankAccountSource<T extends BankAccountLike>(
+  accounts: T[],
+  params: {
+    stored: string | null | undefined;
+    currentAccountId: string | null | undefined;
+    currency: string;
+    contactDefaultBankAccountId?: string | null;
+  },
+): StoredBankAccountSource {
+  if (isStoredBankAccountSource(params.stored)) return params.stored;
+  if (!params.currentAccountId) return "explicit";
+  const auto = chooseDocumentBankAccount(accounts, {
+    currency: params.currency,
+    contactDefaultBankAccountId: params.contactDefaultBankAccountId,
+  });
+  if (auto.account?.id === params.currentAccountId && auto.selection !== "none") {
+    return auto.selection as StoredBankAccountSource;
+  }
+  return "explicit";
+}
+
+/** Účet firmy, který odpovídá snapshotu účtu uloženému na dokladu (podle IBAN, jinak čísla účtu). */
+export function findAccountForSnapshot<T extends BankAccountLike>(
+  accounts: T[],
+  snapshot: { accountNumber?: string | null; iban?: string | null },
+): T | null {
+  const iban = compact(snapshot.iban ?? "");
+  if (iban) {
+    const byIban = accounts.find((a) => accountIban(a) === iban);
+    if (byIban) return byIban;
+  }
+  const no = compact(snapshot.accountNumber ?? "");
+  if (!no) return null;
+  return accounts.find((a) => compact(formattedAccountNumber(a)) === no || compact(a.accountNumber) === no) ?? null;
 }

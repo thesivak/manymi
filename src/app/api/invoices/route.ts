@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { BANK_ACCOUNT_SOURCES } from "@/lib/domain/bank-account-choice";
+import { isSupportedCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 import { db } from "@/db";
 import { invoices } from "@/db/schema";
 import { getAuthContext } from "@/lib/auth";
@@ -85,6 +87,7 @@ const createInvoiceSchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   paymentMethod: z.enum(["bank_transfer", "cash", "card"]).default("bank_transfer"),
   bankAccountId: z.string().optional().nullable(),
+  bankAccountSource: z.enum(BANK_ACCOUNT_SOURCES).optional().nullable(),
   bankAccountNumber: z.string().trim().optional().default(""),
   bankIban: z.string().trim().optional().default(""),
   bankSwift: z.string().trim().optional().default(""),
@@ -93,7 +96,11 @@ const createInvoiceSchema = z.object({
   specificSymbol: z.string().trim().optional().default(""),
   orderNumber: z.string().trim().optional().default(""),
   discountPercent: z.number().int().min(0).max(100).default(0),
-  currency: z.string().trim().default("CZK"),
+  currency: z
+    .string()
+    .trim()
+    .default("CZK")
+    .refine((v) => isSupportedCurrency(v), { error: (iss) => unsupportedCurrencyMessage(String(iss.input ?? "")) }),
   exchangeRateMilli: z.number().int().positive().optional(),
   exchangeRate: z.union([z.string(), z.number()]).optional(),
   exchangeRateAmount: z.number().int().positive().optional(),
@@ -200,6 +207,7 @@ export async function POST(req: Request) {
       dueDate: input.dueDate,
       paymentMethod: input.paymentMethod,
       bankAccountId: input.bankAccountId,
+      bankAccountSource: input.bankAccountSource,
       bankAccountNumber: input.bankAccountNumber,
       bankIban: input.bankIban,
       bankSwift: input.bankSwift,

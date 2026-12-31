@@ -40,6 +40,8 @@ import { normalizeVs } from "./bank-matching";
 import { checkDailyCashLimit } from "./cash-limit";
 import { CnbRateError, resolveCnbQuoteForDate } from "./cnb";
 import { findOrCreateContact } from "./contacts";
+import { isStoredBankAccountSource, type StoredBankAccountSource } from "./bank-account-choice";
+import { isSupportedCurrency, unsupportedCurrencyMessage } from "./currencies";
 import {
   addDaysIso,
   buildEpcSepaQr,
@@ -797,6 +799,8 @@ export class DocumentDomainError extends Error {
 }
 
 export interface DocumentItemInput {
+  /** ID uložené položky; při úpravě konceptu se zachová (jen pokud patří k tomuto dokladu). */
+  id?: string;
   description: string;
   quantityMilli: number;
   unit: string;
@@ -1067,6 +1071,8 @@ export interface CreateDocumentInput {
   dueDate: string;
   paymentMethod: "bank_transfer" | "cash" | "card";
   bankAccountId?: string | null;
+  /** Původ volby účtu (explicit | contact | currency | default), viz bank-account-choice.ts. */
+  bankAccountSource?: StoredBankAccountSource | null;
   bankAccountNumber?: string;
   bankIban?: string;
   bankSwift?: string;
@@ -2105,6 +2111,7 @@ export async function createOrIssueDocument(input: CreateDocumentInput): Promise
         supplierSnapshotJson: JSON.stringify(supplierSnapshot),
         customerSnapshotJson: JSON.stringify(customerSnapshot),
         bankSnapshotJson: JSON.stringify(bankSnapshot),
+        bankAccountSource: isStoredBankAccountSource(input.bankAccountSource) ? input.bankAccountSource : null,
         subtotalMinor: effectiveTotals.subtotalMinor,
         vatTotalMinor: effectiveTotals.taxableVatTotalMinor,
         roundingMinor: effectiveTotals.roundingMinor,
@@ -3424,6 +3431,7 @@ export async function createCorrectiveDocumentDraft(params: {
     duzp: today,
     dueDate,
     paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+    bankAccountSource: isStoredBankAccountSource(src.bankAccountSource) ? src.bankAccountSource : null,
     bankAccountNumber: bank.accountNumber,
     bankIban: bank.iban,
     bankSwift: bank.swift,
@@ -3746,6 +3754,7 @@ export async function issueAdvanceTaxDocument(params: {
     duzp: paymentDate,
     dueDate: paymentDate,
     paymentMethod: (targetAlloc.method as "bank_transfer" | "cash" | "card") || "bank_transfer",
+    bankAccountSource: isStoredBankAccountSource(proforma.bankAccountSource) ? proforma.bankAccountSource : null,
     bankAccountNumber: bank.accountNumber,
     bankIban: bank.iban,
     bankSwift: bank.swift,
@@ -4114,6 +4123,7 @@ export async function convertToInvoiceDraft(params: {
     duzp: today,
     dueDate,
     paymentMethod: (src.paymentMethod as "bank_transfer" | "cash" | "card") || "bank_transfer",
+    bankAccountSource: isStoredBankAccountSource(src.bankAccountSource) ? src.bankAccountSource : null,
     bankAccountNumber: bank.accountNumber,
     bankIban: bank.iban,
     bankSwift: bank.swift,
@@ -4161,12 +4171,126 @@ export async function convertToInvoiceDraft(params: {
 /**
  * Pomocný typ pro aktualizaci konceptu (nebo jeho vystavení).
  */
+interface DraftAuditState {
+  number: string;
+  sequenceId: string | null;
+  contactId: string | null;
+  customerSnapshotJson: string;
+  issueDate: string;
+  duzp: string;
+  dueDate: string;
+  paymentMethod: string;
+  bank: BankSnapshotInput;
+  bankAccountSource: string | null;
+  variableSymbol: string;
+  constantSymbol: string;
+  specificSymbol: string;
+  orderNumber: string;
+  discountPercent: number;
+  currency: string;
+  exchangeRate: string;
+  exchangeRateAmount: number;
+  showQr: boolean;
+  noteBefore: string;
+  noteAfter: string;
+  internalNote: string;
+  totalMinor: number;
+  items: Array<{
+    id: string;
+    description: string;
+    quantityMilli: number;
+    unit: string;
+    unitPriceMinor: number;
+    vatRate: number;
+  }>;
+}
+
+/**
+ * Rozdíl konceptu pro auditní stopu: seznam změněných polí a u platebních údajů (účet, symboly,
+ * měna, kurz, splatnost, částka) i původní a nová hodnota. Texty poznámek a údaje odběratele
+ * se neukládají, jen fakt, že se změnily.
+ */
+export function diffDraftForAudit(
+  before: Invoice,
+  beforeItems: Array<{
+    id: string;
+    description: string;
+    quantityMilli: number;
+    unit: string;
+    unitPriceMinor: number;
+    vatRate: number;
+  }>,
+  after: DraftAuditState,
+): { changedFields: string[]; changes: Record<string, { from: unknown; to: unknown }>; items?: { before: number; after: number } } {
+  const changedFields: string[] = [];
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  const track = (field: string, from: unknown, to: unknown, withValues: boolean) => {
+    if (JSON.stringify(from ?? null) === JSON.stringify(to ?? null)) return;
+    changedFields.push(field);
+    if (withValues) changes[field] = { from: from ?? null, to: to ?? null };
+  };
+  const beforeBank = JSON.parse(before.bankSnapshotJson || "{}") as BankSnapshotInput;
+  const bankView = (b: BankSnapshotInput) => ({
+    accountNumber: (b.accountNumber ?? "").trim(),
+    iban: (b.iban ?? "").replace(/\s+/g, "").toUpperCase(),
+    swift: (b.swift ?? "").trim().toUpperCase(),
+  });
+
+  track("number", before.number, after.number, true);
+  track("sequenceId", before.sequenceId, after.sequenceId, false);
+  track("contactId", before.contactId, after.contactId, true);
+  track("customer", before.customerSnapshotJson, after.customerSnapshotJson, false);
+  track("issueDate", before.issueDate, after.issueDate, true);
+  track("duzp", before.duzp, after.duzp, true);
+  track("dueDate", before.dueDate, after.dueDate, true);
+  track("paymentMethod", before.paymentMethod, after.paymentMethod, true);
+  track("bankAccount", bankView(beforeBank), bankView(after.bank), true);
+  track("bankAccountSource", before.bankAccountSource, after.bankAccountSource, true);
+  track("variableSymbol", before.variableSymbol, after.variableSymbol, true);
+  track("constantSymbol", before.constantSymbol, after.constantSymbol, true);
+  track("specificSymbol", before.specificSymbol, after.specificSymbol, true);
+  track("orderNumber", before.orderNumber, after.orderNumber, false);
+  track("discountPercent", before.discountPercent, after.discountPercent, true);
+  track("currency", before.currency, after.currency, true);
+  track(
+    "exchangeRate",
+    { rate: before.exchangeRate, amount: before.exchangeRateAmount },
+    { rate: after.exchangeRate, amount: after.exchangeRateAmount },
+    true,
+  );
+  track("showQr", before.showQr, after.showQr, false);
+  track("noteBefore", before.noteBefore, after.noteBefore, false);
+  track("noteAfter", before.noteAfter, after.noteAfter, false);
+  track("internalNote", before.internalNote, after.internalNote, false);
+  const itemKey = (it: DraftAuditState["items"][number]) => [
+    it.id,
+    it.description,
+    it.quantityMilli,
+    it.unit,
+    it.unitPriceMinor,
+    it.vatRate,
+  ];
+  const itemsChanged =
+    JSON.stringify(beforeItems.map(itemKey)) !== JSON.stringify(after.items.map(itemKey));
+  if (itemsChanged) changedFields.push("items");
+  track("totalMinor", before.totalMinor, after.totalMinor, true);
+  return {
+    changedFields,
+    changes,
+    ...(itemsChanged ? { items: { before: beforeItems.length, after: after.items.length } } : {}),
+  };
+}
+
 export interface UpdateDraftInput {
   company: Company;
   existing: Invoice;
   actorUserId?: string | null;
   actorLabel?: string;
+  /** ID API klíče (MCP), uloží se do auditní stopy úpravy konceptu. */
+  actorApiKeyId?: string | null;
   action: "update" | "issue";
+  /** Vazba na kontakt z adresáře (null = bez vazby); ověří se proti firmě a uloží se se snapshotem odběratele. */
+  contactId?: string | null;
   sequenceId?: string | null;
   number?: string;
   customer?: CustomerSnapshotInput;
@@ -4175,6 +4299,8 @@ export interface UpdateDraftInput {
   dueDate?: string;
   paymentMethod?: "bank_transfer" | "cash" | "card";
   bankAccountId?: string | null;
+  /** Původ volby účtu; bez uvedení zůstane uložený. */
+  bankAccountSource?: StoredBankAccountSource | null;
   bankAccountNumber?: string;
   bankIban?: string;
   bankSwift?: string;
@@ -4224,6 +4350,9 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   const now = new Date().toISOString();
   const docType = existing.docType as SalesDocType;
   const currency = (input.currency ?? existing.currency).trim().toUpperCase();
+  if (currency !== existing.currency.trim().toUpperCase() && !isSupportedCurrency(currency)) {
+    throw new DocumentDomainError(unsupportedCurrencyMessage(currency), 400);
+  }
   const nextIssueDate = input.issueDate ?? existing.issueDate;
   const nextDuzp = input.duzp ?? existing.duzp;
   const nextDueDate = input.dueDate ?? existing.dueDate;
@@ -4301,6 +4430,15 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
     };
   }
 
+  const nextBankAccountSource: StoredBankAccountSource | null =
+    input.bankAccountSource !== undefined
+      ? isStoredBankAccountSource(input.bankAccountSource)
+        ? input.bankAccountSource
+        : null
+      : isStoredBankAccountSource(existing.bankAccountSource)
+        ? existing.bankAccountSource
+        : null;
+
   const existingCustomer = JSON.parse(existing.customerSnapshotJson) as CustomerSnapshotInput;
   const nextCustomer = input.customer
     ? {
@@ -4315,6 +4453,24 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         email: (input.customer.email ?? "").trim(),
       }
     : existingCustomer;
+
+  // Vazba na kontakt se ukládá spolu se snapshotem odběratele (jedna aktualizace řádku).
+  let nextContactId = existing.contactId;
+  if (input.contactId !== undefined) {
+    const requested = (input.contactId ?? "").trim();
+    if (!requested) {
+      nextContactId = null;
+    } else {
+      const [contactRow] = await db
+        .select({ id: contacts.id })
+        .from(contacts)
+        .where(and(eq(contacts.id, requested), eq(contacts.companyId, company.id)));
+      if (!contactRow) {
+        throw new DocumentDomainError("Vybraný kontakt nepatří do aktivní firmy.", 400);
+      }
+      nextContactId = contactRow.id;
+    }
+  }
 
   const { vatStatus, vatRegime, vatMode } = resolveEffectiveRegime(
     company,
@@ -4339,6 +4495,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
   const rawItems: DocumentItemInput[] = input.items
     ? input.items
     : storedItems.map((it) => ({
+        id: it.id,
         description: it.description,
         quantityMilli: it.quantityMilli,
         unit: it.unit,
@@ -4436,7 +4593,44 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           ? input.originalDocumentNumber.trim()
           : existing.originalDocumentNumber),
     );
-  const fx = await resolveDocumentFx({
+  // Úprava konceptu bez změny měny, DUZP a kurzu (např. jen poznámka) ponechá uložený kurz:
+  // nenačítá ČNB znovu (u importovaného konceptu by jinak zmizel jeho kurz, při výpadku ČNB by
+  // spadl na nulu). Při vystavení se kurz ověřuje jako dosud.
+  const storedRateNumeric = Number(String(existing.exchangeRate ?? "").replace(",", "."));
+  const sameNumber = (a: unknown, b: number) =>
+    a === undefined || a === null || (String(a).trim() !== "" && Number(String(a).replace(",", ".")) === b);
+  const fxInputsMatchStored =
+    sameNumber(input.exchangeRate, storedRateNumeric) &&
+    (input.exchangeRateAmount === undefined ||
+      input.exchangeRateAmount === null ||
+      input.exchangeRateAmount === existing.exchangeRateAmount) &&
+    (input.exchangeRateMilli === undefined ||
+      input.exchangeRateMilli === null ||
+      input.exchangeRateMilli === existing.exchangeRateMilli) &&
+    (input.exchangeRateSource === undefined ||
+      input.exchangeRateSource === null ||
+      input.exchangeRateSource === existing.exchangeRateSource) &&
+    (input.exchangeRateDate === undefined ||
+      (input.exchangeRateDate || null) === (existing.exchangeRateDate || null) ||
+      !input.exchangeRateDate);
+  const keepStoredFx =
+    input.action === "update" &&
+    currency !== "CZK" &&
+    !duzpOrCurrencyChanged &&
+    fxInputsMatchStored &&
+    Number.isFinite(storedRateNumeric) &&
+    storedRateNumeric > 0 &&
+    existing.exchangeRateMilli > 0;
+  const fx: ResolvedFx = keepStoredFx
+    ? {
+        rate: existing.exchangeRate,
+        rateNumeric: storedRateNumeric,
+        amount: existing.exchangeRateAmount || 1,
+        date: existing.exchangeRateDate ?? "",
+        source: (existing.exchangeRateSource || "cnb") as ResolvedFx["source"],
+        milli: existing.exchangeRateMilli,
+      }
+    : await resolveDocumentFx({
     currency,
     duzp: nextDuzp,
     exchangeRate:
@@ -4458,6 +4652,12 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         : (input.exchangeRateMilli ?? existing.exchangeRateMilli),
     strict: input.action === "issue" && (isTax || currency !== "CZK") && !isLinkedCorrective,
   });
+  const fxWarnings =
+    currency !== "CZK" && !(fx.rateNumeric > 0)
+      ? [
+          `Kurz ČNB pro ${currency} k DUZP ${nextDuzp} se teď nepodařilo načíst (dočasný výpadek ČNB). Koncept je uložený bez kurzu; kurz se načte znovu při další úpravě nebo vystavení.`,
+        ]
+      : [];
 
   const totals = calculateInvoiceTotals({
     items: normalizedItems,
@@ -4617,7 +4817,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
               parentProforma.customerSnapshotJson,
               nextCustomer,
               parentProforma.contactId,
-              locked.contactId,
+              nextContactId,
             )
           ) {
             throw new DocumentDomainError(
@@ -5054,8 +5254,10 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
           proformaDeductionMinor: effectiveTotals.proformaDeductionMinor,
           supplierSnapshotJson:
             nextStatus === "issued" ? JSON.stringify(supplierSnapshot) : existing.supplierSnapshotJson,
+          contactId: nextContactId,
           customerSnapshotJson: JSON.stringify(nextCustomer),
           bankSnapshotJson: JSON.stringify(nextBank),
+          bankAccountSource: nextBankAccountSource,
           subtotalMinor: effectiveTotals.subtotalMinor,
           vatTotalMinor: effectiveTotals.taxableVatTotalMinor,
           roundingMinor: effectiveTotals.roundingMinor,
@@ -5109,12 +5311,22 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         }
       }
 
+      // ID položek zůstávají stabilní (MCP i UI na ně odkazují); cizí nebo zdvojené ID dostane nové.
+      const storedItemIds = new Set(storedItems.map((it) => it.id));
+      const usedItemIds = new Set<string>();
+      const itemIds = normalizedItems.map((it) => {
+        if (it.id && storedItemIds.has(it.id) && !usedItemIds.has(it.id)) {
+          usedItemIds.add(it.id);
+          return it.id;
+        }
+        return crypto.randomUUID();
+      });
       await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, existing.id));
       await tx.insert(invoiceItems).values(
         normalizedItems.map((it, i) => {
           const calc = effectiveTotals.items[i];
           return {
-            id: crypto.randomUUID(),
+            id: itemIds[i]!,
             invoiceId: existing.id,
             position: i,
             description: it.description,
@@ -5174,6 +5386,56 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
         }
       }
 
+      if (nextStatus === "draft") {
+        const draftDiff = diffDraftForAudit(locked, storedItems, {
+          number: nextNumber,
+          sequenceId: nextSeqId,
+          contactId: nextContactId,
+          customerSnapshotJson: JSON.stringify(nextCustomer),
+          issueDate: nextIssueDate,
+          duzp: nextDuzp,
+          dueDate: nextDueDate,
+          paymentMethod: nextPaymentMethod,
+          bank: nextBank,
+          bankAccountSource: nextBankAccountSource,
+          variableSymbol: nextVs,
+          constantSymbol: nextKs,
+          specificSymbol: nextSs,
+          orderNumber: input.orderNumber ?? existing.orderNumber,
+          discountPercent: nextDiscount,
+          currency,
+          exchangeRate: effectiveFx.rate,
+          exchangeRateAmount: effectiveFx.amount,
+          showQr: nextShowQr,
+          noteBefore: input.noteBefore ?? existing.noteBefore,
+          noteAfter: input.noteAfter ?? existing.noteAfter,
+          internalNote: input.internalNote ?? existing.internalNote,
+          totalMinor: effectiveTotals.totalMinor,
+          items: normalizedItems.map((it, i) => ({
+            id: itemIds[i]!,
+            description: it.description,
+            quantityMilli: it.quantityMilli,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            vatRate: effectiveTotals.items[i]?.effectiveVatRate ?? it.vatRate,
+          })),
+        });
+        if (draftDiff.changedFields.length > 0) {
+          await recordDocumentAudit(tx, {
+            companyId: company.id,
+            documentId: existing.id,
+            action: "draft_updated",
+            actorUserId: input.actorUserId,
+            actorLabel: input.actorLabel ?? "web",
+            detail: {
+              ...draftDiff,
+              ...(input.actorApiKeyId ? { apiKeyId: input.actorApiKeyId } : {}),
+            },
+            now,
+          });
+        }
+      }
+
       if (nextStatus === "issued") {
         await recordDocumentAudit(tx, {
           companyId: company.id,
@@ -5195,7 +5457,7 @@ export async function updateOrIssueDraft(input: UpdateDraftInput): Promise<{
       return nextNumber;
     });
 
-    return { id: existing.id, number: finalNumber, status: nextStatus, warnings };
+    return { id: existing.id, number: finalNumber, status: nextStatus, warnings: [...fxWarnings, ...warnings] };
   } catch (err) {
     if (err instanceof DocumentDomainError) throw err;
     if (err instanceof NumberingError) {

@@ -47,7 +47,7 @@ import {
 } from "./bank-accounts";
 import { UPDATE_INVOICE_DRAFT_TOOL, updateInvoiceDraft } from "./invoice-draft";
 import { CONTACT_TOOL_HANDLERS, CONTACT_TOOLS, resolveInvoiceContact } from "./contacts";
-import { normalizeCurrencyCode } from "@/lib/domain/bank-account-choice";
+import { normalizeCurrencyCode, resolveDocumentCurrency, unsupportedCurrencyMessage } from "@/lib/domain/currencies";
 
 const VAT_REGIMES = [
   "domestic",
@@ -266,7 +266,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         currency: {
           type: "string",
           description:
-            "ISO 4217 kód měny (výchozí: výchozí měna odběratele, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
+            "Kód měny: CZK nebo měna kurzovního lístku ČNB (výchozí: výchozí měna odběratele, jinak výchozí měna firmy, jinak CZK; pro cizí měny se automaticky načte kurz ČNB k DUZP).",
         },
         orderNumber: { type: "string", description: "Číslo objednávky." },
         bankAccount: { type: "string", description: BANK_ACCOUNT_ARG_DESCRIPTION },
@@ -416,13 +416,20 @@ export const MCP_TOOLS: McpToolDef[] = [
   ...RECEIVED_INVOICE_TOOLS,
 ];
 
+/** Kdo nástroj volá (pro auditní stopu zápisů). */
+export interface McpToolContext {
+  /** ID API klíče, kterým se klient ověřil. */
+  apiKeyId?: string | null;
+}
+
 export async function callMcpTool(
   company: Company,
   name: string,
   args: Record<string, unknown> = {},
+  context: McpToolContext = {},
 ): Promise<{ content: McpContent[]; isError?: boolean }> {
   try {
-    const result = await executeMcpTool(company, name, args);
+    const result = await executeMcpTool(company, name, args, context);
     if (result instanceof McpContentResult) return { content: result.content };
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
@@ -502,6 +509,7 @@ async function executeMcpTool(
   company: Company,
   name: string,
   args: Record<string, unknown>,
+  context: McpToolContext,
 ): Promise<unknown> {
   const receivedInvoice = receivedInvoiceTool(name);
   if (receivedInvoice) return receivedInvoice(company, args);
@@ -804,7 +812,11 @@ async function executeMcpTool(
         currency: inv.currency,
         customer: JSON.parse(inv.customerSnapshotJson),
         bank: JSON.parse(inv.bankSnapshotJson),
+        bankAccountSource: inv.bankAccountSource,
+        contactId: inv.contactId,
+        updatedAt: inv.updatedAt,
         items: items.map((it, index) => ({
+          id: it.id,
           index,
           description: it.description,
           quantity: it.quantityMilli / 1000,
@@ -838,7 +850,7 @@ async function executeMcpTool(
       return listBankAccounts(company, args);
 
     case "update_invoice_draft":
-      return updateInvoiceDraft(company, args);
+      return updateInvoiceDraft(company, args, context);
 
     case "create_invoice": {
       // E01: bez action vzniká koncept; neznámá action je chyba (nikdy tiché vystavení).
@@ -873,7 +885,7 @@ async function executeMcpTool(
       }
       const contactIdArg = typeof args.contactId === "string" ? args.contactId.trim() : undefined;
       if (args.currency !== undefined && (typeof args.currency !== "string" || !normalizeCurrencyCode(args.currency))) {
-        throw new Error("Argument currency musí být třípísmenný kód ISO 4217 (např. CZK, EUR).");
+        throw new Error(unsupportedCurrencyMessage(typeof args.currency === "string" ? args.currency : ""));
       }
       const discountArg = optionalInteger(args, "discountPercent", 0, 100);
       if (
@@ -899,10 +911,15 @@ async function executeMcpTool(
         ico: typeof args.customerIco === "string" ? args.customerIco : undefined,
         dic: typeof args.customerDic === "string" ? args.customerDic : undefined,
       });
-      const explicitCurrency = typeof args.currency === "string" ? normalizeCurrencyCode(args.currency) : null;
-      const contactCurrency = contact?.defaultCurrency ? normalizeCurrencyCode(contact.defaultCurrency) : null;
-      const currency = explicitCurrency ?? contactCurrency ?? "CZK";
-      const currencySource = explicitCurrency ? "explicit" : contactCurrency ? "contact" : "default";
+      // Stejné pravidlo jako nová faktura v aplikaci: výslovná > odběratele > výchozí měna firmy > CZK.
+      const { currency, source: resolvedCurrencySource } = resolveDocumentCurrency({
+        explicit: typeof args.currency === "string" ? args.currency : null,
+        contactDefault: contact?.defaultCurrency,
+        companyDefault: company.defaultCurrency,
+      });
+      const currencySource = resolvedCurrencySource === "explicit" || resolvedCurrencySource === "contact"
+        ? resolvedCurrencySource
+        : "default";
       const priceType: PriceType = args.priceType === "with_vat" ? "with_vat" : "without_vat";
 
       const normalizedItems = rawItems.map((raw, idx) => {
@@ -1036,6 +1053,7 @@ async function executeMcpTool(
         customer,
         contactId: contact?.id ?? null,
         bankAccountId: bank?.id ?? null,
+        bankAccountSource: bankAccountSelection === "none" ? null : bankAccountSelection,
         items: normalizedItems,
       });
 
@@ -1279,6 +1297,8 @@ async function executeMcpTool(
 export interface McpRequestOptions {
   /** Nástroje, které smí volající použít (OAuth scopes). Bez omezení = API klíč s plným přístupem. */
   allowedTools?: ReadonlySet<string>;
+  /** Kontext volajícího (ID API klíče) pro auditní stopu. */
+  context?: McpToolContext;
 }
 
 export async function handleMcpJsonRpc(
@@ -1340,7 +1360,7 @@ export async function handleMcpJsonRpc(
         },
       };
     }
-    const result = await callMcpTool(company, toolName, toolArgs);
+    const result = await callMcpTool(company, toolName, toolArgs, options.context);
     return { jsonrpc: "2.0", id, result };
   }
 

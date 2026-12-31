@@ -51,7 +51,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Hint } from "@/components/ui/tooltip";
 import { InvoicePdfPreview } from "./InvoicePdfPreview";
-import { chooseDocumentBankAccount } from "@/lib/domain/bank-account-choice";
+import { chooseDocumentBankAccount, type StoredBankAccountSource } from "@/lib/domain/bank-account-choice";
+import { resolveDocumentCurrency } from "@/lib/domain/currencies";
 import type { BankSnapshot, PartySnapshot } from "@/lib/pdf/invoice-pdf";
 
 interface ContactOption {
@@ -132,6 +133,8 @@ export interface InvoiceEditorProps {
   mode: "create" | "edit";
   invoiceId?: string;
   supplier: PartySnapshot;
+  /** Výchozí měna firmy (Nastavení); použije se, když vybraný odběratel výchozí měnu nemá. */
+  companyDefaultCurrency?: string;
   contacts: ContactOption[];
   bankAccounts: BankOption[];
   sequences: SequenceOption[];
@@ -170,11 +173,13 @@ export interface InvoiceEditorProps {
     advanceDeductions?: AdvanceDeductionInput[];
     currency: string;
     /**
-     * Měna / účet jsou výslovně dané (uložený doklad, šablona, vyúčtování zálohy) — výběr
-     * odběratele je pak nepřepíše. Jinak se předvyplní z výchozích hodnot odběratele.
+     * Měna / účet jsou výslovně dané (uložený doklad, šablona, vyúčtování zálohy, účet zvolený
+     * ručně) — výběr odběratele ani změna měny je pak nepřepíše. Jinak se vybírají automaticky.
      */
     currencyExplicit?: boolean;
     bankExplicit?: boolean;
+    /** Původ automaticky vybraného účtu (contact | currency | default), uloží se s dokladem. */
+    bankAccountSource?: StoredBankAccountSource | null;
     vatMode: VatMode;
     vatRegime?: VatRegime;
     pdpCode?: string;
@@ -229,6 +234,7 @@ export function InvoiceEditorClient({
   mode,
   invoiceId,
   supplier,
+  companyDefaultCurrency = "CZK",
   contacts,
   bankAccounts,
   sequences,
@@ -314,10 +320,15 @@ export function InvoiceEditorClient({
   const [bankIban, setBankIban] = useState(initialData.bankIban);
   const [bankSwift, setBankSwift] = useState(initialData.bankSwift);
   // Priorita: ručně zvolená hodnota na dokladu > výchozí odběratele > účet v měně dokladu > výchozí účet.
+  // Měna uloženého dokladu je daná (výběr odběratele ji nemění); účet jen, pokud byl zvolen výslovně
+  // (původ volby se ukládá s dokladem, stejné pravidlo používá MCP update_invoice_draft).
   const [currencyTouched, setCurrencyTouched] = useState(
     mode === "edit" || Boolean(initialData.currencyExplicit),
   );
-  const [bankTouched, setBankTouched] = useState(mode === "edit" || Boolean(initialData.bankExplicit));
+  const [bankTouched, setBankTouched] = useState(Boolean(initialData.bankExplicit));
+  const [autoBankSource, setAutoBankSource] = useState<StoredBankAccountSource | null>(
+    initialData.bankExplicit ? null : (initialData.bankAccountSource ?? null),
+  );
   const [vsTouched, setVsTouched] = useState(false);
   const [variableSymbol, setVariableSymbol] = useState(initialData.variableSymbol);
   const [constantSymbol, setConstantSymbol] = useState(initialData.constantSymbol);
@@ -425,6 +436,8 @@ export function InvoiceEditorClient({
   const parsedItems = useMemo(
     () =>
       items.map((it) => ({
+        // ID uložené položky se posílá zpět (server ho zachová); nové řádky (row-…) ID nemají.
+        ...(mode === "edit" && !it.id.startsWith("row-") ? { id: it.id } : {}),
         description: it.description,
         quantityMilli: Math.max(0, parseCzechQuantityToMilli(it.quantityStr)),
         unit: it.unit || "ks",
@@ -443,7 +456,7 @@ export function InvoiceEditorClient({
               : "standard"
             : defaultLineTaxCategoryForRegime(vatRegime, it.vatRate),
       })),
-    [items, priceType, docType, initialPriceType, vatRegime],
+    [items, priceType, docType, initialPriceType, vatRegime, mode],
   );
 
   const exchangeRateMilli = useMemo(
@@ -632,10 +645,11 @@ export function InvoiceEditorClient({
   /** Účet podle pravidla priority (bez ručního výběru): výchozí odběratele > měna dokladu > výchozí. */
   function autoSelectBank(targetCurrency: string, contactDefaultBankAccountId: string | null | undefined) {
     if (bankTouched || bankAccounts.length === 0) return;
-    const { account } = chooseDocumentBankAccount(bankAccounts, {
+    const { account, selection } = chooseDocumentBankAccount(bankAccounts, {
       currency: targetCurrency,
       contactDefaultBankAccountId,
     });
+    setAutoBankSource(selection === "none" || selection === "explicit" ? null : selection);
     if (account && account.id !== bankAccountId) applyBank(account.id);
   }
 
@@ -783,10 +797,15 @@ export function InvoiceEditorClient({
     }
     // Výchozí měna a účet odběratele; ručně zvolené hodnoty na dokladu mají přednost.
     // Navázaný doklad (vyúčtování zálohy, opravný doklad) musí zůstat v měně zdroje.
+    // Nezamčená měna se vyhodnotí znovu: výchozí odběratele > výchozí měna firmy (stejně jako
+    // nová faktura na serveru a MCP create_invoice), takže po přepnutí z eurového odběratele
+    // na odběratele bez preference se vrátí měna firmy.
     const currencyLocked =
       currencyTouched || Boolean(initialData.relatedDocumentId) || advanceDeductions.length > 0;
-    const contactCurrency = (found.defaultCurrency ?? "").trim().toUpperCase();
-    const nextCurrency = !currencyLocked && contactCurrency ? contactCurrency : currency;
+    const nextCurrency = currencyLocked
+      ? currency
+      : resolveDocumentCurrency({ contactDefault: found.defaultCurrency, companyDefault: companyDefaultCurrency })
+          .currency;
     autoSelectBank(nextCurrency, found.defaultBankAccountId);
     if (nextCurrency !== currency) void applyCurrency(nextCurrency);
     setAresStatus(null);
@@ -904,6 +923,7 @@ export function InvoiceEditorClient({
         dueDate,
         paymentMethod,
         bankAccountId: bankAccountId || null,
+        bankAccountSource: bankTouched ? "explicit" : autoBankSource,
         bankAccountNumber,
         bankIban: computedIban,
         bankSwift,

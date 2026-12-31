@@ -2,13 +2,20 @@ import crypto from "node:crypto";
 import { APP_URL } from "@/lib/site-urls";
 
 /**
- * Krátkodobý podepsaný odkaz na PDF dokladu (`/api/invoices/:id/pdf?token=…`), který funguje
- * bez cookie. Token váže firmu, doklad a čas vypršení; podpis je HMAC-SHA256 klíčem odvozeným
- * z BETTER_AUTH_SECRET (oddělený účel, takže token nejde použít nikde jinde).
+ * Krátkodobý podepsaný přístup k PDF dokladu bez cookie. Token váže firmu, doklad a čas vypršení;
+ * podpis je HMAC-SHA256 klíčem odvozeným z BETTER_AUTH_SECRET (oddělený účel, takže token nejde
+ * použít nikde jinde).
+ *
+ * Token se NIKDY neposílá v URL (cesta i query string končí v Runtime Logs a log drainech Vercelu):
+ * - programově: `GET /api/invoices/:id/pdf` s hlavičkou `Authorization: Bearer mpdf1.…`,
+ * - v prohlížeči: stránka `/stazeni-pdf/:id#mpdf1.…` – fragment za `#` prohlížeč serveru neposílá,
+ *   stránka si token přečte a PDF stáhne stejnou hlavičkou.
  */
 export const INVOICE_PDF_LINK_TTL_SECONDS = 15 * 60;
 
 const PURPOSE = "manymi:invoice-pdf-link:v1";
+/** Prefix tokenu: middleware podle něj pozná hlavičku pro PDF (a nezamění ji s API klíčem). */
+export const INVOICE_PDF_TOKEN_PREFIX = "mpdf1.";
 
 function signingKey(): Buffer | null {
   const secret = process.env.BETTER_AUTH_SECRET?.trim() ?? "";
@@ -35,7 +42,10 @@ export function createInvoicePdfToken(params: {
   if (!key) throw new Error("Podepsané odkazy nejsou nakonfigurované (chybí BETTER_AUTH_SECRET).");
   const exp = Math.floor((params.nowMs ?? Date.now()) / 1000) + (params.ttlSeconds ?? INVOICE_PDF_LINK_TTL_SECONDS);
   const payload = Buffer.from(JSON.stringify({ c: params.companyId, i: params.invoiceId, e: exp })).toString("base64url");
-  return { token: `${payload}.${sign(key, payload)}`, expiresAt: new Date(exp * 1000).toISOString() };
+  return {
+    token: `${INVOICE_PDF_TOKEN_PREFIX}${payload}.${sign(key, payload)}`,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  };
 }
 
 /**
@@ -48,8 +58,8 @@ export function verifyInvoicePdfToken(
   nowMs = Date.now(),
 ): { companyId: string } | null {
   const key = signingKey();
-  if (!key || token.length > 1024) return null;
-  const parts = token.split(".");
+  if (!key || token.length > 1024 || !token.startsWith(INVOICE_PDF_TOKEN_PREFIX)) return null;
+  const parts = token.slice(INVOICE_PDF_TOKEN_PREFIX.length).split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts as [string, string];
   const expected = Buffer.from(sign(key, payload));
@@ -68,13 +78,45 @@ export function verifyInvoicePdfToken(
   return { companyId: c };
 }
 
-export function invoicePdfDownloadUrl(params: {
+/** Token z hlavičky `Authorization: Bearer mpdf1.…`, nebo null (jiná / žádná hlavička). */
+export function invoicePdfTokenFromAuthorization(header: string | null): string | null {
+  if (!header) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  const token = match?.[1] ?? "";
+  return token.startsWith(INVOICE_PDF_TOKEN_PREFIX) ? token : null;
+}
+
+export interface InvoicePdfDownload {
+  /** Adresa PDF bez tokenu (do URL se token nedává, aby neskončil v logech). */
+  url: string;
+  method: "GET";
+  /** Hlavičky, se kterými se PDF stáhne bez přihlášení. */
+  headers: { Authorization: string };
+  expiresAt: string;
+  /** Hotový příkaz pro stažení do souboru. */
+  curl: string;
+  /** Odkaz pro člověka v prohlížeči; token je ve fragmentu (#), který se serveru neposílá. */
+  browserUrl: string;
+}
+
+export function invoicePdfDownload(params: {
   companyId: string;
   invoiceId: string;
+  filename: string;
   ttlSeconds?: number;
   nowMs?: number;
-}): { url: string; expiresAt: string } {
+}): InvoicePdfDownload {
   const { token, expiresAt } = createInvoicePdfToken(params);
-  const url = `${APP_URL}/api/invoices/${encodeURIComponent(params.invoiceId)}/pdf?download=1&token=${encodeURIComponent(token)}`;
-  return { url, expiresAt };
+  const id = encodeURIComponent(params.invoiceId);
+  const url = `${APP_URL}/api/invoices/${id}/pdf?download=1`;
+  const authorization = `Bearer ${token}`;
+  const quotedFile = `'${params.filename.replace(/'/g, "")}'`;
+  return {
+    url,
+    method: "GET",
+    headers: { Authorization: authorization },
+    expiresAt,
+    curl: `curl -fsS -H 'Authorization: ${authorization}' -o ${quotedFile} '${url}'`,
+    browserUrl: `${APP_URL}/stazeni-pdf/${id}#${token}`,
+  };
 }

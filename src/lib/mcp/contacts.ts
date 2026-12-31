@@ -27,7 +27,7 @@ const FIELD_PROPS = {
   defaultDueDays: { type: ["integer", "null"], minimum: 0, maximum: 365, description: "Výchozí splatnost ve dnech (null = podle firmy)." },
   defaultCurrency: {
     type: ["string", "null"],
-    description: "Výchozí měna dokladů pro odběratele (ISO 4217, např. EUR). null nebo prázdné = bez výchozí měny.",
+    description: "Výchozí měna dokladů pro odběratele (CZK nebo měna kurzovního lístku ČNB, např. EUR). null nebo prázdné = bez výchozí měny.",
   },
   defaultBankAccount: {
     type: ["string", "null"],
@@ -247,6 +247,22 @@ export async function updateContact(company: Company, args: Record<string, unkno
  * Kontakt pro nový doklad: výslovné contactId (cizí = chyba), jinak jednoznačná shoda IČO,
  * jinak jednoznačná shoda DIČ. Bez shody null (doklad vznikne bez vazby, jako dosud).
  */
+/**
+ * Rozpor mezi zadaným IČO / DIČ a kontaktem z adresáře. Doklad by jinak nesl identifikátory jednoho
+ * subjektu a e-mail, splatnost, měnu a účet jiného. Prázdná hodnota na kontaktu rozporem není.
+ */
+function contactIdentityConflict(contact: Contact, params: { ico?: string; dic?: string }): string | null {
+  const ico = (params.ico ?? "").trim();
+  const dic = normalizeDic(params.dic ?? "");
+  if (ico && contact.ico.trim() && contact.ico.trim() !== ico) {
+    return `IČO ${ico} nepatří ke kontaktu ${contact.name} (contactId ${contact.id}, IČO ${contact.ico.trim()}).`;
+  }
+  if (dic && contact.dic && normalizeDic(contact.dic) !== dic) {
+    return `DIČ ${dic} nepatří ke kontaktu ${contact.name} (contactId ${contact.id}, DIČ ${normalizeDic(contact.dic)}).`;
+  }
+  return null;
+}
+
 export async function resolveInvoiceContact(
   company: Pick<Company, "id">,
   params: { contactId?: string; ico?: string; dic?: string },
@@ -257,22 +273,32 @@ export async function resolveInvoiceContact(
       .from(contacts)
       .where(and(eq(contacts.id, params.contactId), eq(contacts.companyId, company.id)));
     if (!row) throw new Error("Kontakt (contactId) nebyl v adresáři firmy nalezen. Zjistěte ho přes list_contacts.");
+    const conflict = contactIdentityConflict(row, params);
+    if (conflict) {
+      throw new Error(`${conflict} Pošlete buď contactId, nebo údaje jiného odběratele, ne obojí v rozporu.`);
+    }
     return { contact: row, match: "explicit" };
   }
   const ico = (params.ico ?? "").trim();
   const dic = normalizeDic(params.dic ?? "");
   if (!ico && !dic) return { contact: null, match: "none" };
   const rows = await db.select().from(contacts).where(eq(contacts.companyId, company.id));
+  let found: { contact: Contact; match: "ico" | "dic" } | null = null;
   if (ico) {
     const byIco = rows.filter((c) => c.ico.trim() === ico);
-    if (byIco.length === 1) return { contact: byIco[0]!, match: "ico" };
-    if (byIco.length > 1) return { contact: null, match: "none" };
+    if (byIco.length === 1) found = { contact: byIco[0]!, match: "ico" };
+    else if (byIco.length > 1) return { contact: null, match: "none" };
   }
-  if (dic) {
+  if (!found && dic) {
     const byDic = rows.filter((c) => c.dic && normalizeDic(c.dic) === dic);
-    if (byDic.length === 1) return { contact: byDic[0]!, match: "dic" };
+    if (byDic.length === 1) found = { contact: byDic[0]!, match: "dic" };
   }
-  return { contact: null, match: "none" };
+  if (!found) return { contact: null, match: "none" };
+  const conflict = contactIdentityConflict(found.contact, params);
+  if (conflict) {
+    throw new Error(`${conflict} Opravte IČO / DIČ, nebo upravte kontakt v adresáři (update_contact).`);
+  }
+  return found;
 }
 
 export const CONTACT_TOOL_HANDLERS: Record<string, (company: Company, args: Record<string, unknown>) => Promise<unknown>> = {
